@@ -32,7 +32,8 @@ description and copies it into the user's region. It does so when stage 1 is cre
 updated with the `Updater` switch; CloudFormation doesn't run it on an update that changes nothing it is given.
 A new image therefore reaches the users of all releases at their next upgrade or `Updater` switch, so it must work
 with all of them. The instance updates its operating system on every new instance anyway, but an image on the
-current AlmaLinux minor release (10.3 after 10.2) has less to update and installs faster: a release brings a new image when AlmaLinux has a newer minor release (checklist, step 9).
+current AlmaLinux minor release (10.3 after 10.2) has less to update and installs faster: a release brings a new
+image when AlmaLinux has a newer minor release (checklist, step 10).
 
 Other accounts can copy the image only if both the image and the snapshot of its disk are public. A public image
 alone isn't enough: the copy fails with "You do not have permission to access the storage of this ami", and so
@@ -115,8 +116,8 @@ Old package files stay in the public bucket folder of the release that used them
 ### OS packages
 
 OS packages come from AlmaLinux and EPEL at install time, always the newest ones for the OS release; EPEL is
-pinned to the OS minor branch. What doesn't simply follow them is checked at every release (checklist, steps 6
-to 9): the pinned Rspamd and EFS client packages, Valkey (AlmaLinux moves it to a newer version now and then)
+pinned to the OS minor branch. What doesn't simply follow them is checked at every release (checklist, steps 7
+to 10): the pinned Rspamd and EFS client packages, Valkey (AlmaLinux moves it to a newer version now and then)
 and the server image. oletools comes from PyPI with pinned hashes (`olefy-requirements.txt`).
 
 ## Migrations
@@ -155,7 +156,7 @@ change to the `flashlight` database goes into `storage-stats.sql` itself, which 
 
 The backup is `backup/upgrade-<from>-<to>-<date>/`, kept 90 days; after a failure the failed state is kept in its
 `failed/` folder. The event log shows each step (`UPGRADE`) or the failure (`FAILED`). How to test a migration:
-checklist, step 11.
+checklist, step 12.
 
 ## Starting a version
 
@@ -177,7 +178,7 @@ starts, the code names `X.Y` everywhere, so a stand installed from `develop` is 
 A stand installed from `develop` marks its data as `X.Y` at its next install. If a migration to `X.Y` is added
 later, the stand's data won't run it. To test it there, set the data back with
 `upgrade-data set flashlight <previous>` and replace the instance, or use a stand installed from the previous
-release (checklist, step 11).
+release (checklist, step 12).
 
 ## Release checklist
 
@@ -202,7 +203,10 @@ The release fixes what was done on `develop` and builds the bridge from the prev
 5. **Attachment lists.** Compare `s3bucket/rspamd/attachments-gmail.map` with Google's list of blocked file types
    (https://support.google.com/mail/answer/6590) and `attachments-strict.map` with Microsoft's list of attachments
    Outlook blocks; update them and the date in their headers.
-6. **Rspamd package.** Instances install only the Rspamd package that comes with the release (`packages/`), never
+6. **Web applications.** Look for newer releases of Roundcube (and its skin Larry), PostfixAdmin and phpMyAdmin,
+   above all security fixes. Take a newer one as in [Packages](#packages): its notes, the checksum, the recipe,
+   the test on a stand.
+7. **Rspamd package.** Instances install only the Rspamd package that comes with the release (`packages/`), never
    from Rspamd's repository: the repository keeps only its newest package, and bug-fix releases have changed what
    Flashlight relies on (4.3.0 stopped creating Rspamd's user, 4.3.1 moved the web interface settings). Keep the
    package unless a newer one fixes something that matters; to take a newer one, read its release notes
@@ -215,19 +219,19 @@ The release fixes what was done on `develop` and builds the bridge from the prev
    (https://github.com/HeinleinSupport/olefy), and regenerate `olefy-requirements.txt` from the newest oletools:
    in a Python 3.12 environment, `pip download --only-binary=:all: oletools colorclass python-magic`, then one line
    `name==version --hash=sha256:...` per downloaded file.
-7. **efs-utils package.** Look at the efs-utils releases (https://github.com/aws/efs-utils/releases) newer than
+8. **efs-utils package.** Look at the efs-utils releases (https://github.com/aws/efs-utils/releases) newer than
    ours (`efs_rpm` in `base.sh`) and read what they change. Rebuild only for a security fix or a fix that matters
    to Flashlight (mounting, TLS, efs-proxy, the watchdog), as in [build/efs-utils.md](../build/efs-utils.md):
    upload the package to `packages/`, update its name in `base.sh` (`efs_rpm`) and in the stage 1 `Files` list,
    update the version, date and SHA-256 in build/efs-utils.md, and test a fresh install and an instance
    replacement with it.
-8. **Valkey.** It comes from AlmaLinux (AppStream), unpinned, and follows it on every new instance; Red Hat moves it
+9. **Valkey.** It comes from AlmaLinux (AppStream), unpinned, and follows it on every new instance; Red Hat moves it
    to a newer version within RHEL 10 now and then (8.0 to 8.1 in 2026). Compare `dnf repoquery valkey` on an
    instance with the version in the table of [ARCHITECTURE](ARCHITECTURE.md). If its minor or major version is
    newer, check on a stand with learned data that a `dump.rdb` written by the older Valkey loads after an
    instance replacement (`/var/log/valkey/valkey.log`: "DB loaded from disk", no RDB version error; the data
    are only Rspamd's learning, so a failure costs relearning, not mail), and update the version in the table.
-9. **Server image.** Look up the newest official AlmaLinux image (owner `764336703387`, name
+10. **Server image.** Look up the newest official AlmaLinux image (owner `764336703387`, name
    `AlmaLinux OS 10.* x86_64`). If its minor release is newer than our image's, copy it, unencrypted, with the name
    `Flashlight ` + its full name, taken as it is (`Flashlight AlmaLinux OS 10.3.20261116.0 x86_64`: unique, and it
    tells the build it was made from) and the description `Mailserver:img_b`, and with the tags `Name` = the same name and
@@ -253,20 +257,24 @@ The release fixes what was done on `develop` and builds the bridge from the prev
    The snapshot ID is in the image's block device mapping (`aws ec2 describe-images --image-ids ami-...`). Do this
    before the tests, so they run on the new image. The real test of the sharing is stage 1 in another AWS account:
    it copies the image and waits until the copy is available.
-10. **Test a fresh install** on a test stand with `CertificateMode=staging`: install READY, mail between the
+11. **Test a fresh install** on a test stand with `CertificateMode=staging`: install READY, mail between the
    stand's own domains, webmail, admin pages, DKIM, DNS records.
-11. **Test the upgrade** on a stand installed from the previous release, following UPGRADING.md step by step:
+   Once per release, with the options on: Antivirus `ENABLED` (a test virus, EICAR, is refused) and
+   AttachmentPolicy `Gmail` (an `.exe` attachment is refused with the explanation).
+12. **Test the upgrade** on a stand installed from the previous release, following UPGRADING.md step by step:
    `UPGRADE` lines in the event log, `flashlight=X.Y` in `versions`, the admin's settings files unchanged, mail
    still there. If the release has a migration, also test a release skip (from two releases back) if one exists,
    and a failing migration. A failing migration is tested on the instance with `MIGRATIONS_DIR`, `RELEASES` and
    `THIS_RELEASE`, which `upgrade-data` reads instead of its built-in values.
-12. **Publish the files.** Make sure `vX.Y/packages/` holds exactly the release's packages: the ones it updates
-   (steps 6, 7 and the web applications) replaced, the old ones removed. Upload `s3bucket/` to
+13. **Publish the files.** Make sure `vX.Y/packages/` holds exactly the release's packages: the ones it updates
+   (steps 6 to 8) replaced, the old ones removed. Upload `s3bucket/` to
    `s3://flashlight-mail-server/vX.Y/` once more, keeping the layout, so the folder matches the release, and check
    that every path of the `Files` list is there. From now on the folder is frozen.
-13. **Publish the code.** In `CHANGELOG.md`, turn `[Unreleased]` into `[X.Y] - <date>` and check its version table
-   against the newest server image (step 9), the `Files` list (`packages/`), `olefy-requirements.txt` and
-   `olefy.py`: a version that changed is in bold. Merge into `main`, tag `vX.Y`, create its GitHub release with
+14. **Publish the code.** In `CHANGELOG.md`, turn `[Unreleased]` into `[X.Y] - <date>` and check its version table
+   against the newest server image (step 10), the `Files` list (`packages/`), `olefy-requirements.txt` and
+   `olefy.py`: a version that changed is in bold. Write its "Upgrading from <previous>" section: whether the
+   data change, and every parameter the user must change (UPGRADING.md step 1 points there). Update the
+   versions in the Software table of ARCHITECTURE.md. Merge into `main`, tag `vX.Y`, create its GitHub release with
    the three templates attached, and write the release notes: what changed, whether the release changes the
    data, and any action the user must take. Then start the next version on `develop` (see above).
 
