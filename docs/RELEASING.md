@@ -232,51 +232,51 @@ The release fixes what was done on `develop` and builds the bridge from the prev
    instance replacement (`/var/log/valkey/valkey.log`: "DB loaded from disk", no RDB version error; the data
    are only Rspamd's learning, so a failure costs relearning, not mail), and update the version in the table.
 10. **Server image.** Look up the newest official AlmaLinux image (owner `764336703387`, name
-   `AlmaLinux OS 10.* x86_64`). If its minor release is newer than our image's, copy it, unencrypted, with the name
-   `Flashlight ` + its full name, taken as it is (`Flashlight AlmaLinux OS 10.3.20261116.0 x86_64`: unique, and it
-   tells the build it was made from) and the description `Mailserver:img_b`, and with the tags `Name` = the same name and
-   `flashlight:installation` = `release` (the cost of publishing Flashlight, like the public bucket, which has the
-   same tag), then make the image and the snapshot of its disk public and check both:
+    `AlmaLinux OS 10.* x86_64`). If its minor release is newer than our image's, copy it, unencrypted, with the name
+    `Flashlight ` + its full name, taken as it is (`Flashlight AlmaLinux OS 10.3.20261116.0 x86_64`: unique, and it
+    tells the build it was made from) and the description `Mailserver:img_b`, and with the tags `Name` = the same name and
+    `flashlight:installation` = `release` (the cost of publishing Flashlight, like the public bucket, which has the
+    same tag), then make the image and the snapshot of its disk public and check both:
 
-   ```
-   aws ec2 describe-images --region us-west-2 --owners 764336703387 \
-     --filters "Name=name,Values=AlmaLinux OS 10*x86_64*" --query 'reverse(sort_by(Images,&CreationDate))[:3].[ImageId,Name]'
-   SRC=ami-...    # the newest one from the list above
-   NAME="Flashlight $(aws ec2 describe-images --region us-west-2 --image-ids $SRC --query 'Images[0].Name' --output text)"
-   aws ec2 copy-image --region us-west-2 --source-region us-west-2 --source-image-id $SRC \
-     --name "$NAME" --description Mailserver:img_b --tag-specifications \
-     "ResourceType=image,Tags=[{Key=Name,Value=$NAME},{Key=flashlight:installation,Value=release}]" \
-     "ResourceType=snapshot,Tags=[{Key=Name,Value=$NAME},{Key=flashlight:installation,Value=release}]"
-   aws ec2 modify-image-attribute --region us-west-2 --image-id ami-... --launch-permission "Add=[{Group=all}]"
-   aws ec2 modify-snapshot-attribute --region us-west-2 --snapshot-id snap-... \
-     --attribute createVolumePermission --operation-type add --group-names all
-   aws ec2 describe-image-attribute --region us-west-2 --image-id ami-... --attribute launchPermission
-   aws ec2 describe-snapshot-attribute --region us-west-2 --snapshot-id snap-... --attribute createVolumePermission
-   ```
+    ```
+    aws ec2 describe-images --region us-west-2 --owners 764336703387 \
+      --filters "Name=name,Values=AlmaLinux OS 10*x86_64*" --query 'reverse(sort_by(Images,&CreationDate))[:3].[ImageId,Name]'
+    SRC=ami-...    # the newest one from the list above
+    NAME="Flashlight $(aws ec2 describe-images --region us-west-2 --image-ids $SRC --query 'Images[0].Name' --output text)"
+    aws ec2 copy-image --region us-west-2 --source-region us-west-2 --source-image-id $SRC \
+      --name "$NAME" --description Mailserver:img_b --tag-specifications \
+      "ResourceType=image,Tags=[{Key=Name,Value=$NAME},{Key=flashlight:installation,Value=release}]" \
+      "ResourceType=snapshot,Tags=[{Key=Name,Value=$NAME},{Key=flashlight:installation,Value=release}]"
+    aws ec2 modify-image-attribute --region us-west-2 --image-id ami-... --launch-permission "Add=[{Group=all}]"
+    aws ec2 modify-snapshot-attribute --region us-west-2 --snapshot-id snap-... \
+      --attribute createVolumePermission --operation-type add --group-names all
+    aws ec2 describe-image-attribute --region us-west-2 --image-id ami-... --attribute launchPermission
+    aws ec2 describe-snapshot-attribute --region us-west-2 --snapshot-id snap-... --attribute createVolumePermission
+    ```
 
-   The snapshot ID is in the image's block device mapping (`aws ec2 describe-images --image-ids ami-...`). Do this
-   before the tests, so they run on the new image. The real test of the sharing is stage 1 in another AWS account:
-   it copies the image and waits until the copy is available.
+    The snapshot ID is in the image's block device mapping (`aws ec2 describe-images --image-ids ami-...`). Do this
+    before the tests, so they run on the new image. The real test of the sharing is stage 1 in another AWS account:
+    it copies the image and waits until the copy is available.
 11. **Test a fresh install** on a test stand with `CertificateMode=staging`: install READY, mail between the
-   stand's own domains, webmail, admin pages, DKIM, DNS records.
-   Once per release, with the options on: Antivirus `ENABLED` (a test virus, EICAR, is refused) and
-   AttachmentPolicy `Gmail` (an `.exe` attachment is refused with the explanation).
+    stand's own domains, webmail, admin pages, DKIM, DNS records.
+    Once per release, with the options on: Antivirus `ENABLED` (a test virus, EICAR, is refused) and
+    AttachmentPolicy `Gmail` (an `.exe` attachment is refused with the explanation).
 12. **Test the upgrade** on a stand installed from the previous release, following UPGRADING.md step by step:
-   `UPGRADE` lines in the event log, `flashlight=X.Y` in `versions`, the admin's settings files unchanged, mail
-   still there. If the release has a migration, also test a release skip (from two releases back) if one exists,
-   and a failing migration. A failing migration is tested on the instance with `MIGRATIONS_DIR`, `RELEASES` and
-   `THIS_RELEASE`, which `upgrade-data` reads instead of its built-in values.
+    `UPGRADE` lines in the event log, `flashlight=X.Y` in `versions`, the admin's settings files unchanged, mail
+    still there. If the release has a migration, also test a release skip (from two releases back) if one exists,
+    and a failing migration. A failing migration is tested on the instance with `MIGRATIONS_DIR`, `RELEASES` and
+    `THIS_RELEASE`, which `upgrade-data` reads instead of its built-in values.
 13. **Publish the files.** Make sure `vX.Y/packages/` holds exactly the release's packages: the ones it updates
-   (steps 6 to 8) replaced, the old ones removed. Upload `s3bucket/` to
-   `s3://flashlight-mail-server/vX.Y/` once more, keeping the layout, so the folder matches the release, and check
-   that every path of the `Files` list is there. From now on the folder is frozen.
+    (steps 6 to 8) replaced, the old ones removed. Upload `s3bucket/` to
+    `s3://flashlight-mail-server/vX.Y/` once more, keeping the layout, so the folder matches the release, and check
+    that every path of the `Files` list is there. From now on the folder is frozen.
 14. **Publish the code.** In `CHANGELOG.md`, turn `[Unreleased]` into `[X.Y] - <date>` and check its version table
-   against the newest server image (step 10), the `Files` list (`packages/`), `olefy-requirements.txt` and
-   `olefy.py`: a version that changed is in bold. Write its "Upgrading from <previous>" section: whether the
-   data change, and every parameter the user must change (UPGRADING.md step 1 points there). Update the
-   versions in the Software table of ARCHITECTURE.md. Merge into `main`, tag `vX.Y`, create its GitHub release with
-   the three templates attached, and write the release notes: what changed, whether the release changes the
-   data, and any action the user must take. Then start the next version on `develop` (see above).
+    against the newest server image (step 10), the `Files` list (`packages/`), `olefy-requirements.txt` and
+    `olefy.py`: a version that changed is in bold. Write its "Upgrading from \<previous>" section: whether the
+    data change, and every parameter the user must change (UPGRADING.md step 1 points there). Update the
+    versions in the Software table of ARCHITECTURE.md. Merge into `main`, tag `vX.Y`, create its GitHub release with
+    the three templates attached, and write the release notes: what changed, whether the release changes the
+    data, and any action the user must take. Then start the next version on `develop` (see above).
 
 ## Testing tips
 
