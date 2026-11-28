@@ -282,5 +282,16 @@ The release fixes what was done on `develop` and builds the bridge from the prev
 
 - Use `CertificateMode=staging` on test stands: Let's Encrypt limits production certificates to a few per week
   for the same names.
-- Test mail only between the stand's own domains, never with outside addresses.
-- `install-finish` has a dry-run mode for its AWS actions (`DRY_RUN=1`); see its header.
+- Keep `MailStorageBackupPolicy=DISABLED` on test stands: AWS Backup's recovery points cost money and stay
+  until they expire (35 days).
+- Test mail only between the stand's own domains, never with outside addresses, and never with a forged sender:
+  make temporary mailboxes (`postfixadmin-cli mailbox add`, in `/mnt/mailserver/www/admin/padmin/scripts/`) and
+  delete them afterwards (`mailbox delete`; their mail then stays 30 days in `mail/.deleted/`).
+- Try a change to `base.sh` on the running instance first: write the file it makes by hand and reload the
+  service, and try the variants there. Once the way is chosen, upload `base.sh` to the stand's config bucket and
+  replace the instance once (`sudo /mnt/mailserver/automation/replace-instance "reason"`, about 4 minutes), to
+  test the real install.
+- Dry runs: `DRY_RUN=1` for `install-finish` (its AWS actions), `replace-instance` and `rebuild-check`;
+  `spotprices.py --dry-run` (with `--types` and `--zones` also outside an Auto Scaling group); `upgrade-data`
+  reads `THIS_RELEASE`, `RELEASES`, `MIGRATIONS` and `MIGRATIONS_DIR` instead of its built-in values. Each
+  script's header explains its switches.
