@@ -616,14 +616,14 @@ upgrades and replacements keep it as it is.
 OpenDKIM has no settings file of its own. In Rspamd, a file of yours replaces the whole section of that name,
 Flashlight's settings included, so start from a copy of Flashlight's in `/etc/rspamd/local.d/`.
 
-Roundcube runs apart from the admin site and can't reach the database of all mailboxes. Its `password` plugin
-with the `sql` driver would need that database's password and so undo the separation; mailbox passwords are
-changed in PostfixAdmin instead.
+**Example: Roundcube plugins and network access.** Roundcube runs apart from the admin site, as its own user
+`webmail`, and can't reach the database of all mailboxes. Its `password` plugin with the `sql` driver would need
+that database's password and so undo the separation; mailbox passwords are changed in PostfixAdmin instead.
 
-**Example: let a webmail plugin connect out.** Roundcube may connect only to IMAP, sending (587) and
-ManageSieve on the server itself, which is all it needs; everything else is refused, the internet included (a
-firewall rule for its own user, `webmail`). A plugin of yours that calls a web service, for example, needs an
-exception. Add a line per rule to `/mnt/mailserver/etc/nftables/webmail.nft`, with your ports and addresses:
+Roundcube may connect only to IMAP, sending (587) and ManageSieve on the server itself, which is all it needs;
+everything else is refused, the internet included (a firewall rule for the `webmail` user). A plugin of yours
+that calls a web service or a local service needs an exception. Add a line per rule to
+`/mnt/mailserver/etc/nftables/webmail.nft`, with your ports and addresses:
 
 ```
 # HTTPS to anywhere
@@ -632,6 +632,8 @@ meta skuid webmail tcp dport 443 accept
 meta skuid webmail tcp dport { 80, 443 } accept
 # one port of one server only
 meta skuid webmail ip daddr 203.0.113.10 tcp dport 8080 accept
+# a service on the server itself (here Valkey, port 6379)
+meta skuid webmail ip daddr 127.0.0.1 tcp dport 6379 accept
 ```
 
 Then apply it:
