@@ -411,7 +411,10 @@ if ($csv && $last) {
   th.l, td.l { text-align: left; }
   th button { all: unset; cursor: pointer; }
   th button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-  th[aria-sort="descending"] button::after { content: " ▼"; } th[aria-sort="ascending"] button::after { content: " ▲"; }
+  /* every column title keeps room for the sort arrow, shown only on the sorted one: a click doesn't move the columns */
+  th button::after { content: "▼"; display: inline-block; width: 1em; margin-left: 3px; text-align: center;
+                     visibility: hidden; }
+  th[aria-sort] button::after { visibility: visible; } th[aria-sort="ascending"] button::after { content: "▲"; }
   tr.off td { background: var(--row-off); color: var(--muted); }
   tr.total td { font-weight: 650; border-bottom: none; border-top: 1px solid var(--muted); }
   td.big { font-weight: 650; }
