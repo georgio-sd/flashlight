@@ -266,7 +266,7 @@ custom_file /mnt/mailserver/etc/nftables/webmail.nft \
   "#   meta skuid webmail tcp dport 443 accept                                  (HTTPS anywhere)" \
   "#   meta skuid webmail tcp dport { 80, 443 } accept                          (HTTP and HTTPS anywhere)" \
   "#   meta skuid webmail ip daddr 203.0.113.10 tcp dport 8080 accept           (one port of one server)" \
-  "#   meta skuid webmail ip daddr 127.0.0.1 tcp dport 6379 accept              (a local service: Valkey)"
+  "#   meta skuid webmail ip daddr 127.0.0.1 tcp dport 9000 accept              (a service of yours on the server)"
 printf '%s\n' "# Flashlight: webmail's network access (base.sh). DON'T EDIT: rewritten on every new instance;" \
   "# your exceptions go to /mnt/mailserver/etc/nftables/webmail.nft (then run: sudo /usr/local/sbin/webmail-firewall)" \
   'table inet flashlight_webmail' 'delete table inet flashlight_webmail' \

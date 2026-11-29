@@ -632,8 +632,8 @@ meta skuid webmail tcp dport 443 accept
 meta skuid webmail tcp dport { 80, 443 } accept
 # one port of one server only
 meta skuid webmail ip daddr 203.0.113.10 tcp dport 8080 accept
-# a service on the server itself (here Valkey, port 6379)
-meta skuid webmail ip daddr 127.0.0.1 tcp dport 6379 accept
+# a service of yours on the server itself, port 9000
+meta skuid webmail ip daddr 127.0.0.1 tcp dport 9000 accept
 ```
 
 Then apply it:
