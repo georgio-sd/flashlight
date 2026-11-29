@@ -4,10 +4,11 @@
 All notable changes of Flashlight Mail Server. Each release has a tag (`v1.0`, ...) and a page under GitHub
 Releases with its templates. How to move a server to a newer release: [docs/UPGRADING.md](docs/UPGRADING.md).
 
-## [Unreleased]
+## [1.2] - 2026-11-29
 
-Changes for the next release (1.2). Its installer files are in the public bucket folder `v1.2/`; the `v1.1/`
-folder is frozen.
+Webmail kept apart from the rest of the server, the Mail storage statistics page, messages up to 25 MB, Trash
+and Junk emptied after 30 days, spam learning that works with Outlook's folders, and fixes of stage 1 rollbacks.
+The data on EFS change: one migration.
 
 | Program | 1.1 | 1.2 |
 |---|---|---|
@@ -20,6 +21,21 @@ folder is frozen.
 | oletools (macro check in attachments) | 0.60.2 | 0.60.2 |
 | olefy (connects oletools to Rspamd) | 9c01c57 | 9c01c57 |
 | amazon-efs-utils (EFS client) | 3.4.0 | 3.4.0 |
+
+### Upgrading from 1.1
+
+Follow [docs/UPGRADING.md](docs/UPGRADING.md). Every parameter of a 1.1 stack is still allowed: keep them all
+as they are. Two defaults changed (DnsPreset has none, InstanceLifecycle is On-Demand), but a stack keeps its
+own values at updates.
+
+The data change: the new instance backs up the data and runs one migration, which hands Roundcube's temporary
+files and logs on EFS to its new user `webmail`; the event log shows `UPGRADE step 1.1-1.2 done`.
+
+Webmail may now connect only to IMAP, sending and ManageSieve on the server itself. Roundcube plugins of your
+own that connect elsewhere need an exception (INSTALL, Customizing the server); the `password` plugin with the
+`sql` driver no longer works by design.
+
+From 1.0, upgrade straight to 1.2; the parameters to change first are under "Upgrading from 1.0" of 1.1 below.
 
 ### Security
 
