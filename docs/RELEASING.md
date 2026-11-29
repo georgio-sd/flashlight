@@ -271,9 +271,9 @@ The release fixes what was done on `develop` and builds the bridge from the prev
     then bans nobody).
 12. **Test the upgrade** on a stand installed from the previous release, following UPGRADING.md step by step:
     `UPGRADE` lines in the event log, `flashlight=X.Y` in `versions`, the admin's settings files unchanged, mail
-    still there, the logs written as in step 11. If the release has a migration, also test a release skip (from two releases back) if one exists,
-    and a failing migration. A failing migration is tested on the instance with `MIGRATIONS_DIR`, `RELEASES` and
-    `THIS_RELEASE`, which `upgrade-data` reads instead of its built-in values.
+    still there, the logs written as in step 11. If the release has a migration, also test a release skip (from
+    two releases back) if one exists, and a failing migration. A failing migration is tested on the instance with
+    `MIGRATIONS_DIR`, `RELEASES` and `THIS_RELEASE`, which `upgrade-data` reads instead of its built-in values.
 13. **Publish the files.** Make sure `vX.Y/packages/` holds exactly the release's packages: the ones it updates
     (steps 6 to 8) replaced, the old ones removed. Upload `s3bucket/` to
     `s3://flashlight-mail-server/vX.Y/` once more, keeping the layout, so the folder matches the release, and check
