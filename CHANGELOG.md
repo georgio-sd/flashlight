@@ -28,6 +28,12 @@ folder is frozen.
   cheapest pool, from 25% up (was 30% above the cheapest): AWS's choice of the new pool may pass over the
   cheapest one, so at least two pools must be well below. A server younger than 14 days, and one whose group has
   only two pools, is left alone.
+- The Mail storage statistics page shows what the storage holds besides mail: the web applications, the database,
+  upgrade backups and dumps, and file overhead (EFS stores every file in 4 KB blocks, plus metadata), instead of
+  one "Other". A **?** next to each part of the storage bars explains it. INSTALL explains why a small server
+  stores more than its mail.
+- The backup of a web application kept after its update is one archive (`old.tar.gz`) instead of its folder of
+  thousands of files: smaller, and far fewer files on EFS.
 
 ## [1.2] - 2026-11-29
 

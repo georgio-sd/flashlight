@@ -97,8 +97,8 @@ An application is installed on the first install. On existing data, every new in
 1. dumps the application's database and moves its folder into `backup/upgrade-NAME-<date>/`;
 2. runs the application's recipe `update_NAME` in `upgrade-data`: the new package goes into an empty folder,
    followed by the application's own upgrade steps (database schema, for example);
-3. records the new package. If the recipe fails, it puts the old folder and database back, writes `FAILED` and
-   stops the install.
+3. records the new package and packs the old folder into `old.tar.gz` (left unpacked, with a `WARN`, if packing
+   fails). If the recipe fails, it puts the old folder and database back, writes `FAILED` and stops the install.
 
 It never installs an older package than the recorded one (`WARN`, kept). An application without a recipe stops
 the install with `FAILED ... no update recipe` as soon as its package changes. The recipes exist for:

@@ -533,16 +533,21 @@ Times are in the server's time zone (TimeZone).
 | `mailbox_day` | mailbox and night: name, created, active, quota, size, messages, unread in the Inbox, Trash, Junk and Sent | 13 months |
 | `deleted_day` | trash folder of a deleted mailbox and night: size, when it was deleted | 13 months |
 | `domain_day` | domain and night: active, mailboxes, size, messages, deleted mailboxes | 5 years |
-| `storage_day` | night: the EFS size as AWS bills it (Standard, Infrequent Access, Archive), the mail and trash totals, the run's start, length and errors | 5 years |
-| `meta` | the schema version | |
+| `storage_day` | night: the EFS size as AWS bills it (Standard, Infrequent Access, Archive), the mail and trash totals, the disk usage of `www/`, `mysql/` and `backup/`, the run's start, length and errors | 5 years |
+| `meta` | the schema version (2 since 1.3; `storage-stats.sql` brings an older database up with `ADD COLUMN IF NOT EXISTS`) | |
 
 Sizes are Dovecot's own totals (`doveadm quota get -A`, `doveadm mailbox status -A`), read from its indexes:
 nothing is recounted, and a run takes about 5 minutes for 2,500 mailboxes. Trash, Junk and Sent are the folders
 of these names; folders that other programs use instead (Outlook's Deleted Items, for example) count in the
 mailbox's size only. What Dovecot doesn't serve (inactive mailboxes, mailboxes of an inactive domain) and the
 trash folders of deleted mailboxes are counted from the Maildir file names, which carry the sizes; a trash folder
-only once in its life, with a 10-minute limit and three nights at most. The EFS size comes from AWS. A source
-that fails leaves its fields empty; its error goes to `storage_day` and to a `WARN` line.
+only once in its life, with a 10-minute limit and three nights at most. The EFS size comes from AWS. The web
+applications (`www/`), the database (`mysql/`) and the backups (`backup/`) are measured with `du` (whole blocks,
+as EFS stores them): about 25,000 files and 7 to 17 seconds, the same every night, since their number follows
+upgrades, not mail. What is left of the EFS size is the per-file overhead of EFS (4 KB blocks, metadata of every
+file and folder), Dovecot's indexes, logs and the spam filter's data. A source that fails leaves its fields
+empty; its error goes to `storage_day` and to a `WARN` line. A snapshot without the folder sizes (from before
+1.3) shows them as one "Other".
 
 The page (`www/admin/storage_stats/index.php`, rewritten at every install) only reads. The thresholds of its
 amber marks come from the admin's `etc/storage-stats/custom.ini`, read at every visit. It connects as the `apache`

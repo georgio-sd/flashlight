@@ -151,7 +151,8 @@ case "$1" in
     bk=$efs/backup/upgrade-$name-$(date +%Y%m%d-%H%M%S)
     pkg=/root/$package old=$bk/old dest=$dir
     instance-log UPGRADE "$name $installed -> $package, backup in ${bk#$efs/}"
-    # backup: the database dump and the old folder itself (moved, not copied: the new package goes to an empty one)
+    # backup: the database dump and the old folder itself (moved, not copied: the new package goes to an empty one;
+    # packed into old.tar.gz once the update worked)
     if ! { mkdir -p $bk && chmod 700 $bk &&
         { [ -z "$db" ] || mariadb-dump -u root --single-transaction --routines --events --databases $db > $bk/db-$db.sql; } &&
         aws s3 cp s3://$BUCKET_CONFIG/$package $pkg --quiet && mv $dir $old; }; then
@@ -170,6 +171,14 @@ case "$1" in
       exit 1
     fi
     set_value $name $package
+    # the update worked: the old folder (thousands of files, moved for a quick rollback) is packed into one archive,
+    # smaller and far fewer files on EFS; unpacked if packing fails
+    if tar czf $bk/old.tar.gz -C $bk old; then
+      rm -rf $old
+    else
+      rm -f $bk/old.tar.gz
+      instance-log WARN "$name: the old version stays unpacked in ${bk#$efs/}/old (packing it failed)"
+    fi
     # upgrade backups are kept for 90 days, like the install logs
     find $efs/backup -maxdepth 1 -name 'upgrade-*' -mtime +90 -exec rm -rf {} +
     instance-log UPGRADE "$name now at $package" ;;

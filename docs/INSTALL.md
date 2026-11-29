@@ -574,9 +574,10 @@ See [Upgrading Flashlight](UPGRADING.md).
 shows who uses the mail storage. The server takes a snapshot every night at 04:15 (server time), so the page shows
 the state of that morning; a new server shows it from its first night on.
 
-- **Storage (EFS):** how much the server stores, as AWS bills it, and how that grew over 30 days, 3, 6 and 12
-  months; how much of it is in the cheaper Infrequent Access class; and how much is mail, deleted mailboxes and
-  the rest (indexes, databases and their dumps, logs, spam filter data).
+- **Storage (EFS):** how much the server stores, as AWS bills it, and how that grew over 7 and 30 days, 3, 6 and 12
+  months; how much of it is in the cheaper Infrequent Access class; and what it holds: mail, deleted mailboxes,
+  the web applications, the database, upgrade backups and dumps, and file overhead. A **?** next to each part
+  explains it.
 - **Domains:** each domain's size, messages and mailboxes, its share and growth over 30 days, its deleted
   mailboxes.
 - **Mailboxes:** each mailbox's size, messages, unread mail in the Inbox and how that changed over 30 days, its
@@ -587,6 +588,19 @@ the state of that morning; a new server shows it from its first night on.
   work: turned off, or their domain is.
 - **Deleted mailboxes:** the mail kept for 30 days after a mailbox was deleted (see [Mailboxes](#mailboxes)),
   with the days left.
+
+**Why the storage holds more than the mail.** On a small server the mail may be the smaller part:
+
+- **Web applications** (Roundcube, PostfixAdmin, phpMyAdmin), about 230 MB, and **the database**, about 200 MB
+  (MariaDB's own files of about 180 MB plus the data), are the same on every server.
+- **Upgrade backups**: each upgrade of Flashlight or of a web application keeps a copy of what it changed for 90
+  days, tens of MB each. The nightly database dumps are kept 28 days.
+- **File overhead**: EFS stores every file in 4 KB blocks and adds metadata for each file and folder. Each
+  message is a file, so a message of 1 KB takes over 4 KB. With ordinary mail (tens of KB per message) this adds
+  about 5 to 10% to the mail; with many small messages (notifications, short replies) far more.
+
+The first two stay the same as the mail grows, so their share shrinks: on a server with tens of GB of mail they
+are a few percent.
 
 Growth figures and charts build up: each appears once the server has that much history. **Download CSV** gives
 the mailbox or domain table as a file, sizes in bytes. A problem with the nightly snapshot shows at the top of

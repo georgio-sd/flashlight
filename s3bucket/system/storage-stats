@@ -14,6 +14,8 @@ Only what Dovecot doesn't know is counted from the Maildir file names (sizes are
 - inactive mailboxes and those of inactive domains (Dovecot doesn't list them);
 - trash folders of deleted mailboxes, once in their life: their size never changes, so a folder found in an earlier
   snapshot keeps that size. A folder whose count takes over 10 minutes is left for the next night, 3 nights at most.
+The web applications, the database and the backups are measured with du (about 25,000 files, seconds, the same
+every night: their number follows upgrades, not mail).
 A source that fails (Dovecot, AWS...) leaves its fields unknown (NULL); the rest is still written, and the errors go
 to storage_day and to a WARN line in /mnt/mailserver/log/instance.log.
 """
@@ -28,7 +30,12 @@ from datetime import date, datetime
 
 MAIL = '/mnt/mailserver/mail'
 TRASH = MAIL + '/.deleted'
-SCHEMA = '1'
+SCHEMA = '2'
+# the other folders of the "By content" bar (column: folder); the rest of the storage is EFS's per-file overhead
+# (4 KB blocks, metadata), Dovecot indexes, logs and the spam filter's data
+OTHER = {'webapps_bytes': '/mnt/mailserver/www', 'database_bytes': '/mnt/mailserver/mysql',
+         'backup_bytes': '/mnt/mailserver/backup'}
+DU_SECONDS = 300         # one folder measurement stops after this long
 WALK_SECONDS = 600       # one folder count stops after this long
 WALK_ATTEMPTS = 3        # nights a trash folder is tried; then it counts as too large
 FOLDERS = {'.Trash': 'trash_bytes', '.Junk': 'junk_bytes', '.Sent': 'sent_bytes'}   # Maildir++ names
@@ -105,6 +112,19 @@ def walk(path, deadline):
             if folder == '.' and (kind == 'new' or 'S' not in name.rpartition(':2,')[2]):
                 found['unread_inbox'] += 1
     return found
+
+
+def disk_usage(path):
+    """the space a folder takes (du: whole blocks, as EFS stores them), or None (and an error)"""
+    try:
+        r = subprocess.run(['du', '-s', '-B1', path], capture_output=True, text=True, timeout=DU_SECONDS)
+    except subprocess.TimeoutExpired:
+        note('du %s: over %d minutes, not measured' % (path, DU_SECONDS // 60))
+        return None
+    if r.returncode != 0 or not r.stdout.split():
+        note('du %s failed (%d): %s' % (path, r.returncode, (r.stderr.strip().splitlines() or [''])[-1][:200]))
+        return None
+    return int(r.stdout.split()[0])
 
 
 def main():
@@ -240,6 +260,7 @@ def main():
     storage = {'snapshot': today, 'efs_bytes': efs.get('Value'), 'efs_standard_bytes': efs.get('ValueInStandard'),
                'efs_ia_bytes': efs.get('ValueInIA'), 'efs_archive_bytes': efs.get('ValueInArchive'),
                'mailbox_bytes': summed(list(boxes.values()), 'bytes'), 'deleted_bytes': summed(deleted, 'bytes'),
+               **{column: disk_usage(folder) for column, folder in OTHER.items()},
                'started': started, 'duration_seconds': int(time.monotonic() - clock),
                'errors': '; '.join(errors)[:4000] or None}
     statements += inserts('storage_day', list(storage), [storage])

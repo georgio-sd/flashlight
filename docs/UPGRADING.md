@@ -116,7 +116,7 @@ The new instance mounts EFS and compares the release of the data with its own re
 
 Then it compares the web applications on EFS (PostfixAdmin, phpMyAdmin, Roundcube) with the release's versions.
 An older one is updated: its database and folder go to `/mnt/mailserver/backup/upgrade-<application>-<date>`
-(kept 90 days), the new version is installed with the application's own upgrade steps, and the event log shows
+(kept 90 days; the folder is packed into `old.tar.gz` once the update worked), the new version is installed with the application's own upgrade steps, and the event log shows
 `UPGRADE postfixadmin ... now at ...`. If that fails, the old version and its database are put back, a `FAILED`
 line is written and the install stops. Your settings files for the applications are not touched.
 
