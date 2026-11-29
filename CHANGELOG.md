@@ -21,6 +21,14 @@ folder is frozen.
 | olefy (connects oletools to Rspamd) | 9c01c57 | 9c01c57 |
 | amazon-efs-utils (EFS client) | 3.4.0 | 3.4.0 |
 
+### Changed
+
+- The weekly Spot price check no longer replaces the server only for it to land in the same pool, with minutes
+  without mail and nothing saved. It compares current prices instead of 7-day averages, and with the second
+  cheapest pool, from 25% up (was 30% above the cheapest): AWS's choice of the new pool may pass over the
+  cheapest one, so at least two pools must be well below. A server younger than 14 days, and one whose group has
+  only two pools, is left alone.
+
 ## [1.2] - 2026-11-29
 
 Webmail kept apart from the rest of the server, the Mail storage statistics page, messages up to 25 MB, Trash
