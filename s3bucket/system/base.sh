@@ -1398,7 +1398,7 @@ if [ "$FAIL2BAN" = 'ENABLED' ]; then
   # a reminder for the admin, next to the credentials
   printf 'To unban an IP address banned by fail2ban:\n   fail2ban-client unban <IP>\n' > /mnt/mailserver/root/unbanip
   # the webmail jail needs its log file to exist before Roundcube's first error
-  [ -f /var/www/webmail/logs/errors.log ] || install -o apache -g apache -m 640 /dev/null /var/www/webmail/logs/errors.log
+  [ -f /var/www/webmail/logs/errors.log ] || install -o webmail -g webmail -m 640 /dev/null /var/www/webmail/logs/errors.log
   efs_unit fail2ban
   # it reads the logs of these services and stops if a log file is missing: Apache's error_log appears only when
   # Apache first starts (on the first boot of an instance)
