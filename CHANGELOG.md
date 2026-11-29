@@ -30,7 +30,7 @@ folder is frozen.
   only two pools, is left alone.
 - The Mail storage statistics page shows what the storage holds besides mail: the web applications, the database,
   upgrade backups and dumps, and file overhead (EFS stores every file in 4 KB blocks, plus metadata), instead of
-  one "Other". A **?** next to each part of the storage bars explains it. INSTALL explains why a small server
+  one "Other". A (?) next to each part of the storage bars explains it. INSTALL explains why a small server
   stores more than its mail.
 - The backup of a web application kept after its update is one archive (`old.tar.gz`) instead of its folder of
   thousands of files: smaller, and far fewer files on EFS.

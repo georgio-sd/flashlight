@@ -576,7 +576,7 @@ the state of that morning; a new server shows it from its first night on.
 
 - **Storage (EFS):** how much the server stores, as AWS bills it, and how that grew over 7 and 30 days, 3, 6 and 12
   months; how much of it is in the cheaper Infrequent Access class; and what it holds: mail, deleted mailboxes,
-  the web applications, the database, upgrade backups and dumps, and file overhead. A **?** next to each part
+  the web applications, the database, upgrade backups and dumps, and file overhead. A (?) next to each part
   explains it.
 - **Domains:** each domain's size, messages and mailboxes, its share and growth over 30 days, its deleted
   mailboxes.
