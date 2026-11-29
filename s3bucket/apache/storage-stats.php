@@ -405,16 +405,21 @@ if ($csv && $last) {
   .jump { display: flex; flex-wrap: wrap; gap: 6px 20px; font-size: 14px; }
   h2 { scroll-margin-top: 16px; }
   table { border-collapse: collapse; width: 100%; }
+  /* titles sit on the bottom line, so a one-line title lines up with the last line of a two-line one */
   th { font-weight: 600; font-size: 12px; color: var(--muted); text-align: right; padding: 8px 10px;
-       border-bottom: 1px solid var(--line); white-space: nowrap; }
+       border-bottom: 1px solid var(--line); white-space: nowrap; vertical-align: bottom; }
   td { font-size: 13px; text-align: right; padding: 8px 10px; border-bottom: 1px solid var(--line); white-space: nowrap; }
   th.l, td.l { text-align: left; }
-  th button { all: unset; cursor: pointer; }
+  /* the title (a two-line one is a block of its own) and its sort arrow side by side, at the bottom */
+  th button { all: unset; cursor: pointer; display: inline-flex; align-items: flex-end; }
+  th button > span { display: block; }
   th button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   /* every column title keeps room for the sort arrow, shown only on the sorted one: a click doesn't move the columns */
   th button::after { content: "▼"; display: inline-block; width: 1em; margin-left: 3px; text-align: center;
                      visibility: hidden; }
   th[aria-sort] button::after { visibility: visible; } th[aria-sort="ascending"] button::after { content: "▲"; }
+  /* the values of a right-aligned column end where its title does, left of the arrow's room (12px + 3px) */
+  table.sortable td:not(.l) { padding-right: 25px; }
   tr.off td { background: var(--row-off); color: var(--muted); }
   tr.total td { font-weight: 650; border-bottom: none; border-top: 1px solid var(--muted); }
   td.big { font-weight: 650; }
@@ -630,8 +635,8 @@ endif;
           <th class="l"><button type="button" data-type="text">Active</button></th>
           <th aria-sort="descending"><button type="button" data-type="num">Size</button></th>
           <th><button type="button" data-type="num">Messages</button></th>
-          <th><button type="button" data-type="num">Unread in Inbox</button></th>
-          <th><button type="button" data-type="num">Unread, 30 days</button></th>
+          <th><button type="button" data-type="num"><span>Unread<br>in Inbox</span></button></th>
+          <th><button type="button" data-type="num"><span>Unread,<br>30 days</span></button></th>
           <th><button type="button" data-type="num">Trash</button></th>
           <th><button type="button" data-type="num">Junk</button></th>
           <th><button type="button" data-type="num">Sent</button></th>
