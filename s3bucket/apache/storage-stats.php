@@ -420,7 +420,7 @@ if ($csv && $last) {
   th[aria-sort] button::after { visibility: visible; } th[aria-sort="ascending"] button::after { content: "▲"; }
   /* the values of a right-aligned column end where its title does, left of the arrow's room (12px + 3px) */
   table.sortable td:not(.l) { padding-right: 25px; }
-  /* some titles a little to the left, over their values (Size, Sent, Quota; Size, Deleted); only drawn there, nothing moves */
+  /* two titles a little to the left, over their values (Size of the mailboxes, Deleted); only drawn there, nothing moves */
   th button.nudge { position: relative; left: -6px; } th button.nudge.more { left: -12px; }
   tr.off td { background: var(--row-off); color: var(--muted); }
   tr.total td { font-weight: 650; border-bottom: none; border-top: 1px solid var(--muted); }
@@ -641,8 +641,8 @@ endif;
           <th><button type="button" data-type="num"><span>Unread,<br>30 days</span></button></th>
           <th><button type="button" data-type="num">Trash</button></th>
           <th><button type="button" data-type="num">Junk</button></th>
-          <th><button type="button" data-type="num" class="nudge">Sent</button></th>
-          <th><button type="button" data-type="num" class="nudge">Quota</button></th>
+          <th><button type="button" data-type="num">Sent</button></th>
+          <th><button type="button" data-type="num">Quota</button></th>
           <th><button type="button" data-type="num">Used</button></th>
           <th><button type="button" data-type="text">Created</button></th>
         </tr></thead>
@@ -696,7 +696,7 @@ endif;
       <table class="sortable" id="deleted-table">
         <thead><tr>
           <th class="l" aria-sort="ascending"><button type="button" data-type="text">Mailbox</button></th>
-          <th><button type="button" data-type="num" class="nudge">Size</button></th>
+          <th><button type="button" data-type="num">Size</button></th>
           <th><button type="button" data-type="text" class="nudge more">Deleted</button></th>
           <th><button type="button" data-type="num">Days left</button></th>
         </tr></thead>
