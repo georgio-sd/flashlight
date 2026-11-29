@@ -265,9 +265,13 @@ The release fixes what was done on `develop` and builds the bridge from the prev
     stand's own domains, webmail, admin pages, DKIM, DNS records.
     Once per release, with the options on: Antivirus `ENABLED` (a test virus, EICAR, is refused) and
     AttachmentPolicy `Gmail` (an `.exe` attachment is refused with the explanation).
+    **Logs:** every log in the Logs table of ARCHITECTURE.md gets fresh lines from its own program after an
+    action that should log (a test mail, a failed webmail login, a wrong admin site password): the right owner,
+    a recent write time, no "Permission denied". A log nobody writes to fails silently (fail2ban, for one,
+    then bans nobody).
 12. **Test the upgrade** on a stand installed from the previous release, following UPGRADING.md step by step:
     `UPGRADE` lines in the event log, `flashlight=X.Y` in `versions`, the admin's settings files unchanged, mail
-    still there. If the release has a migration, also test a release skip (from two releases back) if one exists,
+    still there, the logs written as in step 11. If the release has a migration, also test a release skip (from two releases back) if one exists,
     and a failing migration. A failing migration is tested on the instance with `MIGRATIONS_DIR`, `RELEASES` and
     `THIS_RELEASE`, which `upgrade-data` reads instead of its built-in values.
 13. **Publish the files.** Make sure `vX.Y/packages/` holds exactly the release's packages: the ones it updates
