@@ -31,10 +31,10 @@
 # to migrations (configs that Flashlight owns are simply replaced, web applications are updated by version). A user
 # can skip releases: all steps from the data's release up to this one run in a row.
 #
-this_release=1.1
-releases="1.0 1.1"
+this_release=1.2
+releases="1.0 1.1 1.2"
 # the steps that have a migration script, e.g. "1.1-1.2 1.4-1.5"
-migrations=""
+migrations="1.1-1.2"
 #
 # Testing: THIS_RELEASE, RELEASES, MIGRATIONS and MIGRATIONS_DIR (local folder instead of the config bucket) replace
 # the above
@@ -126,7 +126,7 @@ update_roundcube() {
     cp -a $old/logs/. $dest/logs/ &&
     rm -rf $dest/installer $dest/public_html/installer.php &&
     php $dest/bin/update.sh --version=$from < /dev/null &&
-    chown -R apache: $dest/temp $dest/logs
+    chown -R webmail: $dest/temp $dest/logs
 }
 
 case "$1" in
@@ -148,7 +148,7 @@ case "$1" in
       instance-log FAILED "$name: no update recipe for $installed -> $package, nothing changed"
       exit 1
     fi
-    bk=$efs/backup/upgrade-$name-$(date +%Y-%m-%d-%H-%M-%S)
+    bk=$efs/backup/upgrade-$name-$(date +%Y%m%d-%H%M%S)
     pkg=/root/$package old=$bk/old dest=$dir
     instance-log UPGRADE "$name $installed -> $package, backup in ${bk#$efs/}"
     # backup: the database dump and the old folder itself (moved, not copied: the new package goes to an empty one)
@@ -213,7 +213,7 @@ case "$1" in
       instance-log UPGRADE "data $data -> $this_release, no data changes in between"
       exit 0
     fi
-    dir=$efs/backup/upgrade-$data-$this_release-$(date +%Y-%m-%d-%H-%M-%S)
+    dir=$efs/backup/upgrade-$data-$this_release-$(date +%Y%m%d-%H%M%S)
     instance-log UPGRADE "data $data -> $this_release, backup in ${dir#$efs/}"
     if ! backup $dir; then
       instance-log FAILED "upgrade backup failed, nothing changed"

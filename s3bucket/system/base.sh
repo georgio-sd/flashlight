@@ -161,12 +161,15 @@ done
 # kept for services-shutdown, which takes the address back if a newer instance fails and is terminated
 echo "$EIP_ID" > /usr/local/etc/eip-allocation-id
 #
-# Creating directories and the vmail user (owner of all mailboxes).
+# Creating directories, the vmail user (owner of all mailboxes) and the webmail user (Roundcube's PHP-FPM pool).
+# Their IDs are fixed: EFS keeps file owners as numbers, which every new instance must map to the same users.
 # Writing this instance's EFS flag makes the instance that runs now stop its services (double-inst-prot).
 rm -f /mnt/mailserver/flag-ec2id-*
 printf "Do not delete this file" > /mnt/mailserver/flag-ec2id-$instid
 groupadd -g 5000 vmail
 useradd -M -d /mnt/mailserver/mail -g 5000 -u 5000 -s /sbin/nologin vmail
+groupadd -g 5001 webmail
+useradd -M -d /nonexistent -g 5001 -u 5001 -s /sbin/nologin webmail
 if [ ! -f $flag ]; then
   mkdir /mnt/mailserver/root /mnt/mailserver/automation /mnt/mailserver/log /mnt/mailserver/backup
   mkdir /mnt/mailserver/www /mnt/mailserver/etc /mnt/mailserver/mail
@@ -238,7 +241,7 @@ dracut -f --kver "$(grubby --default-kernel | sed 's|^/boot/vmlinuz-||')"
 #
 # Instance metadata (IMDS, 169.254.169.254) for root only. It hands out the instance role's AWS credentials and the
 # UserData with the stack's parameters to any local process that asks; a broken-into web application (they run
-# as apache) would get the server's rights in AWS: DNS records, the Elastic IP, replacing the instance.
+# as apache or webmail) would get the server's rights in AWS: DNS records, the Elastic IP, replacing the instance.
 # Everything of ours that needs it runs as root: the AWS CLI, boto3 scripts, certbot, the EFS mount helper, cron
 # jobs. A service that isn't root and needs AWS access would fail here with a refused connection.
 # (nftables.service loads the file at every boot; fail2ban keeps its own tables next to it)
@@ -246,7 +249,56 @@ printf '%s\n' "# Flashlight: instance metadata for root only (base.sh). DON'T ED
   'table inet flashlight_imds {' '  chain output {' '    type filter hook output priority 0; policy accept;' \
   '    ip daddr 169.254.169.254 meta skuid != 0 reject' '  }' '}' > /etc/nftables/flashlight-imds.nft
 echo 'include "/etc/nftables/flashlight-imds.nft"' >> /etc/sysconfig/nftables.conf
+#
+# Webmail's network access, for the webmail user only (Roundcube's PHP-FPM pool). Roundcube needs IMAP, sending
+# (587) and ManageSieve on the server itself (its database is a unix socket, which nftables doesn't see). The rest
+# is refused: a broken-into Roundcube can't relay through port 25 (Postfix lets 127.0.0.1 send anywhere without a
+# login), reach the Rspamd controller or Valkey (no password from the server itself), nor the internet.
+# The admin's exceptions (etc/nftables/webmail.nft on EFS, see INSTALL.md) go in before the reject. nftables
+# loads at boot, before EFS is mounted, so webmail-firewall copies them to the instance, only after nft checked
+# them (a broken file would stop every rule from loading at the next boot, the IMDS rule included). The rule file
+# starts by deleting its table, so it reloads alone, at once, without touching the other tables (fail2ban's).
+custom_file /mnt/mailserver/etc/nftables/webmail.nft \
+  "# Your exceptions to the network rule of webmail (Roundcube): it may connect only to IMAP, sending (587) and" \
+  "# ManageSieve on the server itself, which is all Roundcube needs. A plugin that connects elsewhere needs a line" \
+  "# here. Flashlight upgrades never change this file. After editing, run: sudo /usr/local/sbin/webmail-firewall" \
+  "# Examples (remove the \"#\" and put in your ports and addresses):" \
+  "#   meta skuid webmail tcp dport 443 accept                                  (HTTPS anywhere)" \
+  "#   meta skuid webmail tcp dport { 80, 443 } accept                          (HTTP and HTTPS anywhere)" \
+  "#   meta skuid webmail ip daddr 203.0.113.10 tcp dport 8080 accept           (one port of one server)" \
+  "#   meta skuid webmail ip daddr 127.0.0.1 tcp dport 9000 accept              (a service of yours on the server)"
+printf '%s\n' "# Flashlight: webmail's network access (base.sh). DON'T EDIT: rewritten on every new instance;" \
+  "# your exceptions go to /mnt/mailserver/etc/nftables/webmail.nft (then run: sudo /usr/local/sbin/webmail-firewall)" \
+  'table inet flashlight_webmail' 'delete table inet flashlight_webmail' \
+  'table inet flashlight_webmail {' '  chain output {' '    type filter hook output priority 0; policy accept;' \
+  '    meta skuid webmail ip daddr 127.0.0.1 tcp dport { 143, 587, 4190 } accept' \
+  '    include "/etc/nftables/flashlight-webmail-custom.nft"' '    meta skuid webmail reject' '  }' '}' \
+  > /etc/nftables/flashlight-webmail.nft
+: > /etc/nftables/flashlight-webmail-custom.nft
+cat > /usr/local/sbin/webmail-firewall <<'EOF'
+#!/bin/bash
+# Flashlight (base.sh; rewritten on every new instance): loads webmail's network rule with the admin's exceptions
+# from /mnt/mailserver/etc/nftables/webmail.nft. The exceptions are checked first; if nft finds an error, it is
+# shown and nothing changes (the rules that run now stay, and so does the copy loaded at boot).
+dir=/etc/nftables
+cp /mnt/mailserver/etc/nftables/webmail.nft $dir/flashlight-webmail-custom.nft.new || exit 1
+sed 's|flashlight-webmail-custom\.nft"|flashlight-webmail-custom.nft.new"|' $dir/flashlight-webmail.nft \
+  > $dir/flashlight-webmail-check.nft
+if nft -c -f $dir/flashlight-webmail-check.nft; then
+  rm -f $dir/flashlight-webmail-check.nft
+  mv $dir/flashlight-webmail-custom.nft.new $dir/flashlight-webmail-custom.nft
+  nft -f $dir/flashlight-webmail.nft && echo "webmail-firewall: loaded"
+else
+  rm -f $dir/flashlight-webmail-check.nft $dir/flashlight-webmail-custom.nft.new
+  echo "webmail-firewall: error in /mnt/mailserver/etc/nftables/webmail.nft (above), nothing changed" >&2
+  exit 1
+fi
+EOF
+chmod 755 /usr/local/sbin/webmail-firewall
+echo 'include "/etc/nftables/flashlight-webmail.nft"' >> /etc/sysconfig/nftables.conf
 systemctl enable --now nftables
+/usr/local/sbin/webmail-firewall ||
+  /usr/local/sbin/instance-log WARN "webmail-firewall: error in etc/nftables/webmail.nft, your exceptions are left out (details in the install log)"
 #
 # Swap: a cushion for short memory peaks (ClamAV holds two copies of its database while it loads new signatures,
 # for example), so the kernel doesn't stop a service when memory runs out for a moment; the server slows down
@@ -337,6 +389,14 @@ systemctl enable --now mariadb
 #
 # Data from an older Flashlight release: back up, run the migrations up to this release, restore all on a failure
 /usr/local/sbin/upgrade-data run
+#
+# The database of the "Mail storage statistics" page of the admin site: created where missing, so new installs and
+# upgrades from older releases get it alike. storage-stats fills it every night; the page reads it as the apache user
+# through the unix socket (SELECT only, no password). Mail works without it, so a failure here is only a warning.
+aws s3 cp s3://$BUCKET_CONFIG/storage-stats.sql /root/storage-stats.sql
+mysql -u root < /root/storage-stats.sql ||
+  /usr/local/sbin/instance-log WARN "storage statistics: database not set up (details in the install log)"
+rm -f /root/storage-stats.sql
 #
 # Installing phpMyAdmin and postfixadmin (pinned releases from the config bucket)
 pfa_tar=postfixadmin-v4.0.7-php74.tar.gz
@@ -500,7 +560,7 @@ fi
 #
 # Spot instances: on the interruption notice and on the weekly price check the instance stops its
 # services and asks the ASG to replace it (replace-instance); events go to /mnt/mailserver/log/instance.log
-for tool in replace-instance rebuild-check mailbox-cleanup db-backup outbound-alert valkey-check; do
+for tool in replace-instance rebuild-check mailbox-cleanup db-backup outbound-alert valkey-check storage-stats; do
   aws s3 cp s3://$BUCKET_CONFIG/$tool /mnt/mailserver/automation/
   chmod 700 /mnt/mailserver/automation/$tool
 done
@@ -536,6 +596,8 @@ crontab=/mnt/mailserver/etc/crontab
   [ "$ANTISPAM" = 'ENABLED' ] && echo "*/10 *  *  *  * root /mnt/mailserver/automation/outbound-alert $ADMIN_EMAIL $(echo "$DOMAIN_NAMES" | cut -d',' -f 1) $ADMIN_DOMAIN"
   # spam filter: a WARN line in instance.log while its data in Valkey take more than 85% of the memory cap
   [ "$ANTISPAM" = 'ENABLED' ] && echo '40   5  *  *  * root /mnt/mailserver/automation/valkey-check'
+  # the night's snapshot for the admin site's "Mail storage statistics" page (an hour after the scheduled rebuild)
+  echo "15   4  *  *  * root /mnt/mailserver/automation/storage-stats $MAIL_STORAGE $AWS_REGION"
   echo '# Flashlight end'
 } > $crontab.new
 mv $crontab.new $crontab
@@ -651,7 +713,56 @@ rm -f /mnt/mailserver/etc/dovecot/dovecot.conf /mnt/mailserver/etc/dovecot/dovec
 custom_file /mnt/mailserver/etc/dovecot/custom.conf \
   "# Your Dovecot settings. Flashlight's /etc/dovecot/dovecot.conf includes this file at its end, so the values" \
   "# set here win; Flashlight upgrades never change this file. Reload Dovecot after editing (systemctl reload" \
-  "# dovecot). Example:" "#   protocol imap {" "#     mail_max_userip_connections = 50" "#   }"
+  "# dovecot). Example:" "#   protocol imap {" "#     mail_max_userip_connections = 50" "#   }" \
+  "#" \
+  "# Trash and spam folders in another language (or of other names): see INSTALL.md, Customizing the server." \
+  "# Remove the \"#\" in front of the lines you need and put your folder names in. Example:" \
+  "#   namespace inbox {" \
+  "#     mailbox \"Удаленные\" {" \
+  "#       special_use = \\Trash" \
+  "#       autoexpunge = 30d" \
+  "#     }" \
+  "#     mailbox \"Нежелательная почта\" {" \
+  "#       special_use = \\Junk" \
+  "#       autoexpunge = 30d" \
+  "#     }" \
+  "#     mailbox \"Gelöschte Elemente\" {" \
+  "#       special_use = \\Trash" \
+  "#       autoexpunge = 30d" \
+  "#     }" \
+  "#     mailbox \"Junk-E-Mail\" {" \
+  "#       special_use = \\Junk" \
+  "#       autoexpunge = 30d" \
+  "#     }" \
+  "#   }" \
+  "#   plugin {" \
+  "#     # Two rules per spam folder, numbered from 21 on without gaps (1 to 20 are Flashlight's)" \
+  "#" \
+  "#     # --- 21: moved into «Нежелательная почта»: spam ---" \
+  "#     imapsieve_mailbox21_name = Нежелательная почта" \
+  "#     imapsieve_mailbox21_causes = COPY APPEND" \
+  "#     imapsieve_mailbox21_before = file:/etc/dovecot/sieve/learn-spam.sieve" \
+  "#" \
+  "#     # --- 22: moved out of «Нежелательная почта»: not spam ---" \
+  "#     imapsieve_mailbox22_name = *" \
+  "#     imapsieve_mailbox22_from = Нежелательная почта" \
+  "#     imapsieve_mailbox22_causes = COPY" \
+  "#     imapsieve_mailbox22_before = file:/etc/dovecot/sieve/learn-ham.sieve" \
+  "#" \
+  "#     # --- 23: moved into «Junk-E-Mail»: spam ---" \
+  "#     imapsieve_mailbox23_name = Junk-E-Mail" \
+  "#     imapsieve_mailbox23_causes = COPY APPEND" \
+  "#     imapsieve_mailbox23_before = file:/etc/dovecot/sieve/learn-spam.sieve" \
+  "#" \
+  "#     # --- 24: moved out of «Junk-E-Mail»: not spam ---" \
+  "#     imapsieve_mailbox24_name = *" \
+  "#     imapsieve_mailbox24_from = Junk-E-Mail" \
+  "#     imapsieve_mailbox24_causes = COPY" \
+  "#     imapsieve_mailbox24_before = file:/etc/dovecot/sieve/learn-ham.sieve" \
+  "#" \
+  "#     # --- all your trash and spam folders: moving out of a spam folder into one of these doesn't teach \"not spam\" ---" \
+  "#     sieve_env_custom_no_ham = Удаленные|Нежелательная почта|Gelöschte Elemente|Junk-E-Mail" \
+  "#   }"
 efs_unit dovecot
 restart_unit dovecot
 # logins are checked against the PostfixAdmin database
@@ -674,7 +785,7 @@ if [ ! -f $flag ]; then
   rm $rc_tar $larry_tar
   # the web installer isn't needed: the database and the config are prepared here
   rm -rf /var/www/webmail/installer /var/www/webmail/public_html/installer.php
-  chown -R apache: /var/www/webmail/temp /var/www/webmail/logs
+  chown -R webmail: /var/www/webmail/temp /var/www/webmail/logs
   secret_step generate the Roundcube encryption key
   /usr/local/sbin/secrets set roundcube_des_key "$(pwgen 32 1)"
   set -x
@@ -698,8 +809,9 @@ set -x
 custom_file /mnt/mailserver/etc/roundcube/custom.inc.php "<?php" \
   "// Your Roundcube settings. Flashlight's config/config.inc.php includes this file at its end, so the values set" \
   "// here win; Flashlight upgrades never change this file. Example:" "//   \$config['product_name'] = 'My Mail';"
-# the config holds the database password (and so may the admin's file): readable by the web server only
-chown root:apache $rc_conf /mnt/mailserver/etc/roundcube/custom.inc.php
+# the config holds the database password and the encryption key (and so may the admin's file): readable by
+# Roundcube's own PHP-FPM pool only, not by the admin site's
+chown root:webmail $rc_conf /mnt/mailserver/etc/roundcube/custom.inc.php
 chmod 640 $rc_conf /mnt/mailserver/etc/roundcube/custom.inc.php
 # Roundcube's logs on EFS (errors.log, sendmail.log ...) are rotated weekly by the system's logrotate and kept
 # 13 weeks, like the other logs. Roundcube opens the file for every line, so it needs no reload; fail2ban follows
@@ -707,23 +819,26 @@ chmod 640 $rc_conf /mnt/mailserver/etc/roundcube/custom.inc.php
 cat > /etc/logrotate.d/roundcube <<'EOF'
 # Flashlight: Roundcube logs on EFS. DON'T EDIT: rewritten at every boot from the Flashlight release.
 /mnt/mailserver/www/webmail/logs/*.log {
-    su apache apache
+    su webmail webmail
     weekly
     rotate 13
     compress
     delaycompress
     missingok
     notifempty
-    create 640 apache apache
+    create 640 webmail webmail
 }
 EOF
 #
 # PHP settings, rewritten at every boot (the package's php.ini stays untouched):
-# time zone, and attachments up to the 20 MB message limit of Postfix
+# time zone, and attachments up to the 25 MB message limit of Postfix (an 18 MB file is about 25 MB once encoded).
+# The two PHP-FPM pools share one opcache: without validate_permission, Roundcube's pool could include a script of
+# the admin site from the cache (PostfixAdmin's config with the database password, tested) that it can't read
 cat > /etc/php.d/99-flashlight.ini <<EOF
 date.timezone = $TIMEZONE
-upload_max_filesize = 15M
-post_max_size = 20M
+upload_max_filesize = 18M
+post_max_size = 25M
+opcache.validate_permission = 1
 EOF
 #
 # MariaDB root password and daily database backups.
@@ -753,6 +868,25 @@ aws s3 cp s3://$BUCKET_CONFIG/admin-index.html /var/www/admin/index.html
 sed -i "s/{MailDomain}/$MAIL_DOMAIN/g; s/{Version}/$(/usr/local/sbin/upgrade-data release)/g" /var/www/admin/index.html
 [ "$ANTISPAM" = 'ENABLED' ] || sed -i '/<!-- rspamd -->/,/<!-- \/rspamd -->/d' /var/www/admin/index.html
 chmod 644 /var/www/admin/index.html
+# the admin site's icon in the browser tab (also served for /favicon.ico, sites.conf)
+aws s3 cp s3://$BUCKET_CONFIG/favicon.svg /var/www/admin/favicon.svg
+chmod 644 /var/www/admin/favicon.svg
+# the "Mail storage statistics" page (reads the flashlight database that storage-stats fills every night)
+mkdir -p /var/www/admin/storage_stats
+aws s3 cp s3://$BUCKET_CONFIG/storage-stats.php /var/www/admin/storage_stats/index.php
+sed -i "s/{MailDomain}/$MAIL_DOMAIN/g; s/{Version}/$(/usr/local/sbin/upgrade-data release)/g" \
+  /var/www/admin/storage_stats/index.php
+chmod 644 /var/www/admin/storage_stats/index.php
+# the admin's thresholds for the page's amber marks: created once, read by the page (apache), written by root only
+custom_file /mnt/mailserver/etc/storage-stats/custom.ini \
+  "; Your thresholds for the amber marks of the Mail storage statistics page (admin site, /storage_stats/)." \
+  "; The page reads this file at every visit; Flashlight upgrades never change it." \
+  "; Remove the \";\" in front of a line to change its value (whole numbers above 0)." "" \
+  "; more unread messages in the Inbox than this" ";unread_max = 400" \
+  "; unread messages in the Inbox grown by more than this in 30 days" ";unread_growth = 200" \
+  "; more of the quota used than this, in percent" ";quota_full = 90"
+chown root:apache /mnt/mailserver/etc/storage-stats/custom.ini
+chmod 640 /mnt/mailserver/etc/storage-stats/custom.ini
 # a self-signed certificate for "localhost", for the catch-all HTTPS site of sites.conf that refuses requests to
 # other names (with our real certificate, Apache warns that it doesn't match "localhost")
 openssl req -x509 -newkey rsa:2048 -nodes -days 3650 -subj /CN=localhost -addext subjectAltName=DNS:localhost \
@@ -785,11 +919,27 @@ mkdir -p /var/www/html
 # "AH02282: No slotmem from mod_heartmonitor" at every start
 sed -i 's/^LoadModule lbmethod_heartbeat_module/#&/' /etc/httpd/conf.modules.d/00-proxy.conf
 #
-# PHP-FPM pool sized by memory (local file, rewritten at every boot): about 10 PHP processes per 2 GB
-# (the package default of up to 50 could run a small server out of memory); processes are started
-# on demand and exit when idle instead of being kept running
+# PHP-FPM pools (local files, rewritten at every boot). Roundcube runs in its own pool as the webmail user, so a
+# hole in Roundcube doesn't reach the admin site's configs (PostfixAdmin's database of all mailboxes); only Apache
+# can connect to its socket, and the admin site's pool (www, the package's) refuses the webmail user. Processes
+# are started on demand and exit when idle, so a pool reserves no memory: max_children is only its ceiling.
+# Webmail: sized by memory, about 10 PHP processes per 2 GB (the package default of up to 50 could run a small
+# server out of memory). Its PHP errors go to Roundcube's errors.log on EFS, where Roundcube sends them anyway
+# (the webmail user can't write to /var/log/php-fpm). The admin site: 3, a few admins at a time.
 php_children=$(awk '/^MemTotal/ {n = int($2 / 1024 / 200); print (n < 5 ? 5 : n)}' /proc/meminfo)
-sed -i "s/^pm = .*/pm = ondemand/; s/^pm.max_children = .*/pm.max_children = $php_children/" /etc/php-fpm.d/www.conf
+cat > /etc/php-fpm.d/webmail.conf <<EOF
+; Flashlight: Roundcube's pool. DON'T EDIT: rewritten at every boot from the Flashlight release.
+[webmail]
+user = webmail
+group = webmail
+listen = /run/php-fpm/webmail.sock
+listen.acl_users = apache
+pm = ondemand
+pm.max_children = $php_children
+php_admin_flag[log_errors] = on
+php_value[error_log] = /var/www/webmail/logs/errors.log
+EOF
+sed -i "s/^pm = .*/pm = ondemand/; s/^pm.max_children = .*/pm.max_children = 3/" /etc/php-fpm.d/www.conf
 efs_unit httpd
 efs_unit php-fpm
 restart_unit httpd
@@ -871,7 +1021,7 @@ if [ "$ANTISPAM" = 'ENABLED' ]; then
   # IPv4 only: IPv6 is off, and the package's optional ::1 logs a bind warning at every start
   sed -i 's|^bind .*|bind 127.0.0.1|' /etc/valkey/valkey.conf
   # Memory cap. At the cap Valkey drops first the keys that expire soonest (volatile-ttl); keys without an expiry
-  # are never dropped. Expiring: rate limit counters, greylisting, caches, and Bayes words that are rare or common
+  # are never dropped. Expiring: rate limit counters, caches, and Bayes words that are rare or common
   # to spam and ham (bayes_expiry, see classifier-bayes.conf below); without an expiry: the Bayes words that
   # clearly mark spam or ham, and the Bayes counters. valkey-check warns at 85% of the cap.
   printf '%s\n' "# Flashlight: memory cap; at the cap the keys that expire soonest go first" "maxmemory 256mb" \
@@ -990,7 +1140,7 @@ EOF
     systemctl daemon-reload
     systemctl enable olefy
     rspamd_conf external_services.conf "oletools {" '  type = "oletools";' '  servers = "127.0.0.1:10050";' \
-      "  extended = false;" "  timeout = 20.0;" "  max_size = 20971520;" "}"
+      "  extended = false;" "  timeout = 20.0;" "  max_size = 26214400;" "}"
     rspamd_conf groups.conf 'group "flashlight" {' "  symbols {" \
       '    "OLETOOLS" { weight = 7.0; description = "Office document with a macro that runs by itself and does suspicious things"; }' \
       "  }" "}"
@@ -1024,7 +1174,7 @@ EOF
     done
     rspamd_conf antivirus.conf "clamav {" '  type = "clamav";' '  servers = "127.0.0.1:3310";' \
       "  scan_mime_parts = true;" '  symbol = "CLAM_VIRUS";' '  action = "reject";' \
-      "  message = '\${SCANNER}: virus found: \"\${VIRUS}\"';" "  timeout = 20.0;" "  max_size = 20971520;" "}"
+      "  message = '\${SCANNER}: virus found: \"\${VIRUS}\"';" "  timeout = 20.0;" "  max_size = 26214400;" "}"
     efs_unit clamd@scan
     efs_unit clamav-freshclam
     # clamd needs some time to load its database. It counts as started once it answers (up to 2 minutes; the "-"
@@ -1104,23 +1254,63 @@ EOF
 </Location>
 EOF
   #
-  # Learning from the users: moving a message into Junk teaches Rspamd it is spam, moving it out of Junk (not to
-  # Trash) that it isn't, from any mail program (Dovecot's imapsieve; dovecot.conf includes the file below)
+  # Learning from the users: moving a message into a spam folder teaches Rspamd it is spam, moving it out of one
+  # (not to a trash folder) that it isn't, from any mail program (Dovecot's imapsieve; dovecot.conf includes the
+  # file below). The folders go by name, also the names other programs use (Outlook: Junk Email, Deleted Items).
   cat > /etc/dovecot/flashlight-antispam.conf <<'EOF'
 # Flashlight: learning of the spam filter (included by dovecot.conf). DON'T EDIT: rewritten at every boot.
 plugin {
   sieve_plugins = sieve_imapsieve sieve_extprograms
   sieve_global_extensions = +vnd.dovecot.pipe +vnd.dovecot.environment
   sieve_pipe_bin_dir = /etc/dovecot/sieve/bin
-  # into Junk: spam
+  # into a spam folder (Junk, or the name another mail program uses: Spam, Junk E-mail, Outlook's Junk Email): spam
   imapsieve_mailbox1_name = Junk
   imapsieve_mailbox1_causes = COPY APPEND
   imapsieve_mailbox1_before = file:/etc/dovecot/sieve/learn-spam.sieve
-  # out of Junk: not spam (the script skips Trash)
-  imapsieve_mailbox2_name = *
-  imapsieve_mailbox2_from = Junk
-  imapsieve_mailbox2_causes = COPY
-  imapsieve_mailbox2_before = file:/etc/dovecot/sieve/learn-ham.sieve
+  imapsieve_mailbox2_name = Spam
+  imapsieve_mailbox2_causes = COPY APPEND
+  imapsieve_mailbox2_before = file:/etc/dovecot/sieve/learn-spam.sieve
+  imapsieve_mailbox3_name = Junk E-mail
+  imapsieve_mailbox3_causes = COPY APPEND
+  imapsieve_mailbox3_before = file:/etc/dovecot/sieve/learn-spam.sieve
+  imapsieve_mailbox4_name = Junk Email
+  imapsieve_mailbox4_causes = COPY APPEND
+  imapsieve_mailbox4_before = file:/etc/dovecot/sieve/learn-spam.sieve
+  # out of a spam folder: not spam (the script skips the trash and spam folders)
+  imapsieve_mailbox5_name = *
+  imapsieve_mailbox5_from = Junk
+  imapsieve_mailbox5_causes = COPY
+  imapsieve_mailbox5_before = file:/etc/dovecot/sieve/learn-ham.sieve
+  imapsieve_mailbox6_name = *
+  imapsieve_mailbox6_from = Spam
+  imapsieve_mailbox6_causes = COPY
+  imapsieve_mailbox6_before = file:/etc/dovecot/sieve/learn-ham.sieve
+  imapsieve_mailbox7_name = *
+  imapsieve_mailbox7_from = Junk E-mail
+  imapsieve_mailbox7_causes = COPY
+  imapsieve_mailbox7_before = file:/etc/dovecot/sieve/learn-ham.sieve
+  imapsieve_mailbox8_name = *
+  imapsieve_mailbox8_from = Junk Email
+  imapsieve_mailbox8_causes = COPY
+  imapsieve_mailbox8_before = file:/etc/dovecot/sieve/learn-ham.sieve
+  # 9-20: reserved for Flashlight's future rules. Dovecot reads the rules in order and stops at the first missing
+  # number, so these hold the place: each matches no folder (a name of its own: Dovecot warns about duplicates) and
+  # runs nothing. The admin's own rules start at 21.
+  imapsieve_mailbox9_name = Flashlight reserved 9
+  imapsieve_mailbox10_name = Flashlight reserved 10
+  imapsieve_mailbox11_name = Flashlight reserved 11
+  imapsieve_mailbox12_name = Flashlight reserved 12
+  imapsieve_mailbox13_name = Flashlight reserved 13
+  imapsieve_mailbox14_name = Flashlight reserved 14
+  imapsieve_mailbox15_name = Flashlight reserved 15
+  imapsieve_mailbox16_name = Flashlight reserved 16
+  imapsieve_mailbox17_name = Flashlight reserved 17
+  imapsieve_mailbox18_name = Flashlight reserved 18
+  imapsieve_mailbox19_name = Flashlight reserved 19
+  imapsieve_mailbox20_name = Flashlight reserved 20
+  # moving out of a spam folder into one of these doesn't teach "not spam" (learn-ham.sieve). The admin's own
+  # names, folders in another language for example, go to custom_no_ham in custom.conf (INSTALL.md)
+  sieve_env_flashlight_no_ham = Trash|Deleted Messages|Deleted Items|Junk|Spam|Junk E-mail|Junk Email
 }
 EOF
   mkdir -p /etc/dovecot/sieve/bin
@@ -1129,9 +1319,11 @@ require ["vnd.dovecot.pipe", "copy", "imapsieve"];
 pipe :copy "rspamd-learn" ["spam"];
 EOF
   cat > /etc/dovecot/sieve/learn-ham.sieve <<'EOF'
-require ["vnd.dovecot.pipe", "copy", "imapsieve", "environment", "variables"];
+require ["vnd.dovecot.pipe", "copy", "imapsieve", "environment", "vnd.dovecot.environment", "variables"];
 if environment :matches "imap.mailbox" "*" { set "mailbox" "${1}"; }
-if string :is "${mailbox}" ["Trash", "Deleted Messages", "Junk"] { stop; }
+if environment :matches "vnd.dovecot.config.flashlight_no_ham" "*" { set "ours" "${1}"; }
+if environment :matches "vnd.dovecot.config.custom_no_ham" "*" { set "yours" "${1}"; }
+if string :contains "|${ours}|${yours}|" "|${mailbox}|" { stop; }
 pipe :copy "rspamd-learn" ["ham"];
 EOF
   printf '%s\n' '#!/bin/sh' '# Flashlight: passes a message moved into or out of Junk to Rspamd ($1: spam or ham)' \
@@ -1195,17 +1387,18 @@ if [ "$FAIL2BAN" = 'ENABLED' ]; then
   # (a v1.0 install has a link to EFS here: replace it, don't write through it)
   rm -f /etc/fail2ban/jail.local
   aws s3 cp s3://$BUCKET_CONFIG/jail.local /etc/fail2ban/jail.local
-  custom_file /mnt/mailserver/etc/fail2ban/custom.local \
-    "# Your fail2ban settings. fail2ban reads this file after Flashlight's /etc/fail2ban/jail.local, so the values" \
-    "# set here win; Flashlight upgrades never change this file. Restart fail2ban after editing it." \
-    "# Example:" "#   [sshd]" "#   maxretry = 10" "#   [DEFAULT]" "#   ignoreip = 203.0.113.5"
+  # the admin's file starts as our commented examples (the office address, milder limits, slow guessing)
+  if [ ! -f /mnt/mailserver/etc/fail2ban/custom.local ]; then
+    mkdir -p /mnt/mailserver/etc/fail2ban
+    aws s3 cp s3://$BUCKET_CONFIG/custom.local /mnt/mailserver/etc/fail2ban/custom.local
+  fi
   ln -sf /mnt/mailserver/etc/fail2ban/custom.local /etc/fail2ban/jail.d/custom.local
   # v1.0 kept our jail.local on EFS; it is rewritten on the instance now
   rm -f /mnt/mailserver/etc/fail2ban/jail.local
   # a reminder for the admin, next to the credentials
   printf 'To unban an IP address banned by fail2ban:\n   fail2ban-client unban <IP>\n' > /mnt/mailserver/root/unbanip
   # the webmail jail needs its log file to exist before Roundcube's first error
-  [ -f /var/www/webmail/logs/errors.log ] || install -o apache -g apache -m 640 /dev/null /var/www/webmail/logs/errors.log
+  [ -f /var/www/webmail/logs/errors.log ] || install -o webmail -g webmail -m 640 /dev/null /var/www/webmail/logs/errors.log
   efs_unit fail2ban
   # it reads the logs of these services and stops if a log file is missing: Apache's error_log appears only when
   # Apache first starts (on the first boot of an instance)

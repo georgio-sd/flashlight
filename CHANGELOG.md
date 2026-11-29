@@ -4,10 +4,126 @@
 All notable changes of Flashlight Mail Server. Each release has a tag (`v1.0`, ...) and a page under GitHub
 Releases with its templates. How to move a server to a newer release: [docs/UPGRADING.md](docs/UPGRADING.md).
 
+## [1.2] - 2026-11-29
+
+Webmail kept apart from the rest of the server, the Mail storage statistics page, messages up to 25 MB, Trash
+and Junk emptied after 30 days, spam learning that works with Outlook's folders, and fixes of stage 1 rollbacks.
+The data on EFS change: one migration.
+
+| Program | 1.1 | 1.2 |
+|---|---|---|
+| AlmaLinux (server base image) | 10.3 | 10.3 |
+| Roundcube (webmail) | 1.7.7 | 1.7.7 |
+| Roundcube skin Larry | 03ccd35 | 03ccd35 |
+| PostfixAdmin | 4.0.7 | 4.0.7 |
+| phpMyAdmin | 5.2.3 | 5.2.3 |
+| Rspamd (spam filter) | 4.3.1 | 4.3.1 |
+| oletools (macro check in attachments) | 0.60.2 | 0.60.2 |
+| olefy (connects oletools to Rspamd) | 9c01c57 | 9c01c57 |
+| amazon-efs-utils (EFS client) | 3.4.0 | 3.4.0 |
+
+### Upgrading from 1.1
+
+Follow [docs/UPGRADING.md](docs/UPGRADING.md). Every parameter of a 1.1 stack is still allowed: keep them all
+as they are. Two defaults changed (DnsPreset has none, InstanceLifecycle is On-Demand), but a stack keeps its
+own values at updates.
+
+The data change: the new instance backs up the data and runs one migration, which hands Roundcube's temporary
+files and logs on EFS to its new user `webmail`; the event log shows `UPGRADE step 1.1-1.2 done`.
+
+Webmail may now connect only to IMAP, sending and ManageSieve on the server itself. Roundcube plugins of your
+own that connect elsewhere need an exception (INSTALL, Customizing the server); the `password` plugin with the
+`sql` driver no longer works by design.
+
+From 1.0, upgrade straight to 1.2; the parameters to change first are under "Upgrading from 1.0" of 1.1 below.
+
+### Security
+
+- The config bucket refuses requests without TLS (a bucket policy); Flashlight and the AWS tools use HTTPS anyway.
+- Webmail runs in its own PHP pool as its own user: a hole in Roundcube no longer reaches the admin site's
+  configs, among them the password of the database of all mailboxes. The data change: one migration.
+- Webmail may connect only to IMAP, sending and ManageSieve on the server itself: a hole in Roundcube can't send
+  spam through the server, reach the spam filter's controls or the internet. Exceptions for a plugin of yours go
+  to `/mnt/mailserver/etc/nftables/webmail.nft` (INSTALL, Customizing the server).
+
+### Added
+
+- A second SPF record next to Flashlight's (added instead of editing it) is deleted at the next server start,
+  with a WARN line in `/mnt/mailserver/log/instance.log` that shows it: with two, every SPF check fails, this
+  server's mail included. Applies to every mail domain and to `mail.<main domain>`.
+- **Mail storage statistics** on the admin site (`/storage_stats/`, a tile on the start page): who uses the mail
+  storage. The storage as AWS bills it (Standard and Infrequent Access) and its growth; each domain and mailbox
+  with its size, unread mail and Trash, Junk and Sent, with amber marks for mailboxes that may be forgotten and for full quotas
+  (thresholds of your own in `/mnt/mailserver/etc/storage-stats/custom.ini`);
+  the deleted mailboxes and the days they have left. A snapshot is taken every night at 04:15 from Dovecot's own
+  totals, light on the server; history is kept 13 months per mailbox and 5 years per domain and for the storage.
+  Both tables also as CSV.
+- An icon for the admin site in the browser tab.
+- Trash and spam folders in another language, or of other names: the admin can add them in Dovecot's
+  `custom.conf`, so they are emptied after 30 days and teach the spam filter (INSTALL, Customizing the server,
+  with a command that lists the folders of all mailboxes).
+
+### Fixed
+
+- Spam deleted from Junk in Outlook (which moves it to its own Deleted Items folder) no longer teaches the spam
+  filter that it isn't spam. Moving mail into or out of Outlook's Junk Email folder (or folders named Spam or
+  Junk E-mail) now teaches the filter like Junk does.
+- A failed first creation of stage 1 no longer ends in ROLLBACK_FAILED with a config bucket that has to be
+  emptied and deleted by hand: the rollback empties the bucket, so it is deleted with the rest. A rollback within
+  a few minutes after the reverse DNS of the Elastic IP was set no longer fails either (AWS refused to remove a
+  record it was still applying): stage 1 now waits until the record is applied, then removes it.
+- The rollback of a failed first creation of stage 1 removes only the A records of `admin.` and `mail.` that point
+  to the stack's own Elastic IP, which is released right after. It no longer deletes the domain's MX, DKIM and
+  DMARC records when stage 1 is stopped by another resource, a timeout or a cancel (1.1 fixed only a failure of
+  the DNS step itself), and it no longer leaves A records pointing to the released address after such a failure.
+
+### Changed
+
+- Stage 2's DnsPreset parameter (the name of the stage 1 stack) has no default any more; it was
+  `MailServerDnsPreset`. The console now asks for the name, so a stage 1 stack named after the domain
+  (`example-com`, as INSTALL recommends) isn't paired with a wrong default, and a name with a dot is refused before
+  anything is created. Existing stacks keep their value at updates.
+- New servers run On-Demand by default (InstanceLifecycle; it was Spot). Spot, much cheaper but with 5 to 10
+  minutes without mail when AWS takes an instance back, is now a choice. Existing stacks keep their setting at
+  updates.
+- The templates have a description, shown in the CloudFormation console, and the first parameter of each stage
+  reminds how to name its stack (`example-com`, `example-com-server`).
+- fail2ban's settings file (`/mnt/mailserver/etc/fail2ban/custom.local`) starts with commented examples on a new
+  install: addresses that are never banned (an office behind one router, the administrator's own address), milder
+  limits, shorter or no repeat bans, and rules against slow password guessing (a few tries per hour from each
+  address). INSTALL explains Flashlight's limits and how repeat bans grow. An existing file is not changed.
+- fail2ban's rule for the administration site counts only wrong user names and passwords. Requests Apache
+  refuses anyway (403, such as opening the server by its IP address) no longer count, so three visits to the
+  server's address no longer ban the whole web, webmail included, for an hour.
+- The installer files come from a new public bucket, `flashlight-mail-server` in us-west-2 (was
+  `mail-server-bundles` in eu-central-1). Stage 1 of 1.2 and later uses it; it only answers HTTPS.
+- Turning a domain off in PostfixAdmin (Active) now also stops its mailboxes from logging in and sending, like
+  turning off each mailbox; before, it only refused the domain's incoming mail. Mail and settings stay.
+- Install logs, upgrade backups and the trash folders of deleted mailboxes are named with a compact date and
+  time, `20261125-230930` (was `2026-11-25-23-09-30`, and `2026-11-25-230930` for the trash). Older ones keep
+  their names until they are deleted by age.
+- Messages can be up to 25 MB, incoming and outgoing (was 20 MB); a single attachment in webmail up to 18 MB.
+  The receiving server may have a lower limit of its own.
+- Trash and Junk are emptied of messages older than 30 days, counted from when a message got there (before,
+  they kept everything until the user emptied them). The period can be changed per folder in Dovecot's
+  `custom.conf` (INSTALL, Customizing the server).
+
 ## [1.1] - 2026-11-23
 
 Security updates of the web applications, alert emails, web applications updated at upgrades, costs per server in
 the billing, and fixes from running the 1.0 servers. The data on EFS need no changes.
+
+| Program | 1.0 | 1.1 |
+|---|---|---|
+| AlmaLinux (server base image) | 10.2 | **10.3** |
+| Roundcube (webmail) | 1.7.6 | **1.7.7** |
+| Roundcube skin Larry | 03ccd35 | 03ccd35 |
+| PostfixAdmin | 4.0.6 | **4.0.7** |
+| phpMyAdmin | 5.2.3 | 5.2.3 |
+| Rspamd (spam filter) | 4.3.0 | **4.3.1** |
+| oletools (macro check in attachments) | 0.60.2 | 0.60.2 |
+| olefy (connects oletools to Rspamd) | 9c01c57 | 9c01c57 |
+| amazon-efs-utils (EFS client) | 3.3.5 | **3.4.0** |
 
 ### Upgrading from 1.0
 
@@ -157,6 +273,18 @@ default.
 A rewrite of the installer on current software, with a spam filter, automatic recovery and upgrades between
 releases.
 
+| Program | Version |
+|---|---|
+| AlmaLinux (server base image) | 10.2 |
+| Roundcube (webmail) | 1.7.6 |
+| Roundcube skin Larry | 03ccd35 |
+| PostfixAdmin | 4.0.6 |
+| phpMyAdmin | 5.2.3 |
+| Rspamd (spam filter) | 4.3.0 |
+| oletools (macro check in attachments) | 0.60.2 |
+| olefy (connects oletools to Rspamd) | 9c01c57 |
+| amazon-efs-utils (EFS client) | 3.3.5 |
+
 ### Upgrading from 0.5
 
 There is no automatic upgrade from 0.5. Install 1.0 as a new server and move the mailboxes to it: the PostfixAdmin
@@ -219,4 +347,4 @@ passwords. From 1.0 on, upgrades between releases are automatic ([docs/UPGRADING
 
 ## [0.5] - 2025-11-07
 
-The original version, on AlmaLinux 8 (branch `dev`). Not maintained any more.
+The original version, on AlmaLinux 8 (tags `v0.5`–`v0.5.2`). Not maintained any more.

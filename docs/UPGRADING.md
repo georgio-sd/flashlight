@@ -13,34 +13,21 @@ and stays:
 
 | Kept as it is | Replaced by the new release |
 |---|---|
-| Mail, mailboxes, aliases, domains | Flashlight's own config files (Postfix, Dovecot, Apache, OpenDKIM, fail2ban, the web applications) |
-| MariaDB databases (PostfixAdmin, Roundcube, phpMyAdmin) | Our block in the crontab (`# Flashlight begin` ... `# Flashlight end`) |
-| Certificates, DKIM keys, passwords (`/mnt/mailserver/root`) | The instance itself: OS, packages, scripts |
-| Your own settings files (see below) | |
-| Your own crontab lines outside our block | |
+| Mail, mailboxes, aliases, domains | The instance itself: OS, packages, programs |
+| MariaDB databases (PostfixAdmin, Roundcube, phpMyAdmin) | Flashlight's own config files (Postfix, Dovecot, Apache, OpenDKIM, Rspamd, fail2ban, the web applications) |
+| Certificates, DKIM keys, passwords (`/mnt/mailserver/root`) | The web applications (Roundcube, PostfixAdmin, phpMyAdmin), when the release brings newer versions: updated by their own upgrade steps, after a backup |
+| **Your own settings files for every program**, which upgrades never change (`/mnt/mailserver/etc`, listed in [Customizing the server](INSTALL.md#customizing-the-server)) | Flashlight's scripts (`/mnt/mailserver/automation`) and its block in the same crontab (`# Flashlight begin` ... `# Flashlight end`) |
+| Your own lines in the crontab (`/mnt/mailserver/etc/crontab`, outside Flashlight's block) | The admin site's start page and its Mail storage statistics page |
 | The spam filter's learning, its web interface settings, statistics and the whitelist of partner domains (`/mnt/mailserver/valkey`, `/mnt/mailserver/rspamd`) | |
+| The mail storage statistics and their history (database `flashlight`) | |
+| The event log, install logs, database dumps and upgrade backups (`/mnt/mailserver/log`, `/mnt/mailserver/backup`) | |
+| The mail of deleted mailboxes, for its 30 days (`/mnt/mailserver/mail/.deleted`) | |
 
-Flashlight's config files are rebuilt at every boot, so any change made directly in them is lost at the next
-instance replacement, whether or not you upgrade. Your own settings go to the files below. Flashlight creates each
-file once with an explanation and an example and never changes it afterwards:
-
-| Program | Your settings file |
-|---|---|
-| Postfix | `/mnt/mailserver/etc/postfix/main.local.cf` |
-| Dovecot | `/mnt/mailserver/etc/dovecot/custom.conf` |
-| Apache | `/mnt/mailserver/etc/httpd/custom.conf`, `custom-mail.conf`, `custom-admin.conf` |
-| MariaDB | `/mnt/mailserver/etc/mariadb/custom.cnf` |
-| fail2ban | `/mnt/mailserver/etc/fail2ban/custom.local` |
-| Roundcube | `/mnt/mailserver/etc/roundcube/custom.inc.php` |
-| PostfixAdmin | `/mnt/mailserver/etc/postfixadmin/custom.php` |
-| phpMyAdmin | `/mnt/mailserver/etc/phpmyadmin/custom.php` |
-| Rspamd (spam filter) | files in `/mnt/mailserver/etc/rspamd/override.d/` (see the README there) |
-
-OpenDKIM has no settings file of its own. In Rspamd, a file of yours replaces the whole section of that name,
-Flashlight's settings included, so start from a copy of ours in `/etc/rspamd/local.d/`.
-
-Some releases also need a one-off change to the data, for example a new database column. The new instance
-does this itself during the upgrade (see [What happens on the server](#what-happens-on-the-server)).
+Everything in the left column is what this guide calls **the data**: it lives on EFS and outlives every
+instance. The `flashlight=` line of `/mnt/mailserver/versions` records which release the data belong to. Some
+upgrades from one release to the next also need a one-off change to the data, for example a new database
+column or a file moved to another folder; mail itself is never changed. The new instance makes these changes
+itself during the upgrade and then records its own release for the data (see [What happens on the server](#what-happens-on-the-server)).
 
 ## Before you start
 
@@ -53,7 +40,8 @@ does this itself during the upgrade (see [What happens on the server](#what-happ
    ```
 
    The `flashlight=` line is the release.
-3. Download the templates of the new release: `1-dns-preset.yaml`, `2-deployment.yaml` and
+3. Download the templates of the new release from its page on
+   [GitHub](https://github.com/georgio-sd/flashlight/releases): `1-dns-preset.yaml`, `2-deployment.yaml` and
    `x-maintenance.yaml`.
 4. Plan for about 30 minutes without mail service. Other mail servers keep the messages they couldn't deliver
    and retry for several days, so incoming mail arrives after the upgrade. Webmail and IMAP are unavailable
@@ -64,21 +52,27 @@ does this itself during the upgrade (see [What happens on the server](#what-happ
 Run the three stack updates in this order, in the CloudFormation console, choosing **Replace current
 template** each time. Wait for each update to finish before starting the next one.
 
-1. **Stage 2 into maintenance mode.** Update the stage 2 stack with `x-maintenance.yaml` of the new release.
-   Keep the parameters as they are, except those that the section "Upgrading from <your release>" of the new
-   release in [CHANGELOG.md](../CHANGELOG.md) asks to change: the maintenance template already has the new
-   release's parameters. The server instance is shut down; EFS with all the data stays.
-2. **Stage 1.** Update the stage 1 stack with the new `1-dns-preset.yaml`. Keep the parameters as they are.
-   This copies the new release's installer files into your config bucket.
-3. **Stage 2 back to service.** Update the stage 2 stack with the new `2-deployment.yaml`. Keep the parameters
-   as they are after step 1; new parameters, if the release adds any, come with sensible defaults. A new instance is
-   installed from the new release. The update finishes when the server reports that it is ready, usually
-   after 6 to 10 minutes.
+**Step 1. Stage 2 into maintenance mode.** Update the stage 2 stack with `x-maintenance.yaml` of the new
+release. Keep the parameters as they are, except those that the section "Upgrading from \<your release>" of
+the new release in [CHANGELOG.md](../CHANGELOG.md) asks to change: the maintenance template already has the new
+release's parameters. The server instance is shut down; EFS with all the data stays.
 
-Why maintenance mode first: in step 2 the installer files in the config bucket are already the new ones. A
-running instance that got replaced at that moment (a spot interruption, for example) would be installed from
-new files with old settings. In maintenance mode no instance runs. Stage 1 also can't change its list of mail
-domains while stage 2 uses it, and in maintenance mode it doesn't.
+**Step 2. Stage 1 update.** Update the stage 1 stack with the new `1-dns-preset.yaml`. Keep the parameters as
+they are; the `Updater` switch isn't needed, a new release runs the stack's setup by itself. This copies the new
+release's installer files into your config bucket, takes the newest server image and writes the DNS records
+again.
+
+**Step 3. Stage 2 back to service.** Update the stage 2 stack with the new `2-deployment.yaml`. Keep the
+parameters as they are after step 1; new parameters, if the release adds any, come with sensible defaults. A
+new instance is installed from the new release. The update finishes when the server reports that it is ready,
+usually after 6 to 10 minutes.
+
+Why maintenance mode first: in step 2 (the stage 1 update) the installer files in the config bucket are
+already the new ones. A running instance that got replaced at that moment (a spot interruption, for example)
+would be installed from the new files by the old stage 2 template (its install commands and parameters). In
+maintenance mode no instance runs. Also, the stage 1 update takes the newest server image, and CloudFormation
+doesn't let it change the image while stage 2 is in service: when a newer image exists, the update is rolled
+back.
 
 ## Checking the result
 
@@ -92,12 +86,15 @@ A successful upgrade shows lines like these:
 
 ```
 BOOT     new Spot instance, installing
-UPGRADE  data 1.0 -> 1.1, backup in backup/upgrade-1.0-1.1-2027-03-01-02-10-44
+UPGRADE  data 1.0 -> 1.1, backup in backup/upgrade-1.0-1.1-20270301-021044
 UPGRADE  step 1.0-1.1 done
 UPGRADE  data now at 1.1
 REBOOT   rebooting
 READY    installed and rebooted, services up
 ```
+
+The `UPGRADE data` lines are about [the data](#what-an-upgrade-changes): the release they belong to, each
+release's change to them (`step`), and the release they are at now.
 
 A release that doesn't change the data shows one line instead: `UPGRADE data 1.0 -> 1.1, no data changes in
 between`. `/mnt/mailserver/versions` now shows the new release. Then send a test message and log in to webmail.
@@ -107,12 +104,13 @@ between`. `/mnt/mailserver/versions` now shows the new release. Then send a test
 The new instance mounts EFS and compares the release of the data with its own release:
 
 - **Same release:** a normal install. Only the configs and the instance are new.
-- **Older data, and no release in between changes them:** only the release recorded for the data is raised.
-- **Older data that must change:** it starts MariaDB and backs up everything a data change may touch: the databases and the
-  `etc`, `www`, `root` and `automation` folders on EFS. Mail itself is never changed by an upgrade and is not
-  in this backup. Then it runs the data changes of each release in between, in order. If any of them fails,
-  it restores the whole backup, writes a `FAILED` line to the event log and stops; your data are then exactly
-  as before the upgrade. The backup stays in `/mnt/mailserver/backup/upgrade-<from>-<to>-<date>` for 90 days.
+- **Older data, no data changes between the two releases:** only the release recorded for the data is raised.
+- **Older data, with data changes between the two releases:** it starts MariaDB and backs up everything a data
+  change may touch: the databases and the `etc`, `www`, `root` and `automation` folders on EFS. Mail itself is
+  never changed by an upgrade and is not in this backup. Then it runs the data changes one release after
+  another. If any of them fails, it restores the whole backup, writes a `FAILED` line to the event log and
+  stops; your data are then exactly as before the upgrade. The backup stays in
+  `/mnt/mailserver/backup/upgrade-<from>-<to>-<date>` for 90 days.
 - **Newer data** (an older release installed over data of a newer one): it stops before changing anything and
   writes a `FAILED` line.
 
@@ -127,7 +125,7 @@ line is written and the install stops. Your settings files for the applications 
 **A parameter value is no longer allowed.** CloudFormation refuses the update at once with
 `Parameter '...' must be one of AllowedValues`, or starts it and rolls it back within a minute with
 `Parameter validation failed: assertion error: ...`, which says what to choose. Nothing changed: choose the value
-(see "Upgrading from <your release>" in the CHANGELOG) and run the same step again.
+(see "Upgrading from \<your release>" in the CHANGELOG) and run the same step again.
 
 When the new instance fails to install, step 3 fails within a few minutes and CloudFormation rolls the stage 2
 stack back to maintenance mode. The server stays down until you act. To find the cause:
@@ -148,13 +146,13 @@ Then either:
 
 ## Things to avoid
 
-- **Updating stage 2 straight to the new release without maintenance mode.** The old instance stops its
-  services while the new one installs. If the new one upgrades the data and then fails, the stack update rolls
-  back, but the old instance can't run data of a newer release: it keeps its services stopped and writes a
-  `STOP ... upgraded the data` line to the event log. The server stays down until you either run the update to
-  the new release again, or restore the upgrade backup by hand; in the second case the old instance resumes by
-  itself within a minute.
-- **Editing Flashlight's own config files.** Use the settings files listed above.
+- **Updating stage 2 straight to the new release without maintenance mode** (see why in
+  [Upgrade steps](#upgrade-steps)). If such an update fails after the new instance has upgraded the data, the
+  stack rolls back to the old instance, which can't run data of a newer release: it keeps its services stopped
+  and writes a `STOP ... upgraded the data` line to the event log until you run the update to the new release
+  again, or restore the upgrade backup by hand (it then resumes by itself within a minute).
+- **Editing Flashlight's own config files.** Use your own settings files instead (see
+  [Customizing the server](INSTALL.md#customizing-the-server)).
 - **Deleting `/mnt/mailserver/versions` or `/mnt/mailserver/root/secrets`.** The first tells the installer
   which release your data belong to; the second holds the generated passwords and keys that Flashlight's
   configs are rebuilt from.

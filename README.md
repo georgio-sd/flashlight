@@ -1,16 +1,19 @@
 <!-- Copyright 2020-2026 Samson (https://github.com/georgio-sd). SPDX-License-Identifier: LicenseRef-PolyForm-Shield-1.0.0 (see LICENSE) -->
 # Flashlight Mail Server
 
-**Your company's own mail server in your own AWS account, installed by two CloudFormation templates.**
+**Your company's own mail server in your own AWS account, with automated setup, recovery and upgrades.**
 
-Flashlight is made for small companies that want to run their corporate mail themselves instead of handing it
-to one of the big mail providers, without having to build and look after a mail server by hand. The mail,
-the mailboxes and every setting stay in the company's own AWS account, under its control. There is no
-per-user fee: you pay AWS for the resources the server uses, however many mailboxes you have.
+Flashlight is made for small and medium-sized companies that want to run their corporate mail themselves
+instead of handing it to one of the big mail providers, without having to build and look after a mail server
+by hand. The mail, the mailboxes and every setting stay in the company's own AWS account, under its control.
+So do the logs: who logged in and from where, which messages came and went is recorded on the company's own
+server, not at a mail provider. There is no per-user fee: you pay AWS for the resources the server uses,
+however many mailboxes you have.
 
-Installing and supporting a mail server still takes some technical skill (see
-[What you need](#what-you-need)). Flashlight automates the routine parts: installation, certificates, DNS
-records, recovery after failures and upgrades.
+Three things came first in Flashlight's design: keeping the company's mail safe, keeping the server running, and
+keeping its costs down. The routine work is automated: installation, certificates, DNS records, recovery after
+failures and upgrades. Running a mail server still takes some technical skill, though (see
+[What you need](#what-you-need)).
 
 ## What you get
 
@@ -18,6 +21,8 @@ records, recovery after failures and upgrades.
 - Webmail in the browser (Roundcube), with mail filters and vacation replies
 - IMAP and SMTP for any mail program: Outlook, Thunderbird, Apple Mail, phone apps
 - An admin panel for mailboxes, aliases and quotas (PostfixAdmin)
+- A storage statistics page for the admin: who uses the mail storage, by domain and by mailbox, how it grows
+  month by month, which mailboxes may no longer be read, and how much deleted mailboxes still hold
 - Trusted TLS certificates from Let's Encrypt, renewed automatically
 - SPF, DKIM and DMARC records created and kept up to date automatically, so your mail is accepted by other
   servers and your domains are protected against forged senders
@@ -25,7 +30,7 @@ records, recovery after failures and upgrades.
   and others), content checks and a filter that learns from your mail. Spam goes to the Junk folder, obvious
   spam is refused before it arrives. Optionally, attachments of risky file types (programs, scripts, disk
   images) are refused, as Gmail does. Office documents with suspicious macros go to the Junk folder (oletools)
-- The spam filter learns from your users: moving a message into Junk, or the "Spam" button in webmail, teaches
+- The spam filter learns from your users: moving a message into Junk, or the "Junk" button in webmail, teaches
   it what spam is; moving it out teaches it what isn't. A web interface for the admin shows why each message got
   its verdict, and keeps a whitelist of partner domains
 - Outgoing mail is guarded against stolen passwords: users send only as their own addresses, at a pace of 30 messages
@@ -35,6 +40,10 @@ records, recovery after failures and upgrades.
 - Protection against password guessing (fail2ban)
 - Optional alert emails when the server is down and can't recover by itself
 - Daily database backups, and optional backups of all data with AWS Backup
+- Room for your own settings beyond the install form: every program (Postfix, Dovecot, Apache, the spam filter,
+  the web applications) has a settings file of yours that upgrades and server replacements never touch, and a
+  script of yours runs whenever the server is rebuilt (after a replacement, an upgrade or a scheduled rebuild),
+  for extra packages, for example (see [Your own settings](docs/INSTALL.md#customizing-the-server))
 
 ## How it works
 
@@ -56,6 +65,7 @@ flowchart LR
         efs[("Amazon EFS<br/>mail, databases, settings<br/>stored across several Availability Zones")]
         s3["S3 bucket<br/>installer files and logs"]
         backup["AWS Backup<br/>optional"]
+        sns["SNS topic<br/>alert emails to the admin<br/>optional"]
     end
     users --> eip
     others --> eip
@@ -64,6 +74,9 @@ flowchart LR
     ec2 <--> efs
     s3 -. installs .-> ec2
     efs -. daily .-> backup
+    asg -. alerts .-> sns
+    %% (invisible link: keeps AWS Backup next to the SNS topic, up from the corner)
+    sns ~~~ backup
 ```
 
 The installation consists of two CloudFormation stacks:
@@ -101,33 +114,37 @@ for adding domains.
 You pay only for the resources the server uses now, and you change them when your needs change. There is no
 need to buy capacity in advance "for growth":
 
-- **Spot instances.** The server can run on Spot capacity, at a fraction of the regular price. Once a week it
-  compares Spot prices and moves to a cheaper option when that saves enough. On-Demand is one setting away.
+- **Spot instances.** The server runs On-Demand by default; Spot is one setting away, at a fraction of the price,
+  with a short break in mail when AWS takes an instance back. On Spot, the server compares prices once a week and
+  moves to a cheaper option when that saves enough.
 - **Reserved pricing for On-Demand.** A 1- or 3-year Reserved Instance or Savings Plan, bought in the AWS
-  console, lowers the On-Demand price to about the Spot level (a 3-year t3.small reservation comes to about $6
-  a month), with no Spot interruptions. Nothing changes in the stacks: keep the second instance type
-  (InstanceType2), so the server stays up even when AWS is short of the reserved type.
+  console, lowers the On-Demand price to about the Spot level, with no Spot interruptions. Nothing changes in
+  the stacks: keep the second instance type (InstanceType2), so the server stays up even when AWS is short of
+  the reserved type.
 - **The server size is a setting.** When the company grows, choose a larger instance type in a stack update:
   the server is replaced by a bigger one with the same data, without reinstalling anything. If the load drops,
   go back to a smaller one the same way. Which size fits how many users, measured with load tests:
   [Choosing the instance type](docs/INSTALL.md#choosing-the-instance-type).
 - **Storage grows by itself.** EFS has no fixed size: you pay for the gigabytes of mail you actually have.
-  Mail that nobody has opened for a month moves automatically to a storage class that is about ten times
-  cheaper, and comes back on first access.
+- **Old mail costs less.** Mail that nobody has opened for a month moves to the much cheaper Infrequent Access
+  storage class by itself, and comes back on first access (MailStorageLifecyclePolicy: 7 to 90 days, or off).
 
-An example: **10 mailboxes with 30 GB of mail**, in the US West (Oregon) region, at AWS prices of November 2026
-(before taxes):
+An example: **100 mailboxes with 300 GB of mail**, 200 GB of it older mail in Infrequent Access, on a t3.medium
+in US West (Oregon), at AWS prices of November 2026 (before taxes). A company of this size usually prefers no
+Spot interruptions, so the server is On-Demand, with or without a reservation:
 
-| Resource | Spot instance | On-Demand instance |
-|---|---|---|
-| Server (t3.small / t3a.small) | $4 – $9 | $14 – $15 |
-| Mail storage (EFS, 30 GB, mostly older mail) | $2 – $4 | $2 – $4 |
-| Permanent IP address | $3.65 | $3.65 |
-| Server disk, DNS zone, S3, logs | about $1 | about $1 |
-| **Total per month** | **about $11 – $18** | **about $21 – $24** |
+| Resource | On-Demand | Reserved, 1 year | Reserved, 3 years |
+|---|---|---|---|
+| Server (t3.medium) | $30.37 | $19.05 | $13.14 |
+| Mail storage (EFS: 100 GB Standard, 200 GB Infrequent Access) | $35.00 | $35.00 | $35.00 |
+| Permanent IP address | $3.65 | $3.65 | $3.65 |
+| Server disk, DNS zone, S3, logs | about $1.50 | about $1.50 | about $1.50 |
+| **Total per month** | **about $70** | **about $59** | **about $53** |
 
-The cost doesn't depend on the number of mailboxes, only on the size of the server and the amount of mail.
-Optional AWS Backup of the storage is billed separately by AWS.
+That is $0.50 to $0.70 per mailbox a month. Reserved prices are for no upfront payment; paying upfront lowers them a
+little more. Not included: reading or moving mail in Infrequent Access ($0.01 per GB, usually cents), CPU credits if
+the server works above its baseline for long (see [t3 CPU credits](docs/INSTALL.md#t3-cpu-credits)), and data sent
+out to users beyond AWS's free 100 GB a month. Optional AWS Backup of the storage is billed separately by AWS.
 
 ## Software
 
@@ -179,5 +196,5 @@ others, or selling support for it, for example. Such uses are possible with the 
 separate agreement: contact the author through GitHub (https://github.com/georgio-sd). The source is open to
 read: Flashlight is source-available, not open source.
 
-Components from other projects keep their own licenses: see [THIRD-PARTY.md](THIRD-PARTY.md). Bug reports and
-feature requests are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md).
+Components from other projects keep their own licenses: see [THIRD-PARTY.md](THIRD-PARTY.md). Bug reports,
+feature requests and pull requests are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md).

@@ -33,6 +33,9 @@ inet_interfaces = all
 inet_protocols = ipv4
 # only the server itself may relay without logging in (the default would add the whole VPC subnet)
 mynetworks = 127.0.0.0/8
+# the sendmail command for everyone but webmail (Roundcube sends through 587 with the user's login; a broken-into
+# Roundcube must not queue mail through sendmail, which bypasses the network rule of the webmail user)
+authorized_submit_users = !webmail, static:anyone
 
 #
 # Mail domains, mailboxes and aliases from the PostfixAdmin database
@@ -52,7 +55,7 @@ virtual_transport = lmtp:unix:private/dovecot-lmtp
 # Queue and message size
 #
 # (mail that can't be delivered is retried for 5 days before it is returned to the sender, Postfix's default)
-message_size_limit = 20971520
+message_size_limit = 26214400
 
 #
 # Per-client limits (anvil): connections and messages per minute, except the server itself

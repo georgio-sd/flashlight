@@ -2,7 +2,7 @@
 # Data migrations
 
 `upgrade-<from>-<to>.sh` brings the data on EFS from release `<from>` to the next release `<to>`. A release ships
-one only if its data need a one-off change; Flashlight 1.0 has none.
+one only if its data need a one-off change. The first is `upgrade-1.1-1.2.sh`: Roundcube's own user.
 
 Each migration is named in `migrations` in `system/upgrade-data` (the step `<from>-<to>`; a step that isn't listed
 runs no script) and also goes into the stage 1 `Files` list (as `migrations/upgrade-<from>-<to>.sh`) and stays there

@@ -7,7 +7,7 @@ described in [How the server works](ARCHITECTURE.md).
 
 The whole installation takes about half an hour, most of it waiting for AWS.
 
-## Before you start
+## What you need before you start
 
 1. **An AWS account and a region.** Any region with at least two Availability Zones works; three are
    recommended. Create both stacks in the same region: stage 2 reads the outputs of stage 1, and CloudFormation
@@ -31,7 +31,7 @@ The whole installation takes about half an hour, most of it waiting for AWS.
    ([sign up](https://www.spamhaus.com/data-access/free-data-query-service/)). Spamhaus answers queries from
    AWS only with a key. The spam filter works without it, but noticeably better with it.
 6. **The templates** of the Flashlight release: `1-dns-preset.yaml`, `2-deployment.yaml` and
-   `x-maintenance.yaml`.
+   `x-maintenance.yaml`, attached to the release on [GitHub](https://github.com/georgio-sd/flashlight/releases).
 
 ### Asking AWS to allow outgoing mail
 
@@ -123,7 +123,7 @@ The first parameter below, DnsPreset, is the name of the stage 1 stack: `example
 If you have several Flashlight servers in one account, name all of them this way. Then each server's
 resources and costs are easy to tell apart:
 
-| Server | Stage 1 | Stage 2 |
+| Server | Stage 1 stack name | Stage 2 stack name |
 |---|---|---|
 | A | `example-com` | `example-com-server` |
 | B | `example-org` | `example-org-server` |
@@ -132,7 +132,7 @@ resources and costs are easy to tell apart:
 
 | Parameter | Default | What it does |
 |---|---|---|
-| DnsPreset | MailServerDnsPreset | The name of your stage 1 stack (`example-com` in the example above) |
+| DnsPreset | | The name of your stage 1 stack (`example-com` in the example above) |
 | AdminEmail | | Your e-mail address. It becomes the PostfixAdmin login and receives the mail to `postmaster@` and `abuse@` of your domains, and, with Antispam, a warning about a mailbox that may have been taken over (one that hits the sending limits or sends spam). It is also the contact address of the Let's Encrypt certificate, though Let's Encrypt rarely writes any more. Use an address outside the new server, so this mail reaches you when the server has problems |
 | AlertEmail | empty | Optional, but recommended if you want to react quickly when the server breaks. Up to 3 addresses, separated by commas without spaces (`me@example.org,team@example.net`). They get an email when the server is down and can't recover by itself: the install on a new instance failed, or AWS can't start an instance at all. Each address is confirmed once, with the link in an email from AWS Notifications. Use addresses on another mail service, never on this server. See [Alert emails](#alert-emails) |
 | TimeZone | America/Chicago | The server's time zone ([list](https://www.php.net/manual/en/timezones.php)) |
@@ -143,11 +143,11 @@ resources and costs are easy to tell apart:
 
 | Parameter | Default | What it does |
 |---|---|---|
-| Fail2ban | ENABLED | Bans IP addresses for a while after repeated failed logins (SSH, mail, webmail) |
+| Fail2ban | ENABLED | Bans IP addresses for a while after repeated failed logins (SSH, mail, webmail). If several people connect from one internet address (an office behind one router), one wrong password can get the whole office banned: add that address to fail2ban's exceptions, see [fail2ban](#fail2ban) |
 | Antispam | ENABLED | The spam filter (Rspamd). Spam goes to the Junk folder, obvious spam is refused. Also turns on the limits for outgoing mail and the warnings about compromised mailboxes |
 | SpamhausDQSKey | empty | Your Spamhaus DQS key (hidden in the console). With it, the spam filter checks each message's sending server, domains and links against the Spamhaus blocklists, the most widely used lists of known spam sources. Spamhaus answers servers in AWS only with a key; without one these checks are skipped. Needs Antispam |
 | AttachmentPolicy | Score | Attachments of risky file types. `Score`: they only add to the spam score. `Gmail`: mail with a file type Gmail blocks (exe, js, bat, iso, lnk...) is refused, also inside archives; encrypted archives go to Junk. `Strict`: Gmail plus more Windows file types from Outlook's blocked list (reg, url, inf, vhdx, PowerShell...) |
-| Antivirus | DISABLED | Virus scanning (ClamAV): mail with a virus is refused. Needs Antispam and a medium or larger instance type: the virus scanner needs about 1 GB of memory on top of what the other services use, and about 2 GB for a few seconds while it loads new signatures (several times a day) |
+| Antivirus | DISABLED | Virus scanning (ClamAV): mail with a virus is refused. Needs Antispam and a medium or larger instance type (4 GB of memory or more): the virus scanner needs about 1 GB of memory on top of what the other services use |
 
 ### Network
 
@@ -166,8 +166,8 @@ Don't change the network settings after the install.
 |---|---|---|
 | InstanceType | t3.small | Main instance type: t3.small, t3.medium, t3.xlarge, c7i.large, c7i.xlarge, m7i.large or m7i.xlarge. t3.small (2 GB) is enough for a small company with the spam filter; t3.medium (4 GB) or larger for the antivirus. See [Choosing the instance type](#choosing-the-instance-type) |
 | InstanceType2 | t3a.small | The pair of InstanceType, of the same size and memory: t3a for t3, c6a for c7i, m6a for m7i (t3.medium with t3a.medium; the template checks it). With Spot it gives the Auto Scaling group more capacity pools to choose from: a single type is sometimes unavailable on Spot for a while. With On-Demand the server runs on InstanceType, and on this one only when AWS has no capacity of the first. `None`: only InstanceType; when AWS has no capacity of it, the server waits without an instance until capacity returns |
-| InstanceLifecycle | Spot | `Spot` costs much less, but AWS may take the instance back when it needs the capacity, with a two-minute notice. The server watches for that notice: it stops its services cleanly and asks for a new instance, which installs itself and continues with the same mail storage (EFS). Mail is down for about 5 to 10 minutes; other mail servers deliver what they couldn't meanwhile, and no mail or data are lost. A weekly price check also moves the server to a cheaper Spot pool when its own has become expensive. `On-Demand` costs more and is never taken back |
-| RebuildAfterDays | 30 | The server is rebuilt from scratch on current packages once it is this old, on the next Saturday-to-Sunday night at 03:15 (about 4 minutes without mail). This is how it gets security fixes and updates: the operating system, and the programs installed from its repositories (Postfix, Dovecot, Rspamd, ClamAV and others). The web applications (Roundcube, PostfixAdmin, phpMyAdmin) come with the Flashlight release and are updated by [upgrades](UPGRADING.md). 0 turns it off |
+| InstanceLifecycle | On-Demand | `On-Demand`: the regular price, and the instance is never taken back. `Spot` costs much less, if you accept a short break in mail now and then: AWS may take the instance back when it needs the capacity, with a two-minute notice. The server watches for that notice: it stops its services cleanly and asks for a new instance, which installs itself and continues with the same mail storage (EFS). Mail is down for about 5 to 10 minutes; other mail servers deliver what they couldn't meanwhile, and no mail or data are lost. A weekly price check also moves the server to a cheaper Spot pool when its own has become expensive |
+| RebuildAfterDays | 30 | The server is rebuilt from scratch on current packages once it is this old, on the next Saturday-to-Sunday night at 03:15 (about 4 minutes without mail). This is how it gets security fixes and updates: the operating system, and the programs installed from its repositories (Postfix, Dovecot, Rspamd, ClamAV and others). The web applications (Roundcube, PostfixAdmin, phpMyAdmin) come with the Flashlight release and are updated by [upgrades](UPGRADING.md). Every new server starts from Flashlight's base image (its AlmaLinux version is in the [CHANGELOG](../CHANGELOG.md) of each release) and updates it to the current packages at the install. 0 turns it off |
 | DiskVolumeSize | 10 | The server's disk in GiB: the system plus a swap file for short memory peaks, sized automatically (half the memory, at most 4 GB). 10 for types with 2-4 GB of memory, at least 12 for 8 GB and more |
 
 **Lower prices without Spot.** A 1- or 3-year Reserved Instance or Savings Plan, bought in the AWS console,
@@ -369,9 +369,9 @@ sudo cat /root/credentials
 | Entry | Where it is used |
 |---|---|
 | Admin web access | The admin site `https://admin.<main domain>/`: user `admin` and its password. The browser asks for it before any of the admin tools; the site then opens a page with links to them |
-| PostfixAdmin superadmin | `https://admin.<main domain>/padmin`: login is your AdminEmail |
+| PostfixAdmin superadmin | `https://admin.<main domain>/padmin/`: login is your AdminEmail. Here you manage domains, mailboxes, aliases and their passwords |
 | PostfixAdmin setup password | PostfixAdmin's setup page, rarely needed |
-| MariaDB | phpMyAdmin, `https://admin.<main domain>/myadmin` |
+| MariaDB | phpMyAdmin, `https://admin.<main domain>/myadmin/` |
 | Rspamd web interface | The spam filter, `https://admin.<main domain>/rspamd/` (with the spam filter) |
 
 The file lives on the mail storage, so it stays the same when the server is replaced. Keep a copy of it in
@@ -381,6 +381,75 @@ your password manager.
 
 All your mail domains are already in PostfixAdmin, each with the `abuse@` and `postmaster@` aliases. Create
 the mailboxes in PostfixAdmin (**Virtual List**, **Add Mailbox**), and set their quotas there.
+
+Quotas are in MB, and 0 means no limit (the default for new domains and mailboxes):
+
+- **Mailbox quota** (set on the mailbox): the server enforces it. Mail for a full mailbox is refused while the
+  sender's server is still connected ("552 Mailbox is full"), so the sender is told, and the user can't save
+  more until they delete some mail. Roundcube shows how full the mailbox is.
+- **Domain limits** (Domain List, edit the domain): **Mailbox Quota** is the largest quota you can give one
+  mailbox of the domain, **Domain Quota** the most its mailboxes' quotas may add up to. PostfixAdmin checks
+  them when you create or change a mailbox; the mail itself is limited only by each mailbox's quota.
+
+A mailbox can be turned off without deleting it: clear **Active** in its settings. Its mail is then refused
+("User unknown"), and it can't log in or send, but its mail, filters and webmail settings stay as they are;
+turn it on again and everything is back. **Active** of a domain does the same for all its mailboxes at once.
+
+A deleted mailbox's mail goes to `/mnt/mailserver/mail/.deleted/` within 10 minutes and is kept there for 30
+days. Before you create a mailbox with the same address again, wait for the move (a `MAILBOX` line in
+`/mnt/mailserver/log/instance.log`): a mailbox created sooner gets the old one's mail.
+
+**Restoring a deleted mailbox** (within the 30 days):
+
+1. Create the mailbox again in PostfixAdmin (**Add Mailbox**) with the same address and a new password: the
+   commands below need it to exist.
+2. Log in to the server over SSH (see [First login](#first-login)) and bring back the mail and filters as
+   root. The name of the mailbox's trash folder (such as `20261125-230930-user@example.com`) is in the
+   `MAILBOX` line of `/mnt/mailserver/log/instance.log`:
+
+   ```
+   sudo -i
+   cd /mnt/mailserver/mail
+   mv .deleted/<trash folder> restore
+   doveadm import -u <address> maildir:/mnt/mailserver/mail/restore/mail "" all
+   [ -d restore/sieve ] && mkdir -p sieve/<domain>/<address> && cp -a restore/sieve/. sieve/<domain>/<address>/
+   rm -rf restore
+   ```
+
+Folders, read flags and filters come back, merged with any mail that arrived since. Webmail settings and
+contacts are not restored: they are only in the nightly database dumps in `/mnt/mailserver/backup/`.
+
+### Webmail
+
+Webmail (Roundcube) is at `https://mail.<main domain>/`: users log in with their full e-mail address and
+password. Messages can be up to 25 MB, both those sent and those received (a bigger message from outside is
+refused). Attachments are encoded for sending, which makes them about a third bigger, so the files of one
+message can add up to about 18 MB; webmail shows this limit when a file is attached.
+Filters and the out-of-office reply run on the server when a message arrives, so they work whatever mail program
+the user reads with; spam goes to Junk before them and gets no reply. Messages in Trash and Junk are deleted
+30 days after they got there.
+
+**Example: an out-of-office reply.** Settings → **Out of Office**: write the **Subject** and the **Body** (for
+example "I am away until 15 August"), enter the dates in **Start time** and **End time** (the time next to
+them is optional), set **Status** to **On**, and **Save**. The reply goes out only between those dates, once
+per sender every 7 days (**Advanced settings** → **Reply interval** changes that), and never to mailing lists
+or automatic messages. If mail also comes to the user through aliases, click **Fill with all my addresses**
+under **My e-mail addresses**: only mail sent to those addresses gets the reply.
+
+**Example: mail from one company into a subfolder of the Inbox.**
+
+1. Settings → **Folders** → **Create**: **Folder name** `Partners`, **Parent folder** Inbox, **Save**.
+2. Settings → **Filters** → **Create**: **Filter name** `Partners`; **Scope**: matching all of the following
+   rules; **Rules**: change **Subject** to **From**, keep **contains**, enter `@partner.com`; **Actions**:
+   **Move message to** → `Partners` (under Inbox); **Save**.
+
+Also worth knowing:
+
+- **Junk** in the toolbar above a message (**Not junk** in the Junk folder) moves it and teaches the spam
+  filter, when it is on; see [The spam filter](#the-spam-filter);
+- **Larry**, an older and more compact look: Settings → **Preferences** → **User Interface** → **Interface skin**.
+
+Roundcube's own help for users: https://docs.roundcube.net/doc/help/1.1/en_US/
 
 ### Mail programs
 
@@ -428,8 +497,19 @@ If a network blocks one port, try the other.
 with the automatic setup still on, is the usual cause. In Apple Mail, turn off "Automatically manage connection
 settings" and enter port 587 with TLS.
 
-Webmail is at `https://mail.<main domain>/`. Messages can be up to 20 MB. One mailbox may have up to 30 connections
-from one address, so a computer and a phone behind the same office router both fit.
+One mailbox may have up to 30 connections from one address, so a computer and a phone behind the same office
+router both fit.
+
+**Message size and old mail in Trash and Junk** work as in webmail. A message can be up to 25 MB, both sent and
+received; attached files grow by about a third when a message is sent, so they can add up to about 18 MB. A
+bigger message is refused, and the program says so when it sends. Messages in Trash and Junk are deleted on the
+server 30 days after they got there, whichever program put them there; the program then removes them at its next
+sync.
+
+**Classic Outlook for Windows** may make its own Deleted Items, Junk Email and Sent Items folders next to the
+server's Trash, Junk and Sent, so webmail and other programs then show two of each. Flashlight empties the trash
+and spam folders of both kinds after 30 days and learns from both, but a program that uses the server's folders
+(Thunderbird or Apple Mail, for example) keeps one set and is the better choice.
 
 ### Checking that it works
 
@@ -447,12 +527,32 @@ from one address, so a computer and a phone behind the same office router both f
 
 ## Everyday tasks
 
+### Changing the install settings
+
+Most stage 2 parameters can be changed with a stack update (**Use current template**): the instance type,
+Spot or On-Demand, the spam filter, the antivirus and the others. The update replaces the server with a new
+one that has the same data; mail is down for a few minutes. If the new server fails to install, the stack rolls
+back and the old one goes on working.
+
+### What can't be changed after the install
+
+- **The main domain** (MainZoneID). The server's names, its certificate and its reverse DNS are made from it. Other
+  mail domains can be added and removed at any time (below), the main one stays.
+- **The names of the server** (MailSubDomain, AdminSubDomain). The certificate is issued once for these names, and
+  mail programs and DNS records point to them.
+- **The network settings** of stage 2 (VpcCidr, SubnetMask, AZoneNames, TwoAZoneConf).
+
+To change any of these, install a new server and move the data to it (the mail, the PostfixAdmin and Roundcube
+databases). This guide doesn't cover such a move.
+
 ### Adding or removing a mail domain
 
 The domain list belongs to stage 1, and stage 1 can't change it while stage 2 uses it. So the server goes into
 maintenance mode for a moment (about 15 minutes without mail service; other servers retry their deliveries):
 
-1. Create the new domain's hosted zone in Route 53, if it isn't there yet.
+1. Create the new domain's hosted zone in Route 53, if it isn't there yet. If the domain is registered
+   elsewhere (not in Route 53), go to the registrar's site and replace the domain's name servers with the
+   four listed in the zone's NS record, then wait until `dig NS <domain>` shows them (up to 48 hours).
 2. Update the stage 2 stack with `x-maintenance.yaml` (**Replace current template**), keeping the parameters.
    The server is shut down; all data stay.
 3. Update the stage 1 stack with the same `1-dns-preset.yaml`, adding the zone to **ZoneIDs** (or removing it).
@@ -464,46 +564,231 @@ delete it there if you no longer need them. Deleting the domain in PostfixAdmin 
 too; their mail goes to `/mnt/mailserver/mail/.deleted/` within 10 minutes and is kept there for 30 days. A domain
 deleted in PostfixAdmin but still in the stack's list comes back, empty, at the next instance install.
 
-### What can't be changed after the install
+### Upgrades
 
-- **The main domain** (MainZoneID). The server's names, its certificate and its reverse DNS are made from it. Other
-  mail domains can be added and removed at any time (above), the main one stays.
-- **The names of the server** (MailSubDomain, AdminSubDomain). The certificate is issued once for these names, and
-  mail programs and DNS records point to them.
-- **The network settings** of stage 2 (VpcCidr, SubnetMask, AZoneNames, TwoAZoneConf).
+See [Upgrading Flashlight](UPGRADING.md).
 
-To change any of these, install a new server and move the data to it (the mail, the PostfixAdmin and Roundcube
-databases). This guide doesn't cover such a move.
+### Mail storage statistics
 
-### Changing the server's settings
+`https://admin.<main domain>/storage_stats/` (the **Mail storage statistics** tile on the admin site's start page)
+shows who uses the mail storage. The server takes a snapshot every night at 04:15 (server time), so the page shows
+the state of that morning; a new server shows it from its first night on.
 
-Most stage 2 parameters can be changed with a stack update (**Use current template**): the instance type,
-Spot or On-Demand, the spam filter, the antivirus and the others. The update replaces the server with a new
-one that has the same data; mail is down for a few minutes. If the new server fails to install, the stack rolls
-back and the old one goes on working.
+- **Storage (EFS):** how much the server stores, as AWS bills it, and how that grew over 30 days, 3, 6 and 12
+  months; how much of it is in the cheaper Infrequent Access class; and how much is mail, deleted mailboxes and
+  the rest (indexes, databases and their dumps, logs, spam filter data).
+- **Domains:** each domain's size, messages and mailboxes, its share and growth over 30 days, its deleted
+  mailboxes.
+- **Mailboxes:** each mailbox's size, messages, unread mail in the Inbox and how that changed over 30 days, its
+  Trash, Junk and Sent, its quota. Click a column title to sort; find a mailbox by address or name, or show one
+  domain. Amber marks what is worth a look: over 400 unread in the Inbox or 200 more in 30 days (possibly a
+  mailbox nobody reads any more), or over 90% of the quota used. Your own thresholds go into
+  `/mnt/mailserver/etc/storage-stats/custom.ini`, which explains itself. Grey rows are mailboxes that don't
+  work: turned off, or their domain is.
+- **Deleted mailboxes:** the mail kept for 30 days after a mailbox was deleted (see [Mailboxes](#mailboxes)),
+  with the days left.
+
+Growth figures and charts build up: each appears once the server has that much history. **Download CSV** gives
+the mailbox or domain table as a file, sizes in bytes. A problem with the nightly snapshot shows at the top of
+the page and as a `WARN` line in `/mnt/mailserver/log/instance.log`.
+
+### Customizing the server
+
+Flashlight rebuilds its configuration files on every new instance, so a change made directly in them is lost
+at the next replacement, whether or not you upgrade. Your own settings go to the files below, on the mail
+storage. Flashlight creates each file once with an explanation and an example, and never changes it afterwards:
+upgrades and replacements keep it as it is.
+
+| Program | Your settings file |
+|---|---|
+| Postfix | `/mnt/mailserver/etc/postfix/main.local.cf` |
+| Dovecot | `/mnt/mailserver/etc/dovecot/custom.conf` |
+| Apache | `/mnt/mailserver/etc/httpd/custom.conf`, `custom-mail.conf`, `custom-admin.conf` |
+| MariaDB | `/mnt/mailserver/etc/mariadb/custom.cnf` |
+| fail2ban | `/mnt/mailserver/etc/fail2ban/custom.local` |
+| Mail storage statistics (admin site) | `/mnt/mailserver/etc/storage-stats/custom.ini` (thresholds of the amber marks) |
+| Roundcube | `/mnt/mailserver/etc/roundcube/custom.inc.php` |
+| PostfixAdmin | `/mnt/mailserver/etc/postfixadmin/custom.php` |
+| phpMyAdmin | `/mnt/mailserver/etc/phpmyadmin/custom.php` |
+| Rspamd (spam filter) | files in `/mnt/mailserver/etc/rspamd/override.d/` (see the README there) |
+| Webmail's network access | `/mnt/mailserver/etc/nftables/webmail.nft` (see the example below) |
+
+OpenDKIM has no settings file of its own. In Rspamd, a file of yours replaces the whole section of that name,
+Flashlight's settings included, so start from a copy of Flashlight's in `/etc/rspamd/local.d/`.
+
+**Example: Roundcube plugins and network access.** Roundcube runs apart from the admin site, as its own user
+`webmail`, and can't reach the database of all mailboxes. Its `password` plugin with the `sql` driver would need
+that database's password and so undo the separation; mailbox passwords are changed in PostfixAdmin instead.
+
+Roundcube may connect only to IMAP, sending (587) and ManageSieve on the server itself, which is all it needs;
+everything else is refused, the internet included (a firewall rule for the `webmail` user). A plugin of yours
+that calls a web service or a local service needs an exception. Add a line per rule to
+`/mnt/mailserver/etc/nftables/webmail.nft`, with your ports and addresses:
+
+```
+# HTTPS to anywhere
+meta skuid webmail tcp dport 443 accept
+# several ports
+meta skuid webmail tcp dport { 80, 443 } accept
+# one port of one server only
+meta skuid webmail ip daddr 203.0.113.10 tcp dport 8080 accept
+# a service of yours on the server itself, port 9000
+meta skuid webmail ip daddr 127.0.0.1 tcp dport 9000 accept
+```
+
+Then apply it:
+
+```
+sudo /usr/local/sbin/webmail-firewall
+```
+
+It checks the file first: on an error it shows the line and changes nothing. Every new instance loads the file
+by itself (an error there is a `WARN` line in the event log, and the server runs without your exceptions).
+
+**Example: keep Junk longer.** Trash and Junk are emptied of messages older than 30 days (counted from when a
+message got there). To keep spam for 60 days, add to `/mnt/mailserver/etc/dovecot/custom.conf` and run
+`sudo systemctl reload dovecot` (`autoexpunge = 0` turns the clean-up off for that folder):
+
+```
+namespace inbox {
+  mailbox Junk {
+    autoexpunge = 60d
+  }
+}
+```
+
+**Example: trash and spam folders in another language.** Flashlight knows the folder names that most mail
+programs use in English: Trash, Deleted Messages and Deleted Items for the trash; Junk, Spam, Junk E-mail and
+Junk Email for spam. Other names come from older programs, programs in another language (classic Outlook, for
+example, makes «Удаленные» and «Нежелательная почта» in Russian, «Gelöschte Elemente» and «Junk-E-Mail» in
+German), or mail moved over from another server with its folders. Such folders are not emptied after 30 days,
+spam moved into them doesn't teach the spam filter, and, worse, spam deleted from Junk into such a trash folder
+teaches it that the message isn't spam.
+
+To see which folders your users have, count them over all mailboxes (about a minute for 2,500 mailboxes):
+
+```
+sudo doveadm mailbox list -A | sed 's/^[^ ]* //' | grep -v '^(null)$' | sort | uniq -c | sort -rn
+```
+
+Every trash or spam folder in the list with a name other than those above goes to
+`/mnt/mailserver/etc/dovecot/custom.conf`; then run `sudo systemctl reload dovecot`. For the Russian and German
+folders of the example:
+
+```
+namespace inbox {
+  mailbox "Удаленные" {
+    special_use = \Trash
+    autoexpunge = 30d
+  }
+  mailbox "Нежелательная почта" {
+    special_use = \Junk
+    autoexpunge = 30d
+  }
+  mailbox "Gelöschte Elemente" {
+    special_use = \Trash
+    autoexpunge = 30d
+  }
+  mailbox "Junk-E-Mail" {
+    special_use = \Junk
+    autoexpunge = 30d
+  }
+}
+plugin {
+  # Two rules per spam folder, numbered from 21 on without gaps (1 to 20 are Flashlight's)
+
+  # --- 21: moved into «Нежелательная почта»: spam ---
+  imapsieve_mailbox21_name = Нежелательная почта
+  imapsieve_mailbox21_causes = COPY APPEND
+  imapsieve_mailbox21_before = file:/etc/dovecot/sieve/learn-spam.sieve
+
+  # --- 22: moved out of «Нежелательная почта»: not spam ---
+  imapsieve_mailbox22_name = *
+  imapsieve_mailbox22_from = Нежелательная почта
+  imapsieve_mailbox22_causes = COPY
+  imapsieve_mailbox22_before = file:/etc/dovecot/sieve/learn-ham.sieve
+
+  # --- 23: moved into «Junk-E-Mail»: spam ---
+  imapsieve_mailbox23_name = Junk-E-Mail
+  imapsieve_mailbox23_causes = COPY APPEND
+  imapsieve_mailbox23_before = file:/etc/dovecot/sieve/learn-spam.sieve
+
+  # --- 24: moved out of «Junk-E-Mail»: not spam ---
+  imapsieve_mailbox24_name = *
+  imapsieve_mailbox24_from = Junk-E-Mail
+  imapsieve_mailbox24_causes = COPY
+  imapsieve_mailbox24_before = file:/etc/dovecot/sieve/learn-ham.sieve
+
+  # --- all your trash and spam folders: moving out of a spam folder into one of these doesn't teach "not spam" ---
+  sieve_env_custom_no_ham = Удаленные|Нежелательная почта|Gelöschte Elemente|Junk-E-Mail
+}
+```
+
+Each spam folder takes two rules (21 and 22 for the Russian one, 23 and 24 for the German one); a next one would
+take 25 and 26. Dovecot stops at the first missing number, so leave no gaps. `sieve_env_custom_no_ham` lists all
+your trash and spam folders, separated by `|`. On a new server, `custom.conf` already holds this example,
+commented out.
+
+**Your own install script.** For changes that aren't settings (extra packages, for example), upload your own
+`user-script.sh` to the config bucket: every new server runs it once after the install. The template with
+instructions is `s3bucket/system/user-script.sh` in the repository.
 
 ### fail2ban
 
-An address that failed to log in too often is banned for a while. To unban one:
+fail2ban bans an address after repeated failed logins from it. The ban covers only the service where the
+logins failed: mail programs (IMAP), sending (ports 587 and 465), the web (webmail and the administration
+site) or SSH. Flashlight's limits:
 
-```
-sudo fail2ban-client unban 203.0.113.5
-```
+- 5 failed logins within 10 minutes: banned for 1 hour;
+- an address banned again before fail2ban forgets its previous ban (a day plus three times that ban's length)
+  is banned twice as long, up to a week, and with fewer failures: after its third ban one failure is enough.
+  SSH bans don't grow.
 
-To never ban your office address, put it into `/mnt/mailserver/etc/fail2ban/custom.local`:
+When sending mail, some mail programs try a wrong password twice, by two login methods, so one mistake
+counts as two failures.
+
+**Right after the install, add the addresses that must never be banned:**
+
+- **your office**, or any place where several people share one internet address: one mail program with an
+  old password (often a phone, which retries on its own) bans everybody there, for longer each time;
+- **your own static address** as the administrator, so a mistyped password never locks you out of SSH or
+  the administration site.
+
+Your fail2ban settings go into `/mnt/mailserver/etc/fail2ban/custom.local`. It is on the mail storage, so
+upgrades and server replacements keep it, and its values win over Flashlight's. Addresses and networks are
+separated by spaces:
 
 ```
 [DEFAULT]
-ignoreip = 127.0.0.1/8 203.0.113.5
+ignoreip = 198.51.100.7 203.0.113.0/28
 ```
 
-and run `sudo systemctl restart fail2ban`.
+The file also has several examples of settings that may be useful to you, commented out with `#`:
+milder limits, shorter or no repeat bans, limits for one service, and rules against slow password guessing
+(a few tries per hour from each address, which the 10-minute limit never catches). To use one, remove the
+`#` in front of its lines.
+
+Check the file and restart fail2ban after each change. With an error in the file fail2ban doesn't start and
+nothing is banned.
+
+```
+sudo fail2ban-client -t
+sudo systemctl restart fail2ban
+```
+
+Who is banned, and unbanning:
+
+```
+sudo fail2ban-client status dovecot
+sudo fail2ban-client unban 203.0.113.5     # one address (several: separated by spaces)
+sudo fail2ban-client unban --all           # every banned address
+```
 
 ### The spam filter
 
 - **Users teach it.** Moving a message into Junk teaches the filter that it is spam; moving it out of Junk
-  teaches it that it isn't. In webmail, the **Spam** and **Not spam** buttons do the same. This works from any
-  mail program.
+  teaches it that it isn't, except into Trash. Outlook's own Junk Email and Deleted Items folders count the same. In webmail, the **Junk** and **Not junk** buttons above a message do the same. This
+  works from any mail program.
 - **Why did a message get its verdict?** The **History** tab of the Rspamd web interface
   (`https://admin.<main domain>/rspamd/`) shows each message with the checks that fired and their points.
   A message with 6 points or more goes to Junk; from 15 points it is refused.
@@ -573,7 +858,7 @@ sudo rspamadm configtest && sudo systemctl reload rspamd
 flashlight_submission_recipient_limit = 50
 ```
 
-and apply it now (the file itself is applied at every server start):
+and apply it now (the file itself is applied on every new instance):
 
 ```
 sudo postconf -e flashlight_submission_recipient_limit=50 && sudo systemctl reload postfix
@@ -583,40 +868,56 @@ Both files survive server replacements and Flashlight upgrades. If you raise the
 that your users really need it: these limits are what stops a stolen mailbox from getting your server's
 address onto blocklists.
 
-### Your own SPF and DMARC records
-
-Flashlight writes `v=spf1 ip4:<server address> -all` and a DMARC record with `p=reject` for every mail domain.
-If your company also sends mail through another service, or you want DMARC reports, edit the records in
-Route 53:
-
-- **SPF:** keep `ip4:<server address>` in the record and add what you need, for example
-  `v=spf1 ip4:203.0.113.10 include:_spf.example.net -all`. A record that allows the server's address is left
-  alone; one that doesn't is replaced at the next server start.
-- **DMARC:** an existing `_dmarc` record is never changed. Flashlight creates it only when the domain has none.
-
-The DKIM record is always Flashlight's.
-
-### Your own settings
-
-Flashlight rebuilds its configuration files at every server start, so a change made directly in them is lost
-at the next replacement. Each program has a settings file of yours on the mail storage that Flashlight creates
-once and never changes; the list is in [Upgrading](UPGRADING.md#what-an-upgrade-changes). For changes that
-aren't settings (extra packages, for example), upload your own `user-script.sh` to the config bucket: every new
-server runs it once after the install. The template with instructions is `s3bucket/system/user-script.sh` in
-the repository.
-
 ### Files to keep
 
-`upload/` in the config bucket is your folder: the server can write there, for example to keep a file outside
-the server:
+To keep a file outside the server, or to pass it on elsewhere, copy it to `upload/` in the config bucket (stage 1's
+output `S3Bucket`): the server has full access to that folder just for this, and you take the file from there in
+the S3 console. It works the other way too: a file you put there, the server can fetch.
 
 ```
-sudo aws s3 cp /mnt/mailserver/backup/some-file s3://<config bucket>/upload/
+sudo aws s3 cp /mnt/mailserver/backup/some-file s3://<config bucket>/upload/     # from the server to the bucket
+sudo aws s3 cp s3://<config bucket>/upload/some-file /root/                       # from the bucket to the server
 ```
 
-### Upgrades
+`/root/` is on the server's own disk, lost when the server is replaced; a file that must stay goes to the mail
+storage, for example `/mnt/mailserver/root/`.
 
-See [Upgrading Flashlight](UPGRADING.md).
+### Your own SPF, DKIM and DMARC records
+
+Flashlight writes `v=spf1 ip4:<server address> -all`, a DKIM key and a DMARC record with `p=reject` for every
+mail domain. If your company also sends mail through another service, or you want DMARC reports, edit the
+records in Route 53:
+
+- **SPF** lists the servers that may send mail from the domain; Flashlight's record allows only this server.
+  If something else also sends mail from your domain (a newsletter service such as Mailchimp or SendGrid, a
+  CRM or help desk, your website or online shop, Google Workspace or Microsoft 365 while you move from it),
+  add it to the same record as its instructions say, for example
+  `v=spf1 ip4:203.0.113.10 include:_spf.example.net -all`. Without that, its mail fails SPF and, with
+  Flashlight's DMARC `p=reject`, is refused or goes to spam.
+  - Edit Flashlight's record, don't create a second one: a domain with two SPF records fails every SPF check,
+    this server's mail included. If there are two, the server keeps the one with its address at its next start
+    and deletes the other, with a WARN line in `/mnt/mailserver/log/instance.log` that shows it: add what it
+    allowed to the remaining record. In Route 53 the SPF record is one of the values of the domain's TXT
+    record; leave the other values (site verifications and the like) as they are.
+  - Keep `ip4:<server address>` exactly so. The server checks the record on every new instance: it leaves a record
+    that has it and replaces any other with its own, dropping your additions (`mx` or `a` in its place don't
+    count).
+  - SPF allows at most 10 `include:` and similar lookups in one record.
+- **DKIM** signs every message the server sends, so the receiving server can check that it really comes from
+  your domain and wasn't changed on the way. The server keeps the private key (RSA 2048, one per domain, on the
+  mail storage, so it survives server replacements) and publishes the public one at `mail._domainkey.<domain>`.
+  This record is always Flashlight's: the server writes it again at every new instance, so don't edit it.
+  A service you use to send mail from your domain (newsletters, a CRM) signs with its own key under another
+  name (such as `k1._domainkey` or `google._domainkey`): add its record as its instructions say, next to
+  Flashlight's DKIM record, which it doesn't affect. A message passes DMARC if SPF or DKIM passes for your
+  domain, so such a service works even without being in SPF.
+- **DMARC** protects your domain from forged mail: it tells other servers what to do with a message that uses
+  your domain as the sender but fails SPF and DKIM, which is usually someone else sending in your name (spam,
+  phishing). Flashlight's record says reject it (`p=reject`). Change it as you need, for example add
+  `rua=mailto:dmarc@example.com` to get reports, or use `p=quarantine` while you move: the server never changes
+  an existing `_dmarc` record. It creates one only for a domain that has none, at every new instance, so a
+  deleted record comes back (to turn DMARC off, set `p=none` instead), and a record left by a previous mail
+  service stays as it was; check it after the install.
 
 ### Old server images
 
@@ -630,7 +931,8 @@ own. Old copies stay: Flashlight never deletes them, and each costs a few cents 
 
 After an upgrade the server uses the new copy, and the old one is no longer needed. Check that the `ImageId`
 output of stage 1 shows the new copy's ID, then delete the old one: EC2 console, AMIs, the old copy,
-**Deregister AMI**, then its snapshot (EC2 console, Snapshots, the same `Name`).
+**Deregister AMI**, and tick **Delete associated snapshots** (without it the copy's disk snapshot stays and is
+still billed).
 
 Don't delete the copy in `ImageId`. The server keeps running without it, but it can't start a new instance at
 its next replacement (a Spot interruption, the weekly price check, the scheduled rebuild). It then stays without
@@ -660,7 +962,8 @@ Two more things to keep in mind:
    the mail storage stays (below).
 2. **Empty the config bucket** of stage 1: S3 console, the bucket from stage 1's output `S3Bucket`, **Empty**.
    CloudFormation can't delete a bucket that has files in it, so without this the deletion of stage 1 fails.
-   Empty it only after step 1: the server writes its logs and backups there while it runs.
+   Empty it only after step 1: the server writes its logs and backups there while it runs. (If the first
+   creation of stage 1 fails, its rollback empties and deletes the bucket by itself.)
 3. **Delete the stage 1 stack.** It removes Flashlight's DNS records, resets the reverse DNS and releases the
    Elastic IP address. (Stage 1 can't be deleted while stage 2 exists: stage 2 uses its outputs.)
    If AWS Support once lifted the email sending limit or set the reverse DNS for this address, AWS may keep the

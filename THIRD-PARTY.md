@@ -5,6 +5,20 @@
 Flashlight's own code is under the PolyForm Shield License 1.0.0 (see [LICENSE](LICENSE)). The components below
 come from other projects and keep their own licenses.
 
+## Packages in the installer's bucket
+
+The release bucket (`s3://flashlight-mail-server/vX.Y/packages/`) carries these packages unchanged, as their
+projects publish them (efs-utils built from its unchanged source). Each one includes its own license files.
+
+| Package | Project | License |
+|---|---|---|
+| `roundcubemail-<version>-complete.tar.gz` | Roundcube Webmail, https://roundcube.net | [GNU GPL 3.0 or later](https://www.gnu.org/licenses/gpl-3.0.html), with the exceptions in its LICENSE; bundled libraries under their own licenses |
+| `roundcube-larry-<commit>.tar.gz` | Roundcube skin "Larry", https://github.com/roundcube/larry | [Creative Commons Attribution-ShareAlike 3.0](https://creativecommons.org/licenses/by-sa/3.0/) |
+| `postfixadmin-<version>.tar.gz` | PostfixAdmin, https://github.com/postfixadmin/postfixadmin | [GNU GPL 2.0](https://www.gnu.org/licenses/old-licenses/gpl-2.0.html) |
+| `phpMyAdmin-<version>-all-languages.tar.gz` | phpMyAdmin, https://www.phpmyadmin.net | [GNU GPL 2.0](https://www.gnu.org/licenses/old-licenses/gpl-2.0.html) |
+| `rspamd-<version>.el10.x86_64.rpm` | Rspamd, https://rspamd.com | [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0) |
+| `amazon-efs-utils-<version>.el10.x86_64.rpm` | Amazon EFS utilities, https://github.com/aws/efs-utils (built as in [build/efs-utils.md](build/efs-utils.md)) | [MIT License](https://github.com/aws/efs-utils/blob/master/LICENSE) |
+
 ## Files in this repository
 
 | File | Project | Source | License |
@@ -16,20 +30,6 @@ come from other projects and keep their own licenses.
 Each of these files names its source and license in its header. The attachment lists
 (`s3bucket/rspamd/attachments-*.map`) are file types taken from Google's and Microsoft's published lists, named
 in their headers.
-
-## Packages in the installer's bucket
-
-The release bucket (`s3://mail-server-bundles/vX.Y/packages/`) carries these packages unchanged, as their
-projects publish them (efs-utils built from its unchanged source). Each one includes its own license files.
-
-| Package | Project | License |
-|---|---|---|
-| `roundcubemail-<version>-complete.tar.gz` | Roundcube Webmail, https://roundcube.net | [GNU GPL 3.0 or later](https://www.gnu.org/licenses/gpl-3.0.html), with the exceptions in its LICENSE; bundled libraries under their own licenses |
-| `roundcube-larry-<commit>.tar.gz` | Roundcube skin "Larry", https://github.com/roundcube/larry | [Creative Commons Attribution-ShareAlike 3.0](https://creativecommons.org/licenses/by-sa/3.0/) |
-| `postfixadmin-<version>.tar.gz` | PostfixAdmin, https://github.com/postfixadmin/postfixadmin | [GNU GPL 2.0](https://www.gnu.org/licenses/old-licenses/gpl-2.0.html) |
-| `phpMyAdmin-<version>-all-languages.tar.gz` | phpMyAdmin, https://www.phpmyadmin.net | [GNU GPL 2.0](https://www.gnu.org/licenses/old-licenses/gpl-2.0.html) |
-| `rspamd-<version>.el10.x86_64.rpm` | Rspamd, https://rspamd.com | [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0) |
-| `amazon-efs-utils-<version>.el10.x86_64.rpm` | Amazon EFS utilities, https://github.com/aws/efs-utils (built as in [build/efs-utils.md](build/efs-utils.md)) | [MIT License](https://github.com/aws/efs-utils/blob/master/LICENSE) |
 
 ## The server image
 
