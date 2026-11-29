@@ -755,6 +755,23 @@ endif;
   window.addEventListener('scroll', closeTips, { passive: true });
   window.addEventListener('resize', closeTips);
 
+  // The page is 1200 px wide. A table that doesn't fit widens it by what it lacks, as far as the window allows;
+  // in a narrower window the table scrolls inside its frame. Measured again when the window changes.
+  var wrap = document.querySelector('.wrap'), fitting = 0;
+  function fit() {
+    wrap.style.maxWidth = '';
+    var extra = 0;
+    document.querySelectorAll('.scroll').forEach(function (frame) {
+      extra = Math.max(extra, frame.scrollWidth - frame.clientWidth);
+    });
+    if (extra > 0) wrap.style.maxWidth = Math.ceil(wrap.getBoundingClientRect().width + extra + 2) + 'px';
+  }
+  fit();
+  window.addEventListener('resize', function () {
+    cancelAnimationFrame(fitting);
+    fitting = requestAnimationFrame(fit);
+  });
+
   // sorting by a click on a column title: numbers by their data-v, the rest as text
   document.querySelectorAll('table.sortable').forEach(function (table) {
     var body = table.tBodies[0], heads = table.tHead.rows[0].cells;
