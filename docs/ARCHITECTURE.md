@@ -298,7 +298,7 @@ every install; lines outside belong to the admin.
 | Dovecot | IMAP, login checks for Postfix, delivery (LMTP, a Unix socket for Postfix only), the quota check before Postfix takes a message (a full mailbox is refused at once, not bounced later), ManageSieve | 143, 993; 4190 (closed from outside) |
 | OpenDKIM | Signs outgoing mail | 127.0.0.1:8891 |
 | MariaDB | The PostfixAdmin, Roundcube and phpMyAdmin databases, and `flashlight` (the storage statistics) | 127.0.0.1:3306 (Flashlight's clients use the unix socket) |
-| Apache + PHP-FPM | Webmail, the admin site | 80 (redirects), 443 |
+| Apache + PHP-FPM | Webmail (its own pool, the `webmail` user), the admin site (the `apache` user) | 80 (redirects), 443 |
 | Rspamd | The spam filter (milter, workers, web interface) | 127.0.0.1:11332-11334 |
 | Valkey | Rspamd's learned data | 127.0.0.1:6379 |
 | Unbound | Rspamd's DNS resolver | 127.0.0.1:53 |
@@ -338,7 +338,8 @@ MariaDB is the last process the kernel stops when memory runs out (`OOMScoreAdju
 and mail lookups fail, while Rspamd and the PHP workers come back by themselves. A swap file of half the memory
 (at most 4 GB) absorbs short peaks, such as ClamAV holding two copies of its database while it loads new
 signatures. The template's rules make the disk big enough for it; only if it is still short of space (a much
-bigger operating system image, for example) the swap file is made smaller, or not at all, with a `WARN` line. PHP-FPM's pool is sized by memory, about 10 processes per 2 GB.
+bigger operating system image, for example) the swap file is made smaller, or not at all, with a `WARN` line. PHP-FPM's webmail pool is sized by memory, about 10 processes per 2 GB; the admin site's pool
+has 3. Processes start on demand and exit when idle, so neither pool reserves memory.
 
 MariaDB logs with `log_warnings = 1` instead of its default 2: Postfix's lookups go through proxymap, which ends
 its database connections without a goodbye when it exits (after 100 clients, like every Postfix process), and
@@ -552,8 +553,14 @@ password), loads nothing from outside, and sends a strict Content-Security-Polic
 
 - **Instance metadata for root only.** The metadata service (169.254.169.254) hands the instance role's AWS
   credentials to any local process. A firewall rule (nftables, `flashlight_imds`) lets only root reach it, so
-  a broken-into web application, which runs as `apache`, doesn't get the server's rights in AWS. All of
-  Flashlight's AWS calls run as root; a non-root program of your own that needs AWS access is refused there.
+  a broken-into web application, which runs as `apache` or `webmail`, doesn't get the server's rights in AWS.
+  All of Flashlight's AWS calls run as root; a non-root program of your own that needs AWS access is refused
+  there.
+- **Webmail apart from the admin site.** Roundcube, the one web application open to everyone, runs in its own
+  PHP-FPM pool as the `webmail` user. It reads only its own config; the admin site's configs (PostfixAdmin's
+  holds the password of the database of all mailboxes) and its pool's socket are closed to it. The two pools
+  share one opcache, which checks the file's rights on every use (`opcache.validate_permission`): without that,
+  a script the pool can't read could still be run from the cache.
 - **Network.** Only the mail, web and SSH ports are open; everything else listens on 127.0.0.1 only (MariaDB,
   Rspamd, Valkey, Unbound, OpenDKIM, ClamAV, olefy, ManageSieve). EFS accepts connections from the instance's
   security group only. IPv6 is off. SSH accepts keys only (password logins are off in the image).
@@ -581,12 +588,12 @@ password), loads nothing from outside, and sends a strict Content-Security-Polic
 | `/mnt/mailserver/log/instance.log` | The server's events, also those of the cron scripts (see [The event log](#the-event-log)) | Not rotated (about 30 KB a month) |
 | `/mnt/mailserver/log/install/` | Install logs of all instances | 90 days |
 | `install-logs/` in the config bucket | Logs of failed installs, also after a stack rollback | 90 days |
-| `/mnt/mailserver/www/webmail/logs/` | Roundcube | Weekly, 13 weeks |
+| `/mnt/mailserver/www/webmail/logs/` | Roundcube, also the PHP errors of the webmail | Weekly, 13 weeks |
 | `/var/log/flashlight-install.log` | This instance's install (root only) | Written once |
 | `/var/log/maillog` | Postfix and Dovecot | Weekly, 4 weeks |
 | `/var/log/rspamd/rspamd.log` | Rspamd, one line per checked message | Daily, 10 days |
 | `/var/log/httpd/` | Apache | Weekly, 4 weeks |
-| `/var/log/php-fpm/error.log` | PHP errors of the web applications | Weekly, 4 weeks |
+| `/var/log/php-fpm/` | PHP-FPM (`error.log`), PHP errors of the admin site (`www-error.log`) | Weekly, 4 weeks |
 | `/var/log/mariadb/mariadb.log` | MariaDB | By size (its package's rule: from 50 MB monthly, 500 MB at once), 6 kept |
 | `/var/log/secure` | SSH logins, sudo | Weekly, 4 weeks |
 | `/var/log/fail2ban.log` | Bans and unbans | Weekly, 4 weeks |

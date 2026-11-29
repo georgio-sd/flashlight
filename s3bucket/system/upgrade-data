@@ -34,7 +34,7 @@
 this_release=1.2
 releases="1.0 1.1 1.2"
 # the steps that have a migration script, e.g. "1.1-1.2 1.4-1.5"
-migrations=""
+migrations="1.1-1.2"
 #
 # Testing: THIS_RELEASE, RELEASES, MIGRATIONS and MIGRATIONS_DIR (local folder instead of the config bucket) replace
 # the above
@@ -126,7 +126,7 @@ update_roundcube() {
     cp -a $old/logs/. $dest/logs/ &&
     rm -rf $dest/installer $dest/public_html/installer.php &&
     php $dest/bin/update.sh --version=$from < /dev/null &&
-    chown -R apache: $dest/temp $dest/logs
+    chown -R webmail: $dest/temp $dest/logs
 }
 
 case "$1" in

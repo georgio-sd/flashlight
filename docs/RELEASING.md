@@ -67,6 +67,10 @@ change to the data ships a migration (below); before it runs, the databases and 
 Mail (`/mnt/mailserver/mail`) and the mail queue are never changed by a migration: they are not in the
 upgrade backup.
 
+EFS keeps file owners as numbers, so a user that owns files there has a fixed ID, made by `base.sh` on every
+new instance: `vmail` 5000 (mail), `webmail` 5001 (Roundcube's `temp/` and `logs/`). A new one takes the next
+number.
+
 ### Secrets
 
 `/mnt/mailserver/root/secrets` holds the generated values our configs need (database passwords, keys). `base.sh`

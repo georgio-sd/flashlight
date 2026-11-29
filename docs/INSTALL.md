@@ -615,6 +615,10 @@ upgrades and replacements keep it as it is.
 OpenDKIM has no settings file of its own. In Rspamd, a file of yours replaces the whole section of that name,
 Flashlight's settings included, so start from a copy of Flashlight's in `/etc/rspamd/local.d/`.
 
+Roundcube runs apart from the admin site and can't reach the database of all mailboxes. Its `password` plugin
+with the `sql` driver would need that database's password and so undo the separation; mailbox passwords are
+changed in PostfixAdmin instead.
+
 **Example: keep Junk longer.** Trash and Junk are emptied of messages older than 30 days (counted from when a
 message got there). To keep spam for 60 days, add to `/mnt/mailserver/etc/dovecot/custom.conf` and run
 `sudo systemctl reload dovecot` (`autoexpunge = 0` turns the clean-up off for that folder):

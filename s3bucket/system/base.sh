@@ -161,12 +161,15 @@ done
 # kept for services-shutdown, which takes the address back if a newer instance fails and is terminated
 echo "$EIP_ID" > /usr/local/etc/eip-allocation-id
 #
-# Creating directories and the vmail user (owner of all mailboxes).
+# Creating directories, the vmail user (owner of all mailboxes) and the webmail user (Roundcube's PHP-FPM pool).
+# Their IDs are fixed: EFS keeps file owners as numbers, which every new instance must map to the same users.
 # Writing this instance's EFS flag makes the instance that runs now stop its services (double-inst-prot).
 rm -f /mnt/mailserver/flag-ec2id-*
 printf "Do not delete this file" > /mnt/mailserver/flag-ec2id-$instid
 groupadd -g 5000 vmail
 useradd -M -d /mnt/mailserver/mail -g 5000 -u 5000 -s /sbin/nologin vmail
+groupadd -g 5001 webmail
+useradd -M -d /nonexistent -g 5001 -u 5001 -s /sbin/nologin webmail
 if [ ! -f $flag ]; then
   mkdir /mnt/mailserver/root /mnt/mailserver/automation /mnt/mailserver/log /mnt/mailserver/backup
   mkdir /mnt/mailserver/www /mnt/mailserver/etc /mnt/mailserver/mail
@@ -733,7 +736,7 @@ if [ ! -f $flag ]; then
   rm $rc_tar $larry_tar
   # the web installer isn't needed: the database and the config are prepared here
   rm -rf /var/www/webmail/installer /var/www/webmail/public_html/installer.php
-  chown -R apache: /var/www/webmail/temp /var/www/webmail/logs
+  chown -R webmail: /var/www/webmail/temp /var/www/webmail/logs
   secret_step generate the Roundcube encryption key
   /usr/local/sbin/secrets set roundcube_des_key "$(pwgen 32 1)"
   set -x
@@ -757,8 +760,9 @@ set -x
 custom_file /mnt/mailserver/etc/roundcube/custom.inc.php "<?php" \
   "// Your Roundcube settings. Flashlight's config/config.inc.php includes this file at its end, so the values set" \
   "// here win; Flashlight upgrades never change this file. Example:" "//   \$config['product_name'] = 'My Mail';"
-# the config holds the database password (and so may the admin's file): readable by the web server only
-chown root:apache $rc_conf /mnt/mailserver/etc/roundcube/custom.inc.php
+# the config holds the database password and the encryption key (and so may the admin's file): readable by
+# Roundcube's own PHP-FPM pool only, not by the admin site's
+chown root:webmail $rc_conf /mnt/mailserver/etc/roundcube/custom.inc.php
 chmod 640 $rc_conf /mnt/mailserver/etc/roundcube/custom.inc.php
 # Roundcube's logs on EFS (errors.log, sendmail.log ...) are rotated weekly by the system's logrotate and kept
 # 13 weeks, like the other logs. Roundcube opens the file for every line, so it needs no reload; fail2ban follows
@@ -766,23 +770,26 @@ chmod 640 $rc_conf /mnt/mailserver/etc/roundcube/custom.inc.php
 cat > /etc/logrotate.d/roundcube <<'EOF'
 # Flashlight: Roundcube logs on EFS. DON'T EDIT: rewritten at every boot from the Flashlight release.
 /mnt/mailserver/www/webmail/logs/*.log {
-    su apache apache
+    su webmail webmail
     weekly
     rotate 13
     compress
     delaycompress
     missingok
     notifempty
-    create 640 apache apache
+    create 640 webmail webmail
 }
 EOF
 #
 # PHP settings, rewritten at every boot (the package's php.ini stays untouched):
-# time zone, and attachments up to the 25 MB message limit of Postfix (an 18 MB file is about 25 MB once encoded)
+# time zone, and attachments up to the 25 MB message limit of Postfix (an 18 MB file is about 25 MB once encoded).
+# The two PHP-FPM pools share one opcache: without validate_permission, Roundcube's pool could include a script of
+# the admin site from the cache (PostfixAdmin's config with the database password, tested) that it can't read
 cat > /etc/php.d/99-flashlight.ini <<EOF
 date.timezone = $TIMEZONE
 upload_max_filesize = 18M
 post_max_size = 25M
+opcache.validate_permission = 1
 EOF
 #
 # MariaDB root password and daily database backups.
@@ -863,11 +870,27 @@ mkdir -p /var/www/html
 # "AH02282: No slotmem from mod_heartmonitor" at every start
 sed -i 's/^LoadModule lbmethod_heartbeat_module/#&/' /etc/httpd/conf.modules.d/00-proxy.conf
 #
-# PHP-FPM pool sized by memory (local file, rewritten at every boot): about 10 PHP processes per 2 GB
-# (the package default of up to 50 could run a small server out of memory); processes are started
-# on demand and exit when idle instead of being kept running
+# PHP-FPM pools (local files, rewritten at every boot). Roundcube runs in its own pool as the webmail user, so a
+# hole in Roundcube doesn't reach the admin site's configs (PostfixAdmin's database of all mailboxes); only Apache
+# can connect to its socket, and the admin site's pool (www, the package's) refuses the webmail user. Processes
+# are started on demand and exit when idle, so a pool reserves no memory: max_children is only its ceiling.
+# Webmail: sized by memory, about 10 PHP processes per 2 GB (the package default of up to 50 could run a small
+# server out of memory). Its PHP errors go to Roundcube's errors.log on EFS, where Roundcube sends them anyway
+# (the webmail user can't write to /var/log/php-fpm). The admin site: 3, a few admins at a time.
 php_children=$(awk '/^MemTotal/ {n = int($2 / 1024 / 200); print (n < 5 ? 5 : n)}' /proc/meminfo)
-sed -i "s/^pm = .*/pm = ondemand/; s/^pm.max_children = .*/pm.max_children = $php_children/" /etc/php-fpm.d/www.conf
+cat > /etc/php-fpm.d/webmail.conf <<EOF
+; Flashlight: Roundcube's pool. DON'T EDIT: rewritten at every boot from the Flashlight release.
+[webmail]
+user = webmail
+group = webmail
+listen = /run/php-fpm/webmail.sock
+listen.acl_users = apache
+pm = ondemand
+pm.max_children = $php_children
+php_admin_flag[log_errors] = on
+php_value[error_log] = /var/www/webmail/logs/errors.log
+EOF
+sed -i "s/^pm = .*/pm = ondemand/; s/^pm.max_children = .*/pm.max_children = 3/" /etc/php-fpm.d/www.conf
 efs_unit httpd
 efs_unit php-fpm
 restart_unit httpd
