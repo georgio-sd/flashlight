@@ -104,8 +104,8 @@ associations, SNS subscriptions), short-lived Spot requests, and the network obj
    - writes its own flag `flag-ec2id-<instance id>` on EFS, which makes any other running instance stop its
      services (see [Only one instance](#only-one-instance));
    - installs the packages (EPEL from the branch of this AlmaLinux minor release), quiets known harmless
-     warnings, closes the instance metadata to everyone but root (nftables), creates swap and raises the inotify
-     limit for IMAP IDLE;
+     warnings, closes the instance metadata to everyone but root and limits webmail's network access
+     (nftables), creates swap and raises the inotify limit for IMAP IDLE;
    - starts MariaDB and, if the data are from an older release, upgrades them (see [UPGRADING](UPGRADING.md));
      creates the database of the storage statistics where it is missing;
    - on existing data, updates a web application whose installed package (in `versions`) is older than the
@@ -283,6 +283,7 @@ Flashlight. Each program reads them after Flashlight's, so they win:
 | fail2ban | `etc/fail2ban/custom.local` | Read after `jail.local`; starts as commented examples from the release |
 | Mail storage statistics | `etc/storage-stats/custom.ini` | The thresholds of the page's amber marks, read at every visit |
 | Roundcube, PostfixAdmin, phpMyAdmin | `etc/roundcube/custom.inc.php`, `etc/postfixadmin/custom.php`, `etc/phpmyadmin/custom.php` | Included at the end of Flashlight's config |
+| nftables (webmail's network access) | `etc/nftables/webmail.nft` | Checked and copied to the instance by `webmail-firewall` on every new instance (nftables loads at boot, before EFS), included before the rule's final reject |
 
 OpenDKIM has no file of the admin's. For changes that aren't settings (extra packages, for example), the admin's
 `user-script.sh` in the config bucket runs after every install (see [Install](#install)).
@@ -308,7 +309,7 @@ every install; lines outside belong to the admin.
 | cron, timers | Scheduled jobs, log rotation, certificate renewal | |
 | double-inst-prot | Only one instance at a time | |
 | autoshutdown | Spot interruption watcher (Spot) | |
-| nftables | The instance metadata for root only; fail2ban's bans | |
+| nftables | The instance metadata for root only; webmail's network access; fail2ban's bans | |
 | shutdown-log | `SHUTDOWN` and `REBOOT` lines in the event log | |
 
 Services that use EFS start only when it is mounted (`RequiresMountsFor`) and not at all if it isn't, so MariaDB
@@ -560,7 +561,12 @@ password), loads nothing from outside, and sends a strict Content-Security-Polic
   PHP-FPM pool as the `webmail` user. It reads only its own config; the admin site's configs (PostfixAdmin's
   holds the password of the database of all mailboxes) and its pool's socket are closed to it. The two pools
   share one opcache, which checks the file's rights on every use (`opcache.validate_permission`): without that,
-  a script the pool can't read could still be run from the cache.
+  a script the pool can't read could still be run from the cache. A firewall rule (nftables,
+  `flashlight_webmail`) lets the `webmail` user connect only to IMAP, sending (587) and ManageSieve on the server
+  itself: not to port 25, where Postfix lets the server itself send anywhere without a login, nor to the Rspamd
+  controller or Valkey, which have no password from there, nor to the internet. The admin's exceptions are in
+  `etc/nftables/webmail.nft`. Postfix's `sendmail` command, which queues mail without the network, refuses the
+  `webmail` user (`authorized_submit_users`).
 - **Network.** Only the mail, web and SSH ports are open; everything else listens on 127.0.0.1 only (MariaDB,
   Rspamd, Valkey, Unbound, OpenDKIM, ClamAV, olefy, ManageSieve). EFS accepts connections from the instance's
   security group only. IPv6 is off. SSH accepts keys only (password logins are off in the image).

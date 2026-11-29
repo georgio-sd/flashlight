@@ -26,6 +26,9 @@ folder is frozen.
 - The config bucket refuses requests without TLS (a bucket policy); Flashlight and the AWS tools use HTTPS anyway.
 - Webmail runs in its own PHP pool as its own user: a hole in Roundcube no longer reaches the admin site's
   configs, among them the password of the database of all mailboxes. The data change: one migration.
+- Webmail may connect only to IMAP, sending and ManageSieve on the server itself: a hole in Roundcube can't send
+  spam through the server, reach the spam filter's controls or the internet. Exceptions for a plugin of yours go
+  to `/mnt/mailserver/etc/nftables/webmail.nft` (INSTALL, Customizing the server).
 
 ### Added
 

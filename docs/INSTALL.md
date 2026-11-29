@@ -611,6 +611,7 @@ upgrades and replacements keep it as it is.
 | PostfixAdmin | `/mnt/mailserver/etc/postfixadmin/custom.php` |
 | phpMyAdmin | `/mnt/mailserver/etc/phpmyadmin/custom.php` |
 | Rspamd (spam filter) | files in `/mnt/mailserver/etc/rspamd/override.d/` (see the README there) |
+| Webmail's network access | `/mnt/mailserver/etc/nftables/webmail.nft` (see the example below) |
 
 OpenDKIM has no settings file of its own. In Rspamd, a file of yours replaces the whole section of that name,
 Flashlight's settings included, so start from a copy of Flashlight's in `/etc/rspamd/local.d/`.
@@ -618,6 +619,29 @@ Flashlight's settings included, so start from a copy of Flashlight's in `/etc/rs
 Roundcube runs apart from the admin site and can't reach the database of all mailboxes. Its `password` plugin
 with the `sql` driver would need that database's password and so undo the separation; mailbox passwords are
 changed in PostfixAdmin instead.
+
+**Example: let a webmail plugin connect out.** Roundcube may connect only to IMAP, sending (587) and
+ManageSieve on the server itself, which is all it needs; everything else is refused, the internet included (a
+firewall rule for its own user, `webmail`). A plugin of yours that calls a web service, for example, needs an
+exception. Add a line per rule to `/mnt/mailserver/etc/nftables/webmail.nft`, with your ports and addresses:
+
+```
+# HTTPS to anywhere
+meta skuid webmail tcp dport 443 accept
+# several ports
+meta skuid webmail tcp dport { 80, 443 } accept
+# one port of one server only
+meta skuid webmail ip daddr 203.0.113.10 tcp dport 8080 accept
+```
+
+Then apply it:
+
+```
+sudo /usr/local/sbin/webmail-firewall
+```
+
+It checks the file first: on an error it shows the line and changes nothing. Every new instance loads the file
+by itself (an error there is a `WARN` line in the event log, and the server runs without your exceptions).
 
 **Example: keep Junk longer.** Trash and Junk are emptied of messages older than 30 days (counted from when a
 message got there). To keep spam for 60 days, add to `/mnt/mailserver/etc/dovecot/custom.conf` and run

@@ -241,7 +241,7 @@ dracut -f --kver "$(grubby --default-kernel | sed 's|^/boot/vmlinuz-||')"
 #
 # Instance metadata (IMDS, 169.254.169.254) for root only. It hands out the instance role's AWS credentials and the
 # UserData with the stack's parameters to any local process that asks; a broken-into web application (they run
-# as apache) would get the server's rights in AWS: DNS records, the Elastic IP, replacing the instance.
+# as apache or webmail) would get the server's rights in AWS: DNS records, the Elastic IP, replacing the instance.
 # Everything of ours that needs it runs as root: the AWS CLI, boto3 scripts, certbot, the EFS mount helper, cron
 # jobs. A service that isn't root and needs AWS access would fail here with a refused connection.
 # (nftables.service loads the file at every boot; fail2ban keeps its own tables next to it)
@@ -249,7 +249,56 @@ printf '%s\n' "# Flashlight: instance metadata for root only (base.sh). DON'T ED
   'table inet flashlight_imds {' '  chain output {' '    type filter hook output priority 0; policy accept;' \
   '    ip daddr 169.254.169.254 meta skuid != 0 reject' '  }' '}' > /etc/nftables/flashlight-imds.nft
 echo 'include "/etc/nftables/flashlight-imds.nft"' >> /etc/sysconfig/nftables.conf
+#
+# Webmail's network access, for the webmail user only (Roundcube's PHP-FPM pool). Roundcube needs IMAP, sending
+# (587) and ManageSieve on the server itself (its database is a unix socket, which nftables doesn't see). The rest
+# is refused: a broken-into Roundcube can't relay through port 25 (Postfix lets 127.0.0.1 send anywhere without a
+# login), reach the Rspamd controller or Valkey (no password from the server itself), nor the internet.
+# The admin's exceptions (etc/nftables/webmail.nft on EFS, see INSTALL.md) go in before the reject. nftables
+# loads at boot, before EFS is mounted, so webmail-firewall copies them to the instance, only after nft checked
+# them (a broken file would stop every rule from loading at the next boot, the IMDS rule included). The rule file
+# starts by deleting its table, so it reloads alone, at once, without touching the other tables (fail2ban's).
+custom_file /mnt/mailserver/etc/nftables/webmail.nft \
+  "# Your exceptions to the network rule of webmail (Roundcube): it may connect only to IMAP, sending (587) and" \
+  "# ManageSieve on the server itself, which is all Roundcube needs. A plugin that connects elsewhere needs a line" \
+  "# here. Flashlight upgrades never change this file. After editing, run: sudo /usr/local/sbin/webmail-firewall" \
+  "# Examples (remove the \"#\" and put in your ports and addresses):" \
+  "#   meta skuid webmail tcp dport 443 accept                                  (HTTPS anywhere)" \
+  "#   meta skuid webmail tcp dport { 80, 443 } accept                          (HTTP and HTTPS anywhere)" \
+  "#   meta skuid webmail ip daddr 203.0.113.10 tcp dport 8080 accept           (one port of one server)" \
+  "#   meta skuid webmail ip daddr 127.0.0.1 tcp dport 6379 accept              (a local service: Valkey)"
+printf '%s\n' "# Flashlight: webmail's network access (base.sh). DON'T EDIT: rewritten on every new instance;" \
+  "# your exceptions go to /mnt/mailserver/etc/nftables/webmail.nft (then run: sudo /usr/local/sbin/webmail-firewall)" \
+  'table inet flashlight_webmail' 'delete table inet flashlight_webmail' \
+  'table inet flashlight_webmail {' '  chain output {' '    type filter hook output priority 0; policy accept;' \
+  '    meta skuid webmail ip daddr 127.0.0.1 tcp dport { 143, 587, 4190 } accept' \
+  '    include "/etc/nftables/flashlight-webmail-custom.nft"' '    meta skuid webmail reject' '  }' '}' \
+  > /etc/nftables/flashlight-webmail.nft
+: > /etc/nftables/flashlight-webmail-custom.nft
+cat > /usr/local/sbin/webmail-firewall <<'EOF'
+#!/bin/bash
+# Flashlight (base.sh; rewritten on every new instance): loads webmail's network rule with the admin's exceptions
+# from /mnt/mailserver/etc/nftables/webmail.nft. The exceptions are checked first; if nft finds an error, it is
+# shown and nothing changes (the rules that run now stay, and so does the copy loaded at boot).
+dir=/etc/nftables
+cp /mnt/mailserver/etc/nftables/webmail.nft $dir/flashlight-webmail-custom.nft.new || exit 1
+sed 's|flashlight-webmail-custom\.nft"|flashlight-webmail-custom.nft.new"|' $dir/flashlight-webmail.nft \
+  > $dir/flashlight-webmail-check.nft
+if nft -c -f $dir/flashlight-webmail-check.nft; then
+  rm -f $dir/flashlight-webmail-check.nft
+  mv $dir/flashlight-webmail-custom.nft.new $dir/flashlight-webmail-custom.nft
+  nft -f $dir/flashlight-webmail.nft && echo "webmail-firewall: loaded"
+else
+  rm -f $dir/flashlight-webmail-check.nft $dir/flashlight-webmail-custom.nft.new
+  echo "webmail-firewall: error in /mnt/mailserver/etc/nftables/webmail.nft (above), nothing changed" >&2
+  exit 1
+fi
+EOF
+chmod 755 /usr/local/sbin/webmail-firewall
+echo 'include "/etc/nftables/flashlight-webmail.nft"' >> /etc/sysconfig/nftables.conf
 systemctl enable --now nftables
+/usr/local/sbin/webmail-firewall ||
+  /usr/local/sbin/instance-log WARN "webmail-firewall: error in etc/nftables/webmail.nft, your exceptions are left out (details in the install log)"
 #
 # Swap: a cushion for short memory peaks (ClamAV holds two copies of its database while it loads new signatures,
 # for example), so the kernel doesn't stop a service when memory runs out for a moment; the server slows down
