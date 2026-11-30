@@ -69,8 +69,8 @@ usually after 6 to 10 minutes.
 
 Why maintenance mode first: in step 2 (the stage 1 update) the installer files in the config bucket are
 already the new ones. A running instance that got replaced at that moment (a spot interruption, for example)
-would be installed from the new files by the old stage 2 template (its install commands and parameters). In
-maintenance mode no instance runs. Also, the stage 1 update takes the newest server image, and CloudFormation
+would be installed from the new files by the old stage 2 template (its install commands and parameters); the
+event log then shows `WARN the stage 2 template is of Flashlight ...`. In maintenance mode no instance runs. Also, the stage 1 update takes the newest server image, and CloudFormation
 doesn't let it change the image while stage 2 is in service: when a newer image exists, the update is rolled
 back.
 

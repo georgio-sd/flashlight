@@ -99,7 +99,9 @@ associations, SNS subscriptions), short-lived Spot requests, and the network obj
      30 seconds after a crash;
    - mounts EFS (TLS) at `/mnt/mailserver`, with an NFS client identity of its own, and installs the helper
      scripts;
-   - stops if the data on EFS belong to a newer Flashlight release;
+   - stops if the data on EFS belong to a newer Flashlight release; warns (`WARN`) if the stage 2 template is of
+     another release than the installer files (`FLASHLIGHT_TEMPLATE` in UserData; a new release changes it, so
+     a stage 2 update to it always replaces the instance);
    - associates the Elastic IP;
    - writes its own flag `flag-ec2id-<instance id>` on EFS, which makes any other running instance stop its
      services (see [Only one instance](#only-one-instance));

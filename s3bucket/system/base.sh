@@ -178,6 +178,14 @@ if [ ! -f $flag ]; then
   chown -R vmail: /mnt/mailserver/mail
 fi
 /usr/local/sbin/instance-log BOOT "new $INSTANCE_LIFECYCLE instance, installing"
+# The stage 2 template and the installer files of the config bucket (from stage 1) should be of the same release:
+# after a stage 1 update to a new release, an instance started by the old stage 2 template (a Spot replacement, for
+# example) runs the new installer with the old template's install commands and parameters. Only a warning: the
+# install goes on, and usually works. (FLASHLIGHT_TEMPLATE is empty in templates older than 1.3.)
+installer_release=$(/usr/local/sbin/upgrade-data release)
+if [ "$FLASHLIGHT_TEMPLATE" != "$installer_release" ]; then
+  /usr/local/sbin/instance-log WARN "the stage 2 template is of Flashlight ${FLASHLIGHT_TEMPLATE:-older than 1.3}, the installer files in the config bucket of $installer_release: update stage 2 to $installer_release (docs/UPGRADING.md)"
+fi
 # image of this instance and its OS before and after the OS update (information only)
 /usr/local/sbin/upgrade-data set image "$(imds ami-id) ${IMAGE_OS:-unknown OS}"
 /usr/local/sbin/upgrade-data set os "$(. /etc/os-release && echo "$PRETTY_NAME")"

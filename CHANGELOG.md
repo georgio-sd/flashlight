@@ -37,6 +37,10 @@ folder is frozen.
   instance kept its services stopped. Now every upgrade is backed up and stays open until the new instance is
   ready, and a failed install restores the backup before it reports the failure: going back just works, and the
   old instance resumes service by itself.
+- A stage 2 update to a new release always installs a new instance. Until now CloudFormation kept the running
+  one when the release didn't change the instance's start commands, and the new release came only with the next
+  replacement (a Spot interruption, for example). The event log also warns when the stage 2 template and the
+  installer files from stage 1 are of different releases.
 - The weekly Spot price check no longer replaces the server only for it to land in the same pool, with minutes
   without mail and nothing saved. It compares current prices instead of 7-day averages, and with the second
   cheapest pool, from 25% up (was 30% above the cheapest): AWS's choice of the new pool may pass over the

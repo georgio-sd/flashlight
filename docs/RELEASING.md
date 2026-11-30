@@ -173,7 +173,9 @@ starts, the code names `X.Y` everywhere, so a stand installed from `develop` is 
 1. In `s3bucket/system/upgrade-data`, set `this_release=X.Y` and append `X.Y` to `releases` (oldest first, every
    release listed). The flag file on EFS and the `versions` file take the number from there.
 2. In `1-dns-preset.yaml`, point `BaseUrl` under `Mappings` to `.../vX.Y` (the one place it is set; DnsPreset
-   gets it too, so an upgrade also takes the newest server image).
+   gets it too, so an upgrade also takes the newest server image). In `2-deployment.yaml`, set
+   `FLASHLIGHT_TEMPLATE=X.Y` in UserData: it makes a stage 2 update to `X.Y` replace the instance even when nothing
+   else in UserData changed, and `base.sh` warns when it differs from `this_release`.
 3. In `CHANGELOG.md`, open an `[Unreleased]` section for the changes of `X.Y`, with the version table under its
    first paragraph: the previous release's column and an `X.Y` column, same rows in the same order (AlmaLinux,
    Roundcube, Larry, PostfixAdmin, phpMyAdmin, Rspamd, oletools, olefy, amazon-efs-utils).
@@ -191,8 +193,8 @@ release (checklist, step 12).
 
 The release fixes what was done on `develop` and builds the bridge from the previous release.
 
-1. **Version.** `this_release`, the last entry of `releases` and `BaseUrl` name `X.Y` (set when the work
-   started, see above).
+1. **Version.** `this_release`, the last entry of `releases`, `BaseUrl` and `FLASHLIGHT_TEMPLATE` name `X.Y` (set
+   when the work started, see above).
 2. **Migration**, if the data change: write `s3bucket/migrations/upgrade-<previous>-X.Y.sh` and add the step
    `<previous>-X.Y` to `migrations` in `upgrade-data`. A step that isn't listed there runs no script.
    A new MariaDB release series (the first two numbers, e.g. 10.11 to 11.4, usually with a new AlmaLinux) changes
