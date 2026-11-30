@@ -469,6 +469,7 @@ padmin_db_password=$(/usr/local/sbin/secrets get postfix_db_password)
 padmin_setup_hash=$(/usr/local/sbin/secrets get padmin_setup_hash)
 # '|' as the sed delimiter: the bcrypt setup hash can contain '/'
 sed -i "s|{database_password}|$padmin_db_password|; s|{admin_email}|$ADMIN_EMAIL|g; \
+  s|{maindomain}|$(echo "$DOMAIN_NAMES" | cut -d',' -f 1)|g; \
   s|{admindomain}|$ADMIN_DOMAIN|g; s|{setup_password}|$padmin_setup_hash|" $padmin_conf
 pma_db_password=$(/usr/local/sbin/secrets get pma_db_password)
 pma_blowfish_secret=$(/usr/local/sbin/secrets get pma_blowfish_secret)

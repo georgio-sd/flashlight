@@ -20,7 +20,9 @@ $CONF['database_user'] = 'postfix';
 $CONF['database_password'] = '{database_password}';
 $CONF['database_name'] = 'postfix';
 
-$CONF['admin_email'] = '{admin_email}';
+// The sender of PostfixAdmin's own mail (welcome mail of a new mailbox, broadcast, Send Email): the server's own
+// postmaster, not the admin's outside address (replies still reach the admin: postmaster@ forwards there)
+$CONF['admin_email'] = 'postmaster@{maindomain}';
 
 // Aliases created with every new domain: postmaster@ is required for any mail domain (RFC 5321),
 // abuse@ receives spam complaints about this server. Others (hostmaster@, webmaster@...) are added by hand if needed.

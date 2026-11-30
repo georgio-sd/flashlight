@@ -42,6 +42,9 @@ folder is frozen.
   stores more than its mail.
 - The backup of a web application kept after its update is one archive (`old.tar.gz`) instead of its folder of
   thousands of files: smaller, and far fewer files on EFS.
+- PostfixAdmin's own mail (the welcome mail of a new mailbox, broadcasts) comes from `postmaster@` of the main
+  domain instead of the admin's AdminEmail address; replies still reach the admin, as `postmaster@` forwards
+  there.
 
 ## [1.2] - 2026-11-29
 
