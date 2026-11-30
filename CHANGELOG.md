@@ -50,6 +50,10 @@ folder is frozen.
   cheapest pool, from 25% up (was 30% above the cheapest): AWS's choice of the new pool may pass over the
   cheapest one, so at least two pools must be well below. A server younger than 14 days, and one whose group has
   only two pools, is left alone.
+- AttachmentPolicy `Strict` also refuses 17 more Windows file types from Outlook's blocked list, among them
+  shortcut and launcher files used in attacks (settingcontent-ms, appref-ms, application, search-ms, library-ms,
+  appcontent-ms, website), Windows Sandbox files (wsb), Shell Scrap objects (shs), desktop themes (theme), data
+  link files (udl), HTML components (htc), and the PowerShell files that were missing (ps2, ps2xml, psdm1, pssc).
 - amazon-efs-utils 4.0.0 (mounts the mail storage): the encrypted connection to EFS comes back more reliably after
   a network hiccup (retries with backoff, detection of a dead connection).
 - The Mail storage statistics page shows what the storage holds besides mail: the web applications, the database,

@@ -3,12 +3,17 @@
 # Flashlight attachment policy "Strict" (stack parameter AttachmentPolicy): these file types are rejected in
 # addition to the Gmail list (attachments-gmail.map), also inside archives. All of them are on Microsoft's list
 # of attachments Outlook blocks: https://support.microsoft.com/en-us/office/blocked-attachments-in-outlook-434752e1-02d3-4e90-9124-8b81e49a8519
-# (checked 2026-11-20); files that companies legitimately send (certificates, Access databases, pst, Python, Perl)
-# were left out. DON'T EDIT: replaced by Flashlight releases; your own changes go to override.d.
+# (checked 2026-11-30); files that companies legitimately send (certificates, Access databases, pst, Python, Perl,
+# saved web pages) were left out. DON'T EDIT: replaced by Flashlight releases; your own changes go to override.d.
 app
+appcontent-ms
+application
+appref-ms
 gadget
 hlp
+htc
 inf
+library-ms
 msh
 msh1
 msh1xml
@@ -17,12 +22,24 @@ msh2xml
 mshxml
 msu
 ps1xml
+ps2
+ps2xml
 psc1
 psc2
 psd1
+psdm1
+pssc
 reg
 scf
+search-ms
+settingcontent-ms
+shs
+theme
+udl
 url
 vhdx
+website
 ws
+wsb
 xbap
+xnk
