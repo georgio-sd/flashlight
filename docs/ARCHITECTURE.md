@@ -568,8 +568,8 @@ password), loads nothing from outside, and sends a strict Content-Security-Polic
   share one opcache, which checks the file's rights on every use (`opcache.validate_permission`): without that,
   a script the pool can't read could still be run from the cache. A firewall rule (nftables,
   `flashlight_webmail`) lets the `webmail` user connect only to IMAP (143), sending (587) and ManageSieve (4190)
-  on the server itself: not to port 25, where Postfix lets the server itself send anywhere without a login, nor to the Rspamd
-  controller or Valkey, which have no password from there, nor to the internet. The admin's exceptions are in
+  on the server itself: not to port 25, nor to the Rspamd controller or Valkey, which have no password from there,
+  nor to the internet. The admin's exceptions are in
   `etc/nftables/webmail.nft`. Postfix's `sendmail` command, which queues mail without the network, refuses the
   `webmail` user (`authorized_submit_users`).
 - **Network.** Only the mail, web and SSH ports are open; everything else listens on 127.0.0.1 only (MariaDB,
@@ -589,8 +589,11 @@ password), loads nothing from outside, and sends a strict Content-Security-Polic
   admin tools are behind the admin site's password (basic auth over HTTPS) and their own logins.
 - **fail2ban** bans addresses after repeated failed logins to SSH, mail, webmail and the admin site (nftables).
 - **SELinux is off**, for ease of developing the server; a later release may turn it on.
-- **The server's reputation.** No open relay; users send only as their own addresses, with limits; the admin is
-  warned about compromised mailboxes; DMARC `p=reject` stops others from forging your domains.
+- **The server's reputation.** No open relay, not even for the server itself: port 25 takes mail for its own
+  domains only, also from the server (PostfixAdmin's welcome mail); mail out needs a login on 587 or 465, or the
+  `sendmail` command (Flashlight's alerts, autoreplies, Sieve forwards); users send only as their own addresses,
+  with limits; the admin is warned about compromised mailboxes; DMARC `p=reject` stops others from forging your
+  domains.
 
 ## Logs
 

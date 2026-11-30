@@ -252,9 +252,8 @@ echo 'include "/etc/nftables/flashlight-imds.nft"' >> /etc/sysconfig/nftables.co
 #
 # Webmail's network access, for the webmail user only (Roundcube's PHP-FPM pool). Roundcube needs IMAP (143),
 # sending (587) and ManageSieve (4190) on the server itself (its database is a unix socket, which nftables doesn't
-# see). The rest is refused: a broken-into Roundcube can't relay through port 25 (Postfix lets 127.0.0.1 send
-# anywhere without a login), reach the Rspamd controller or Valkey (no password from the server itself), nor the
-# internet.
+# see). The rest is refused: a broken-into Roundcube can't reach port 25, the Rspamd controller or Valkey (no
+# password from the server itself), nor the internet.
 # The admin's exceptions (etc/nftables/webmail.nft on EFS, see INSTALL.md) go in before the reject. nftables
 # loads at boot, before EFS is mounted, so webmail-firewall copies them to the instance, only after nft checked
 # them (a broken file would stop every rule from loading at the next boot, the IMDS rule included). The rule file

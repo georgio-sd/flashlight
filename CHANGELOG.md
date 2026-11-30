@@ -25,6 +25,9 @@ folder is frozen.
 
 - The server's AWS role may associate only its own stack's Elastic IP (it could associate any address of the
   account): a compromised server can't take the address of another server or service.
+- Port 25 no longer relays mail from the server itself without a login: a process on the server (a broken-into
+  admin application, for one) can't send spam out through it. Mail to your own domains is still accepted
+  (PostfixAdmin's welcome mail), and Flashlight's own mail goes through the sendmail command as before.
 
 ### Changed
 

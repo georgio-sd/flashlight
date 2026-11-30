@@ -74,9 +74,12 @@ flashlight_submission_recipient_limit = 20
 #
 # SMTP protocol hygiene and restrictions
 #
-# relaying is for the server itself and logged-in users only; others get a permanent 5xx
-# (the built-in default answers with a temporary 4xx, so spammers would keep retrying)
-smtpd_relay_restrictions = permit_mynetworks, permit_sasl_authenticated, reject_unauth_destination
+# relaying is for logged-in users only; others get a permanent 5xx (the built-in default answers with a temporary
+# 4xx, so spammers would keep retrying). The server itself (mynetworks) may deliver to its own domains without a
+# login (PostfixAdmin's welcome mail and broadcast to the mailboxes), but not relay elsewhere: no local process,
+# a broken-into web application included, can send out through port 25. Flashlight's own mail (alerts, autoreplies,
+# forwards of Sieve filters) goes through the sendmail command, and aliases are expanded after the mail was accepted.
+smtpd_relay_restrictions = permit_sasl_authenticated, reject_unauth_destination
 smtpd_helo_required = yes
 disable_vrfy_command = yes
 smtpd_discard_ehlo_keywords = etrn, silent-discard
