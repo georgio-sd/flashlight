@@ -409,13 +409,24 @@ Resources:
         PolicyDocument:
           Version: 2012-10-17
           Statement:
+          # read-only lookups, which AWS doesn't limit by resource (spotprices.py, services-shutdown: is the instance
+          # that took over the EFS terminated?)
           - Effect: Allow
             Action:
-            - 'ec2:AssociateAddress'
             - 'ec2:DescribeSpotPriceHistory'
-            # services-shutdown: is the instance that took over the EFS terminated?
             - 'ec2:DescribeInstances'
             Resource: '*'
+          # the stack's own Elastic IP only (base.sh at the install, services-shutdown when it hands the address back):
+          # a broken-into server can't take another address of the account
+          - Effect: Allow
+            Action: 'ec2:AssociateAddress'
+            Resource:
+            - !Sub
+              - 'arn:aws:ec2:${AWS::Region}:${AWS::AccountId}:elastic-ip/${EipID}'
+              - EipID:
+                  Fn::ImportValue: !Sub "${DnsPreset}-EipID"
+            - !Sub 'arn:aws:ec2:${AWS::Region}:${AWS::AccountId}:instance/*'
+            - !Sub 'arn:aws:ec2:${AWS::Region}:${AWS::AccountId}:network-interface/*'
           # No Route 53 rights here: maintenance mode has no instance, and importing the zone list from stage 1
           # would block the stage 1 update this mode exists for (an export can't change while it is imported)
           - Effect: Allow

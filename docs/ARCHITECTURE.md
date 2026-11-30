@@ -578,8 +578,8 @@ password), loads nothing from outside, and sends a strict Content-Security-Polic
 - **Encryption.** EFS is encrypted at rest and in transit (TLS mount). The instance's root disk is encrypted with
   the AWS-managed key, so swap is too. Users connect with TLS 1.2 or newer; port 25 offers TLS to other servers.
   The config bucket answers only HTTPS: its bucket policy refuses every request without TLS, whoever makes it.
-- **The instance's rights in AWS** (IAM role): associate an Elastic IP (any of the account's: the role doesn't
-  name the address); change TXT records only, in the stack's zones only; replace only its own stack's instances;
+- **The instance's rights in AWS** (IAM role): associate the stack's own Elastic IP only (named in the role, so a
+  compromised server can't take another address of the account); change TXT records only, in the stack's zones only; replace only its own stack's instances;
   signal its own stack and read its status; read its own mail storage's size; read the config bucket, write
   `install-logs/`, and full access to `upload/`; with AlertEmail, publish to the stack's alert topic and list
   its subscriptions; besides, read-only lookups (its instances, Spot prices, its Auto Scaling group, the Route 53

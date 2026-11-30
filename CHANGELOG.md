@@ -21,6 +21,11 @@ folder is frozen.
 | olefy (connects oletools to Rspamd) | 9c01c57 | 9c01c57 |
 | amazon-efs-utils (EFS client) | 3.4.0 | 3.4.0 |
 
+### Security
+
+- The server's AWS role may associate only its own stack's Elastic IP (it could associate any address of the
+  account): a compromised server can't take the address of another server or service.
+
 ### Changed
 
 - The weekly Spot price check no longer replaces the server only for it to land in the same pool, with minutes
