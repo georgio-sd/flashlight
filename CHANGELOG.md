@@ -19,7 +19,7 @@ folder is frozen.
 | Rspamd (spam filter) | 4.3.1 | 4.3.1 |
 | oletools (macro check in attachments) | 0.60.2 | 0.60.2 |
 | olefy (connects oletools to Rspamd) | 9c01c57 | 9c01c57 |
-| amazon-efs-utils (EFS client) | 3.4.0 | 3.4.0 |
+| amazon-efs-utils (EFS client) | 3.4.0 | **4.0.0** |
 
 ### Security
 
@@ -50,6 +50,8 @@ folder is frozen.
   cheapest pool, from 25% up (was 30% above the cheapest): AWS's choice of the new pool may pass over the
   cheapest one, so at least two pools must be well below. A server younger than 14 days, and one whose group has
   only two pools, is left alone.
+- amazon-efs-utils 4.0.0 (mounts the mail storage): the encrypted connection to EFS comes back more reliably after
+  a network hiccup (retries with backoff, detection of a dead connection).
 - The Mail storage statistics page shows what the storage holds besides mail: the web applications, the database,
   upgrade backups and dumps, and file overhead (EFS stores every file in 4 KB blocks, plus metadata), instead of
   one "Other". A (?) next to each part of the storage bars explains it. INSTALL explains why a small server

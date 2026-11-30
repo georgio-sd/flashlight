@@ -123,7 +123,7 @@ sed -i 's/^daemon = 1/daemon = 0/' /etc/tuned/tuned-main.conf
 #
 # Installing amazon-efs-utils (prebuilt RPM, see build/efs-utils.md) and mounting EFS
 cd ~
-efs_rpm=amazon-efs-utils-3.4.0-1.el10.x86_64.rpm
+efs_rpm=amazon-efs-utils-4.0.0-1.el10.x86_64.rpm
 aws s3 cp s3://$BUCKET_CONFIG/$efs_rpm .
 dnf install -y ./$efs_rpm
 rm $efs_rpm
