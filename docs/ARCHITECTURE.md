@@ -251,7 +251,7 @@ The file isn't rotated: a server in normal use adds about 30 KB a month.
 | `clamav/` | The antivirus signatures (only while Antivirus is enabled) |
 | `root/` | `credentials`, `secrets` (generated passwords and keys), `unbanip` (how to lift a fail2ban ban) |
 | `automation/` | Flashlight's scripts: the cron jobs, the Spot watcher, `replace-instance` |
-| `backup/` | Database dumps (28 days) and upgrade backups (90 days) |
+| `backup/` | Database dumps (28 days) and upgrade backups (90 days, each with its `HISTORY`; see [UPGRADING](UPGRADING.md#whats-in-backup)) |
 | `log/` | `instance.log`, the log of every install (`install/`, 90 days), and the state files of the alert emails (`alert-last-failure`) and of `outbound-alert` |
 | `versions` | The Flashlight release of the data, and what the last instance ran: its image and OS, the web applications, and the packages that work with the data (MariaDB, Dovecot, Rspamd, Valkey) |
 | `flag`, `flag-ec2id-<id>` | The first install is done; the instance that owns the EFS now |
@@ -520,7 +520,7 @@ test CA; switching to `production` with a stack update replaces it on the next n
 | Every 10 minutes | `outbound-alert` (spam filter): warns the admin about mailboxes that may have been taken over (see [Outgoing mail and compromised mailboxes](#outgoing-mail-and-compromised-mailboxes)) |
 | Daily 04:15 | `storage-stats`: the night's snapshot for the Mail storage statistics page (see [Mail storage statistics](#mail-storage-statistics)) |
 | Daily 05:40 | `valkey-check` (spam filter): a `WARN` line while Valkey is over 85% of its memory cap |
-| Daily 22:55 | `db-backup`: dumps of all databases to `backup/`, 28 days |
+| Daily 22:55 | `db-backup`: dumps of all databases to `backup/`, 28 days; packs what failed upgrade attempts left once a later upgrade worked (`upgrade-data pack-closed`) |
 | Saturday-to-Sunday 01:15 | `spotprices.py` (Spot) |
 | Sundays 03:15 | `rebuild-check` (RebuildAfterDays > 0) |
 | Twice a day | Certificate renewal |

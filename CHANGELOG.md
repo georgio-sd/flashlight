@@ -37,6 +37,10 @@ folder is frozen.
   instance kept its services stopped. Now every upgrade is backed up and stays open until the new instance is
   ready, and a failed install restores the backup before it reports the failure: going back just works, and the
   old instance resumes service by itself.
+- Upgrade backups (`/mnt/mailserver/backup/upgrade-*`) say what they are: each has a `HISTORY` file with what it
+  holds and how the upgrade ended, and the folder of a failed attempt also keeps its install log. Once a later
+  upgrade works, what the failed attempt left is packed into one archive overnight. The database dumps in them are
+  compressed. UPGRADING explains the folder ("What's in backup/").
 - A stage 2 update to a new release always installs a new instance. Until now CloudFormation kept the running
   one when the release didn't change the instance's start commands, and the new release came only with the next
   replacement (a Spot interruption, for example). The event log also warns when the stage 2 template and the

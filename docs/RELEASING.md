@@ -94,7 +94,8 @@ of each application is recorded in `/mnt/mailserver/versions` (`roundcube=`, `la
 
 An application is installed on the first install. On existing data, every new instance runs
 `upgrade-data app NAME PACKAGE` for each application. When the recorded package isn't the release's one, it:
-1. dumps the application's database and moves its folder into `backup/upgrade-NAME-<date>/`;
+1. dumps the application's database (`db-<database>.sql.gz`) and moves its folder into
+   `backup/upgrade-NAME-<date>/`;
 2. runs the application's recipe `update_NAME` in `upgrade-data`: the new package goes into an empty folder,
    followed by the application's own upgrade steps (database schema, for example);
 3. records the new package and packs the old folder into `old.tar.gz` (left unpacked, with a `WARN`, if packing
@@ -161,9 +162,14 @@ storage statistics from `storage-stats.sql`, for example). It may only rely on w
 change to the `flashlight` database goes into `storage-stats.sql` itself, which keeps its schema version in the
 `meta` table.
 
-The backup is `backup/upgrade-<from>-<to>-<date>/`, kept 90 days; after a failure the failed state is kept in its
-`failed/` folder. The event log shows each step (`UPGRADE`) or the failure (`FAILED`). How to test a migration:
-checklist, step 12.
+The backup is `backup/upgrade-<from>-<to>-<date>/` (compressed dumps `db-*.sql.gz` and `users.sql.gz`,
+`files.tar.gz`, `versions`), kept 90 days; after a failure the failed state is kept in its `failed/` folder and
+the install log in `install.log`. Its `HISTORY` file gets a line for each event (`note` in `upgrade-data`): a new
+event that changes a backup writes one too. When an upgrade to a release finishes (`commit`), the failed attempts
+at it or an older release are closed, and the nightly `db-backup` packs their `failed/` into `failed.tar.gz`
+(`pack-closed`); a successful application update closes its earlier failed updates the same way. The event log
+shows each step (`UPGRADE`) or the failure (`FAILED`). What the folders hold, for the admin: UPGRADING.md, "What's
+in backup/". How to test a migration: checklist, step 12.
 
 ## Starting a version
 

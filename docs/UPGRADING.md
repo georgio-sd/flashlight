@@ -141,8 +141,10 @@ line is written and the install stops. Your settings files for the applications 
 When the new instance fails to install, step 3 fails within a few minutes and CloudFormation rolls the stage 2
 stack back to maintenance mode. The server stays down until you act. To find the cause:
 
-- The install log of the failed instance is kept in your config bucket, in `install-logs/`, for 90 days.
 - `/mnt/mailserver/log/instance.log` shows how far it got.
+- The folder of the upgrade backup (see [What's in backup/](#whats-in-backup)) has the story of the attempt in
+  `HISTORY`, the install log of the failed instance in `install.log`, and what the install left in `failed/`.
+- The install log is also kept in your config bucket, in `install-logs/`, for 90 days.
 
 Then either:
 
@@ -157,6 +159,30 @@ refuses to touch them: the event log shows `FAILED the data couldn't be brought 
 line at all (the instance was gone before it could, after CloudFormation's 30-minute timeout, for example), and
 `/mnt/mailserver/versions` still has `flashlight=` of the new release and an `upgrade_pending=` line with the
 backup. Then fix the cause and run step 3 again, or restore that backup by hand.
+
+## What's in backup/
+
+`/mnt/mailserver/backup` (root only) holds the nightly database dumps and the upgrade backups:
+
+| Folder or file | What it is | Kept |
+|---|---|---|
+| `<database>.<date>.sql.gz`, `users.<date>.sql.gz` | Nightly dumps of the databases and of MariaDB's users | 28 days |
+| `upgrade-<from>-<to>-<date>/` | Backup made before a data upgrade from release `<from>` to `<to>` | 90 days |
+| `upgrade-<application>-<date>/` | Backup made before an update of a web application (`roundcube`, `postfixadmin`) | 90 days |
+
+Every upgrade backup folder has a `HISTORY` file, one line per event: what the backup holds, how the upgrade
+ended (finished, or failed and rolled back), and what was packed later. Read it first. The other files:
+
+| File | What it is |
+|---|---|
+| `files.tar.gz`, `db-*.sql.gz`, `users.sql.gz`, `versions` | The data before the upgrade: the `etc`, `www`, `root` and `automation` folders, the databases, MariaDB's users and the release of the data |
+| `db-<database>.sql.gz`, `old.tar.gz` | The web application before its update: its database and its folder |
+| `upgrade-<from>-<to>.sh` | The data change of a release, kept where it ran |
+| `install.log` | The install log of an attempt that failed |
+| `failed/` | What a failed attempt left (its folders, and the dump of a database it created), for finding the cause |
+| `failed.tar.gz` | The same, packed: once a later upgrade to that release (or a newer one) worked, the nightly `db-backup` packs it, as the cause no longer needs looking into. Going back to the previous release packs nothing |
+
+Backups made by releases before 1.3 have no `HISTORY`, and their dumps are not compressed (`.sql`).
 
 ## Things to avoid
 

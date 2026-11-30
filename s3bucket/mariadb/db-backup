@@ -37,3 +37,7 @@ else
   # old backups are removed only after a good one, so failing runs never eat the last good copies
   find /mnt/mailserver/backup -name '*.sql.gz' -mtime +28 -delete
 fi
+
+# Upgrade backups (backup/upgrade-*): what failed attempts left (failed/), once a later upgrade worked, and an old
+# version left unpacked (old/) go into one archive each (HISTORY in each folder tells what happened)
+/usr/local/sbin/upgrade-data pack-closed
