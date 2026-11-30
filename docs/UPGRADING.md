@@ -193,6 +193,14 @@ Backups made by releases before 1.3 have no `HISTORY`, and their dumps are not c
   stopped, as it can't run data of a newer release: it writes a `STOP ... upgraded the data` line to the event
   log and waits until you run the update to the new release again, or restore the upgrade backup by hand (it
   then resumes by itself within a minute).
+
+  After such a failure, put stage 1 back to your previous release at once (update it with the previous
+  release's `1-dns-preset.yaml`), even though mail works again. Stage 1 still holds the new release's installer
+  files, and the next replacement of the instance (a Spot interruption, a scheduled rebuild) would install them
+  with the old stage 2 template: the event log shows `WARN the stage 2 template is of Flashlight ...`, and the
+  install will likely fail the same way. Each failed attempt brings the data back, but the old instance is gone by
+  then, so mail stays down after 3 failed attempts until you act. Then fix the cause and upgrade again, the usual
+  way.
 - **Editing Flashlight's own config files.** Use your own settings files instead (see
   [Customizing the server](INSTALL.md#customizing-the-server)).
 - **Deleting `/mnt/mailserver/versions` or `/mnt/mailserver/root/secrets`.** The first tells the installer
