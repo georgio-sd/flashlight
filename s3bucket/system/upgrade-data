@@ -10,13 +10,19 @@
 #   roundcube=, larry=, postfixadmin=, phpmyadmin=   installed package of each web application
 #   mariadb=, dovecot=, rspamd=, valkey=   packages of the last installed instance that work with the data on EFS
 #                 (information only; rspamd= and valkey= are "off" without the spam filter)
+#   upgrade_pending=   only while an upgrade isn't finished (from "run" until the install is READY): its backup,
+#                 the way back to the release before it
 #
 #   upgrade-data check      right after EFS is mounted, before anything changes: stop if the data belong to a
 #                           newer release (old code must not touch them); create the file if it is missing
-#   upgrade-data run        once MariaDB runs: if the data are older, bring them to this release step by step. A
-#                           step listed in "migrations" runs its script (upgrade-X-Y.sh from the config bucket;
-#                           s3bucket/migrations/ in the repository); the other steps change no data. Before the
-#                           first script everything is backed up, and restored if a script fails
+#   upgrade-data run        once MariaDB runs: if the data are older, back up everything an upgrade may change, then
+#                           bring them to this release step by step. A step listed in "migrations" runs its script
+#                           (upgrade-X-Y.sh from the config bucket; s3bucket/migrations/ in the repository); the
+#                           other steps change no data. A failing script restores the backup at once; otherwise the
+#                           upgrade stays open (upgrade_pending=) until the install is READY
+#   upgrade-data rollback   install-finish, when the install fails: an open upgrade to this release goes back, the
+#                           backup is restored (the services that write to EFS stopped first, and left stopped)
+#   upgrade-data commit     install-finish at READY: the upgrade is finished (its backup is kept for 90 days)
 #   upgrade-data set KEY VALUE
 #   upgrade-data app NAME PACKAGE
 #                           on existing data, at every install: if the recorded package of web application NAME
@@ -50,6 +56,10 @@ set_value() {
   local tmp=$file.tmp
   { grep -v "^$1=" $file 2> /dev/null; echo "$1=$2"; } > $tmp && mv $tmp $file
 }
+unset_value() {
+  local tmp=$file.tmp
+  { grep -v "^$1=" $file; true; } > $tmp && mv $tmp $file
+}
 # is version $1 newer than version $2?
 newer() { [ "$1" != "$2" ] && [ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | tail -1)" = "$1" ]; }
 
@@ -71,26 +81,33 @@ backup() {
   tar tzf $dir/files.tar.gz > /dev/null
 }
 
-# Back to the state of the backup. The failed state is kept next to the backup for diagnosis.
+# Back to the state of the backup. The failed state is kept next to the backup for diagnosis (a database made after
+# the backup as a dump there). The release in versions goes back last, only if all the rest worked: data restored
+# in part still belong to the new release, so an older instance doesn't take them over.
 restore() {
-  local dir=$1 sql db
-  mkdir -p $dir/failed $dir/restored
-  tar xzf $dir/files.tar.gz -C $dir/restored
+  local dir=$1 sql db dbs d rc=0
+  mkdir -p $dir/failed $dir/restored && tar xzf $dir/files.tar.gz -C $dir/restored || return 1
   for d in etc www root automation; do
-    [ -e $efs/$d ] && mv $efs/$d $dir/failed/$d
-    mv $dir/restored/$d $efs/$d
+    if [ -e $efs/$d ]; then mv $efs/$d $dir/failed/$d || return 1; fi
+    mv $dir/restored/$d $efs/$d || return 1
   done
+  rmdir $dir/restored
   # the folders that were not in the backup (temporary files, logs) go back where they were
   for d in www/webmail/temp www/webmail/logs www/admin/phpmyadmin/tmp www/admin/padmin/templates_c; do
     [ -e $dir/failed/$d ] && [ ! -e $efs/$d ] && mv $dir/failed/$d $efs/$d
   done
+  dbs=$(mariadb -N -B -u root -e 'SHOW DATABASES') || return 1
+  for db in $(grep -vxE 'information_schema|performance_schema|mysql|sys' <<< "$dbs"); do
+    [ -f $dir/db-$db.sql ] && continue
+    { mariadb-dump -u root --single-transaction --routines --events --databases $db > $dir/failed/db-$db.sql &&
+      mariadb -u root -e "DROP DATABASE \`$db\`"; } || rc=1
+  done
   for sql in $dir/db-*.sql; do
     db=${sql##*/db-}; db=${db%.sql}
-    mariadb -u root -e "DROP DATABASE IF EXISTS \`$db\`"
-    mariadb -u root < $sql
+    { mariadb -u root -e "DROP DATABASE IF EXISTS \`$db\`" && mariadb -u root < $sql; } || rc=1
   done
-  mariadb -u root < $dir/users.sql
-  cp -p $dir/versions $file
+  mariadb -u root < $dir/users.sql || rc=1
+  [ $rc = 0 ] && cp -p $dir/versions $file
 }
 
 # Web application recipes: the folder on EFS and the database of each application, and update_NAME, which installs
@@ -195,7 +212,10 @@ case "$1" in
     fi
     data=$(get flashlight)
     if newer "$data" "$this_release"; then
-      instance-log FAILED "the data on EFS belong to Flashlight $data, newer than this installer ($this_release): nothing changed"
+      msg="the data on EFS belong to Flashlight $data, newer than this installer ($this_release): nothing changed"
+      pending=$(get upgrade_pending)
+      [ -n "$pending" ] && msg="$msg. The upgrade to $data didn't finish, its backup is $pending (docs/UPGRADING.md)"
+      instance-log FAILED "$msg"
       exit 1
     fi ;;
   run)
@@ -212,22 +232,17 @@ case "$1" in
       instance-log FAILED "the data on EFS belong to Flashlight $data, which this installer can't upgrade from: nothing changed"
       exit 1
     fi
-    # no step with a migration script: the data themselves don't change, only their release
-    scripts=""
-    for step in $steps; do
-      [[ " $migrations " == *" $step "* ]] && scripts=1
-    done
-    if [ -z "$scripts" ]; then
-      set_value flashlight $this_release
-      instance-log UPGRADE "data $data -> $this_release, no data changes in between"
-      exit 0
-    fi
+    # A backup before anything changes, also when no step has a script: the rest of the install changes the data
+    # too (configs on EFS, web applications, databases), and until it is READY the backup is the way back
     dir=$efs/backup/upgrade-$data-$this_release-$(date +%Y%m%d-%H%M%S)
     instance-log UPGRADE "data $data -> $this_release, backup in ${dir#$efs/}"
     if ! backup $dir; then
       instance-log FAILED "upgrade backup failed, nothing changed"
       exit 1
     fi
+    # open until the install is READY (commit); a failed install brings the data back from the backup (rollback).
+    # The backup's own copy of versions doesn't have this line, so restoring it closes the upgrade too.
+    set_value upgrade_pending ${dir#$efs/}
     for step in $steps; do
       if [[ " $migrations " != *" $step "* ]]; then
         set_value flashlight ${step#*-}
@@ -238,8 +253,11 @@ case "$1" in
       else aws s3 cp s3://$BUCKET_CONFIG/upgrade-$step.sh $script --quiet
       fi && bash -e $script
       if [ $? -ne 0 ]; then
-        restore $dir
-        instance-log FAILED "upgrade step $step failed, the data were restored from the backup (failed state kept in ${dir#$efs/}/failed)"
+        if restore $dir; then
+          instance-log FAILED "upgrade step $step failed, the data were restored from the backup (failed state kept in ${dir#$efs/}/failed)"
+        else
+          instance-log FAILED "upgrade step $step failed, and restoring the backup failed too: restore ${dir#$efs/} by hand (docs/UPGRADING.md)"
+        fi
         exit 1
       fi
       set_value flashlight ${step#*-}
@@ -248,6 +266,33 @@ case "$1" in
     # upgrade backups are kept for 90 days, like the install logs
     find $efs/backup -maxdepth 1 -name 'upgrade-*' -mtime +90 -exec rm -rf {} +
     instance-log UPGRADE "data now at $this_release" ;;
+  rollback)
+    pending=$(get upgrade_pending)
+    [ -n "$pending" ] || exit 0
+    # only an upgrade to this release (one left open by an attempt at another release isn't this installer's to undo)
+    [[ "$pending" == backup/upgrade-*-$this_release-* ]] || exit 0
+    dir=$efs/$pending
+    from=$(sed -n 's/^flashlight=//p' $dir/versions 2> /dev/null)
+    instance-log UPGRADE "the install failed: the data go back to Flashlight ${from:-?} from $pending"
+    # nothing may write to the data meanwhile, and nothing on this instance afterwards (MariaDB must run for the
+    # restore, and is stopped after it)
+    services_efs="mariadb postfix dovecot httpd php-fpm opendkim crond logrotate.timer certbot-renew.timer valkey rspamd clamav-freshclam autoshutdown"
+    [ -f /usr/local/etc/flashlight-services ] && . /usr/local/etc/flashlight-services
+    for unit in $services_efs; do
+      [ $unit = mariadb ] || systemctl stop $unit 2> /dev/null
+    done
+    if [ -n "$from" ] && systemctl start mariadb && restore $dir; then
+      systemctl stop mariadb
+      instance-log UPGRADE "data back at Flashlight $from, as before the upgrade (this install's state kept in $pending/failed)"
+    else
+      systemctl stop mariadb
+      instance-log FAILED "the data couldn't be brought back to Flashlight ${from:-?}: restore $pending by hand (docs/UPGRADING.md)"
+      exit 1
+    fi ;;
+  commit)
+    # the install is READY: the upgrade is finished (also clears one left open by an earlier attempt)
+    [ -n "$(get upgrade_pending)" ] && unset_value upgrade_pending
+    exit 0 ;;
   set)
     set_value "$2" "$3" ;;
   newer-data)
@@ -257,5 +302,5 @@ case "$1" in
   release)
     echo "$this_release" ;;
   *)
-    echo "usage: upgrade-data check | run | set KEY VALUE | app NAME PACKAGE | newer-data | release"; exit 2 ;;
+    echo "usage: upgrade-data check | run | rollback | commit | set KEY VALUE | app NAME PACKAGE | newer-data | release"; exit 2 ;;
 esac

@@ -106,7 +106,8 @@ associations, SNS subscriptions), short-lived Spot requests, and the network obj
    - installs the packages (EPEL from the branch of this AlmaLinux minor release), quiets known harmless
      warnings, closes the instance metadata to everyone but root and limits webmail's network access
      (nftables), creates swap and raises the inotify limit for IMAP IDLE;
-   - starts MariaDB and, if the data are from an older release, upgrades them (see [UPGRADING](UPGRADING.md));
+   - starts MariaDB and, if the data are from an older release, backs them up and upgrades them (see
+     [UPGRADING](UPGRADING.md)); the upgrade stays open until READY;
      creates the database of the storage statistics where it is missing;
    - on existing data, updates a web application whose installed package (in `versions`) is older than the
      release's, with its own upgrade steps, a backup, and a restore on a failure;
@@ -136,7 +137,10 @@ whether the antivirus database must be downloaded.
 
 `install-finish` keeps the install log in the config bucket (`install-logs/`), which survives even when the stack
 rolls back and deletes the EFS, and writes a `FAILED` line naming the command that failed. An install still
-running after 60 minutes (hung on a download, for example) is stopped and fails the same way. Then:
+running after 60 minutes (hung on a download, for example) is stopped and fails the same way. If the install
+upgraded the data from an older release, it first brings them back from the upgrade backup (`upgrade-data
+rollback`, with the services that write to EFS stopped), so a failed upgrade leaves the data at the old release.
+Then:
 
 - **during a stack create or update:** it signals FAILURE at once, so the rollback starts in a minute instead of
   after the 30-minute timeout. No retry: the person running the update takes over.
@@ -199,8 +203,8 @@ the antivirus updater, cron with Flashlight's jobs, the log rotation and certifi
 Spot watcher, so it can't ask for yet another instance, and waits. What keeps running only reads EFS or works
 locally (fail2ban, the virus scanner, Unbound); the event log gets this instance's `STOP` line. Usually it's
 terminated soon after. If instead the newer instance is terminated first (its install failed and the update
-rolled back), this one takes over again: its flag, its services, the Elastic IP. It doesn't take over data that
-the newer instance has already upgraded to a newer release.
+rolled back), this one takes over again: its flag, its services, the Elastic IP. The failed instance has brought
+an upgrade of the data back before that; if it couldn't, this one doesn't take over data of a newer release.
 
 ### The event log
 
@@ -632,7 +636,8 @@ themselves and are rarely needed.
 - **Deleted mailboxes:** their mail is kept 30 days in `mail/.deleted/` and can be restored
   ([how](INSTALL.md#mailboxes)).
 - **Upgrades:** before a data upgrade, the new instance backs up the databases and the `etc`, `www`, `root` and
-  `automation` folders, and restores them if the upgrade fails ([UPGRADING](UPGRADING.md)). Before a web
+  `automation` folders, and restores them if the upgrade or the rest of the install fails before READY
+  ([UPGRADING](UPGRADING.md)). Before a web
   application update, the same for the application's database and folder. Kept 90 days.
 
 ## Releases and upgrades

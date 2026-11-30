@@ -11,8 +11,9 @@
 #
 # Good install: the EFS flag is written; after the reboot the main services must be running, then READY goes
 #   to instance.log and SUCCESS to CloudFormation.
-# Failed install: FAILED goes to instance.log, and the install log is also kept in the config bucket
-#   (install-logs/), which survives even a rolled-back stack. Then:
+# Failed install: an upgrade of the data this install started goes back first (the data return to the release
+#   before it, see upgrade-data rollback). FAILED goes to instance.log, and the install log is also kept in the
+#   config bucket (install-logs/), which survives even a rolled-back stack. Then:
 #   - stack being created or updated: FAILURE goes to CloudFormation at once (rollback in a minute instead of
 #     a 30-minute timeout); no retries, the person updating the stack takes over
 #   - instance replaced by the ASG (spot, price check, scheduled rebuild, health check): up to 3 installs in
@@ -108,8 +109,20 @@ signal() {
     --unique-id "$id" --status "$1" --region "$AWS_REGION" 2> /dev/null
 }
 
+# An upgrade of the data from an older release that this install started (upgrade-data run) and didn't finish:
+# the data go back to that release from the upgrade backup (nothing to do without one)
+rollback_upgrade() {
+  [ -x /usr/local/sbin/upgrade-data ] && mountpoint -q $efs || return 0
+  if [ "$DRY_RUN" = 1 ]; then echo "DRY RUN: upgrade-data rollback"; return 0; fi
+  /usr/local/sbin/upgrade-data rollback
+}
+
 failed() {
   local reason=$1 status kind where attempts
+  # the data first: before the signal (the stack's rollback terminates this instance soon after it), and before the
+  # install log is uploaded, so the upload shows how it went. An older instance waiting for this one then finds the
+  # data at its own release and resumes service.
+  rollback_upgrade
   status=${STACK_STATUS:-$(aws cloudformation describe-stacks --stack-name "$STACK" --region "$AWS_REGION" \
     --query 'Stacks[0].StackStatus' --output text 2> /dev/null)}
   # the log name says who started this instance: a stack operation, or an ASG replacement (only these are retried)
@@ -201,6 +214,8 @@ case "$1" in
       sleep 5
     done
     if [ -z "$down" ]; then
+      # an upgrade of the data, if this install made one, is finished: its backup is no longer the way back
+      /usr/local/sbin/upgrade-data commit
       event READY "installed and rebooted, services up"
       # read before the signal: after it, a stack update can complete within seconds and look like a replacement
       status=${STACK_STATUS:-$(aws cloudformation describe-stacks --stack-name "$STACK" --region "$AWS_REGION" \

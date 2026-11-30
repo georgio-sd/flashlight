@@ -61,8 +61,8 @@ takes the first placeholder; existing numbers never change.
 Data is what lives on EFS and isn't rewritten on every new instance: the databases (`mysql/`, among them
 `flashlight`), the admin's settings files and the certificates and keys (`etc/`, `root/`), the spam filter's
 learning (`valkey/`, `rspamd/`), mail and the mail queue (`mail/`, `spool/`). A release that needs a one-off
-change to the data ships a migration (below); before it runs, the databases and the `etc`, `www`, `root` and
-`automation` folders are backed up.
+change to the data ships a migration (below). Before any upgrade, with or without a migration, the databases and
+the `etc`, `www`, `root` and `automation` folders are backed up, and restored if the install fails before READY.
 
 Mail (`/mnt/mailserver/mail`) and the mail queue are never changed by a migration: they are not in the
 upgrade backup.
@@ -138,7 +138,10 @@ none.
 - one after another, from the data's release to the installer's release, so a user can skip releases. A release
   step without a migration only raises the release recorded for the data.
 
-If a migration fails, everything is restored from the backup and the install stops. A migration therefore
+If a migration fails, everything is restored from the backup and the install stops. The upgrade stays open
+(`upgrade_pending=` in `versions`) until the install is READY (`upgrade-data commit` in `install-finish`): if the
+install fails at any later step, `install-finish` restores the same backup before it signals FAILURE
+(`upgrade-data rollback`), so the data of a failed upgrade are always back at `<from>`. A migration therefore
 doesn't need its own rollback, but it must not change anything outside the backup (mail, the queue, other
 AWS resources).
 
@@ -274,6 +277,10 @@ The release fixes what was done on `develop` and builds the bridge from the prev
     still there, the logs written as in step 11. If the release has a migration, also test a release skip (from
     two releases back) if one exists, and a failing migration. A failing migration is tested on the instance with
     `MIGRATIONS_DIR`, `RELEASES` and `THIS_RELEASE`, which `upgrade-data` reads instead of its built-in values.
+    When the rollback code (`upgrade-data rollback`, `install-finish`) changed, also make an upgrade fail after
+    the data were upgraded (a failing command added to `base.sh` in the stand's config bucket, then a missing
+    service after the reboot): `data back at` in the event log, `versions` as before, and the old instance
+    resumes by itself on a stack update without maintenance mode.
 13. **Publish the files.** Make sure `vX.Y/packages/` holds exactly the release's packages: the ones it updates
     (steps 6 to 8) replaced, the old ones removed. Upload `s3bucket/` to
     `s3://flashlight-mail-server/vX.Y/` once more, keeping the layout, so the folder matches the release, and check

@@ -31,6 +31,12 @@ folder is frozen.
 
 ### Changed
 
+- A failed upgrade always leaves the data at the previous release. Until now the data were brought back only
+  when a data change itself failed; an install that failed later left them at the new release, so going back to
+  the previous release needed a restore by hand, and after a stack update without maintenance mode the old
+  instance kept its services stopped. Now every upgrade is backed up and stays open until the new instance is
+  ready, and a failed install restores the backup before it reports the failure: going back just works, and the
+  old instance resumes service by itself.
 - The weekly Spot price check no longer replaces the server only for it to land in the same pool, with minutes
   without mail and nothing saved. It compares current prices instead of 7-day averages, and with the second
   cheapest pool, from 25% up (was 30% above the cheapest): AWS's choice of the new pool may pass over the
