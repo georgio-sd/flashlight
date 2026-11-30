@@ -250,18 +250,20 @@ printf '%s\n' "# Flashlight: instance metadata for root only (base.sh). DON'T ED
   '    ip daddr 169.254.169.254 meta skuid != 0 reject' '  }' '}' > /etc/nftables/flashlight-imds.nft
 echo 'include "/etc/nftables/flashlight-imds.nft"' >> /etc/sysconfig/nftables.conf
 #
-# Webmail's network access, for the webmail user only (Roundcube's PHP-FPM pool). Roundcube needs IMAP, sending
-# (587) and ManageSieve on the server itself (its database is a unix socket, which nftables doesn't see). The rest
-# is refused: a broken-into Roundcube can't relay through port 25 (Postfix lets 127.0.0.1 send anywhere without a
-# login), reach the Rspamd controller or Valkey (no password from the server itself), nor the internet.
+# Webmail's network access, for the webmail user only (Roundcube's PHP-FPM pool). Roundcube needs IMAP (143),
+# sending (587) and ManageSieve (4190) on the server itself (its database is a unix socket, which nftables doesn't
+# see). The rest is refused: a broken-into Roundcube can't relay through port 25 (Postfix lets 127.0.0.1 send
+# anywhere without a login), reach the Rspamd controller or Valkey (no password from the server itself), nor the
+# internet.
 # The admin's exceptions (etc/nftables/webmail.nft on EFS, see INSTALL.md) go in before the reject. nftables
 # loads at boot, before EFS is mounted, so webmail-firewall copies them to the instance, only after nft checked
 # them (a broken file would stop every rule from loading at the next boot, the IMDS rule included). The rule file
 # starts by deleting its table, so it reloads alone, at once, without touching the other tables (fail2ban's).
 custom_file /mnt/mailserver/etc/nftables/webmail.nft \
-  "# Your exceptions to the network rule of webmail (Roundcube): it may connect only to IMAP, sending (587) and" \
-  "# ManageSieve on the server itself, which is all Roundcube needs. A plugin that connects elsewhere needs a line" \
-  "# here. Flashlight upgrades never change this file. After editing, run: sudo /usr/local/sbin/webmail-firewall" \
+  "# Your exceptions to the network rule of webmail (Roundcube): it may connect only to IMAP (143), sending (587)" \
+  "# and ManageSieve (4190) on the server itself, which is all Roundcube needs. A plugin that connects elsewhere" \
+  "# needs a line here. Flashlight upgrades never change this file. After editing, run:" \
+  "#   sudo /usr/local/sbin/webmail-firewall" \
   "# Examples (remove the \"#\" and put in your ports and addresses):" \
   "#   meta skuid webmail tcp dport 443 accept                                  (HTTPS anywhere)" \
   "#   meta skuid webmail tcp dport { 80, 443 } accept                          (HTTP and HTTPS anywhere)" \

@@ -567,8 +567,8 @@ password), loads nothing from outside, and sends a strict Content-Security-Polic
   holds the password of the database of all mailboxes) and its pool's socket are closed to it. The two pools
   share one opcache, which checks the file's rights on every use (`opcache.validate_permission`): without that,
   a script the pool can't read could still be run from the cache. A firewall rule (nftables,
-  `flashlight_webmail`) lets the `webmail` user connect only to IMAP, sending (587) and ManageSieve on the server
-  itself: not to port 25, where Postfix lets the server itself send anywhere without a login, nor to the Rspamd
+  `flashlight_webmail`) lets the `webmail` user connect only to IMAP (143), sending (587) and ManageSieve (4190)
+  on the server itself: not to port 25, where Postfix lets the server itself send anywhere without a login, nor to the Rspamd
   controller or Valkey, which have no password from there, nor to the internet. The admin's exceptions are in
   `etc/nftables/webmail.nft`. Postfix's `sendmail` command, which queues mail without the network, refuses the
   `webmail` user (`authorized_submit_users`).

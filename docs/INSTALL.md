@@ -634,9 +634,9 @@ Flashlight's settings included, so start from a copy of Flashlight's in `/etc/rs
 `webmail`, and can't reach the database of all mailboxes. Its `password` plugin with the `sql` driver would need
 that database's password and so undo the separation; mailbox passwords are changed in PostfixAdmin instead.
 
-Roundcube may connect only to IMAP, sending (587) and ManageSieve on the server itself, which is all it needs;
-everything else is refused, the internet included (a firewall rule for the `webmail` user). A plugin of yours
-that calls a web service or a local service needs an exception. Add a line per rule to
+Roundcube may connect only to IMAP (143), sending (587) and ManageSieve (4190) on the server itself, which is
+all it needs; everything else is refused, the internet included (a firewall rule for the `webmail` user). A plugin
+of yours that calls a web service or a local service needs an exception. Add a line per rule to
 `/mnt/mailserver/etc/nftables/webmail.nft`, with your ports and addresses:
 
 ```
