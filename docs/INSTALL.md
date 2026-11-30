@@ -382,6 +382,10 @@ your password manager.
 All your mail domains are already in PostfixAdmin, each with the `abuse@` and `postmaster@` aliases. Create
 the mailboxes in PostfixAdmin (**Virtual List**, **Add Mailbox**), and set their quotas there.
 
+PostfixAdmin's own mail (the welcome mail of a new mailbox, **Send Email**, **Broadcast message**) comes from
+`postmaster@` of your main domain and reaches your own mailboxes only: the server doesn't pass mail on to outside
+addresses without a login. To write to an outside address, use webmail.
+
 Quotas are in MB, and 0 means no limit (the default for new domains and mailboxes):
 
 - **Mailbox quota** (set on the mailbox): the server enforces it. Mail for a full mailbox is refused while the
