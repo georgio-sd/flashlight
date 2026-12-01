@@ -168,7 +168,7 @@ All components are well-known open-source programs:
 | Certificates | Certbot (Let's Encrypt) |
 | Spam filtering | Rspamd, with Valkey (its learned data) and Unbound (its DNS resolver) |
 | Macros in Office documents | oletools (through olefy) |
-| Virus scanning (optional) | ClamAV |
+| Virus scanning | ClamAV |
 | Protection against password guessing | fail2ban |
 
 ## What you need
