@@ -28,18 +28,18 @@ failures and upgrades. Running a mail server still takes some technical skill, t
   servers and your domains are protected against forged senders
 - Spam filtering (Rspamd): sender authenticity, blocklists of senders and links (Spamhaus with your free key,
   and others), content checks and a filter that learns from your mail. Spam goes to the Junk folder, obvious
-  spam is refused before it arrives. Optionally, attachments of risky file types (programs, scripts, disk
-  images) are refused, as Gmail does. Office documents with suspicious macros go to the Junk folder (oletools)
+  spam is refused before it arrives. Attachments of risky file types (programs, scripts, disk images) can be
+  refused, as Gmail does. Office documents with suspicious macros go to the Junk folder (oletools)
 - The spam filter learns from your users: moving a message into Junk, or the "Junk" button in webmail, teaches
   it what spam is; moving it out teaches it what isn't. A web interface for the admin shows why each message got
   its verdict, and keeps a whitelist of partner domains
 - Outgoing mail is guarded against stolen passwords: users send only as their own addresses, at a pace of 30 messages
   an hour and 300 a day, with 20 recipients per message at most, and the admin gets an e-mail when a mailbox runs into these
   limits or sends spam
-- Optional virus scanning of incoming mail (ClamAV) on medium or larger servers
+- Virus scanning of incoming mail (ClamAV) on medium or larger servers
 - Protection against password guessing (fail2ban)
-- Optional alert emails when the server is down and can't recover by itself
-- Daily database backups, and optional backups of all data with AWS Backup
+- Alert emails when the server is down and can't recover by itself
+- Daily database backups, and backups of all data with AWS Backup
 - Room for your own settings beyond the install form: every program (Postfix, Dovecot, Apache, the spam filter,
   the web applications) has a settings file of yours that upgrades and server replacements never touch, and a
   script of yours runs whenever the server is rebuilt (after a replacement, an upgrade or a scheduled rebuild),
