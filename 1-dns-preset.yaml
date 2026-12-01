@@ -277,6 +277,7 @@ Resources:
       - 'rspamd/spamhaus-dqs-rbl_group.conf'
       - 'rspamd/attachments-gmail.map'
       - 'rspamd/attachments-strict.map'
+      - 'rspamd/forwarding-list'
       - 'rspamd/olefy.py'
       - 'rspamd/olefy-requirements.txt'
       - 'packages/amazon-efs-utils-4.0.0-1.el10.x86_64.rpm'

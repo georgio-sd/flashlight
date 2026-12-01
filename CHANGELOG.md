@@ -29,6 +29,13 @@ folder is frozen.
   admin application, for one) can't send spam out through it. Mail to your own domains is still accepted
   (PostfixAdmin's welcome mail), and Flashlight's own mail goes through the sendmail command as before.
 
+### Added
+
+- Optional: mail that would go to Junk is refused instead of forwarded when it is addressed to an alias that
+  forwards to an outside mailbox (Gmail, for example), so the outside service doesn't count forwarded spam against
+  your server. Off by default; one crontab line turns it on, with exceptions such as `abuse@` in a settings file
+  (INSTALL, "The spam filter").
+
 ### Changed
 
 - A failed upgrade always leaves the data at the previous release. Until now the data were brought back only

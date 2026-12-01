@@ -629,6 +629,7 @@ upgrades and replacements keep it as it is.
 | PostfixAdmin | `/mnt/mailserver/etc/postfixadmin/custom.php` |
 | phpMyAdmin | `/mnt/mailserver/etc/phpmyadmin/custom.php` |
 | Rspamd (spam filter) | files in `/mnt/mailserver/etc/rspamd/override.d/` (see the README there) |
+| Refusing Junk to addresses that forward outside | `/mnt/mailserver/etc/rspamd/forwarding.conf` (see [The spam filter](#the-spam-filter)) |
 | Webmail's network access | `/mnt/mailserver/etc/nftables/webmail.nft` (see the example below) |
 
 OpenDKIM has no settings file of its own. In Rspamd, a file of yours replaces the whole section of that name,
@@ -814,6 +815,26 @@ sudo fail2ban-client unban --all           # every banned address
   on the **Configuration** tab of the web interface, list **whitelist-domains.map**. The mail must really come
   from that domain (its SPF or DKIM must pass), so a forged sender doesn't get through. Mail with a virus or a
   blocked attachment is still refused.
+- **Junk and addresses that forward outside** (off by default). An alias in PostfixAdmin can forward mail to an
+  outside mailbox, Gmail for example; `abuse@` and `postmaster@` of every domain forward to AdminEmail. Mail from
+  15 points is refused and never forwarded, and users' own redirect filters never get Junk, but mail that goes to
+  Junk (6 to 15 points) is forwarded by such an alias as it is, and the outside service counts it against your
+  server. To refuse it instead (the sender gets "Looks like spam, and this address forwards mail elsewhere, so it
+  is not accepted"), add this line to `/mnt/mailserver/etc/crontab`, outside the Flashlight block:
+
+  ```
+  */15 * * * * root /mnt/mailserver/automation/forwarding-list
+  ```
+
+  Every 15 minutes it lists the addresses whose aliases forward outside (also "forward and keep a copy", and
+  through alias domains; catch-all aliases `@domain` are not covered), and Rspamd refuses mail to them that would
+  go to Junk, also when you change the Junk threshold. Addresses that should keep forwarding everything go into
+  `/mnt/mailserver/etc/rspamd/forwarding.conf`, one `exclude = PATTERN` line each, for example `exclude = abuse@*`
+  (spam complaints often look like spam themselves) or `exclude = *@example.com`. Good to know: SMTP refuses a
+  message as a whole, so a message to such an address and to an ordinary mailbox is refused for both; and a new
+  forwarding alias is on the list within 15 minutes. To turn it off, remove the line and run
+  `sudo /mnt/mailserver/automation/forwarding-list --clear` (a new instance also empties the list when the line
+  is gone).
 
 ### Limits on outgoing mail
 

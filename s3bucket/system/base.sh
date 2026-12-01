@@ -570,7 +570,8 @@ fi
 #
 # Spot instances: on the interruption notice and on the weekly price check the instance stops its
 # services and asks the ASG to replace it (replace-instance); events go to /mnt/mailserver/log/instance.log
-for tool in replace-instance rebuild-check mailbox-cleanup db-backup outbound-alert valkey-check storage-stats; do
+for tool in replace-instance rebuild-check mailbox-cleanup db-backup outbound-alert valkey-check storage-stats \
+    forwarding-list; do
   aws s3 cp s3://$BUCKET_CONFIG/$tool /mnt/mailserver/automation/
   chmod 700 /mnt/mailserver/automation/$tool
 done
@@ -1083,12 +1084,20 @@ if [ "$ANTISPAM" = 'ENABLED' ]; then
   # (the proxy waits for a message's checks longer than task_timeout)
   rspamd_conf worker-proxy.inc "allow_file_and_shm_inputs = false;" "timeout = 120s;"
   rspamd_conf arc.conf "enabled = false;"
+  # Junk to addresses that forward outside (off unless the admin turns it on, INSTALL "The spam filter"): mail to an
+  # address on forwarding-list's list that would go to Junk is refused instead, whatever the Junk threshold is
+  # (require_action), so Junk isn't forwarded to the outside mailbox. An empty list changes nothing.
+  multimap=("FORWARDING_RCPT {" '  type = "rcpt";' '  map = "/mnt/mailserver/rspamd/forwarding.map";' \
+    "  score = 0.0;" '  description = "Recipient forwards outside (forwarding-list)";' "}")
+  force_actions=("  FORWARDING_JUNK_REJECT {" '    action = "reject";' '    expression = "FORWARDING_RCPT";' \
+    '    require_action = ["add header", "rewrite subject"];' \
+    '    message = "Looks like spam, and this address forwards mail elsewhere, so it is not accepted";' "  }")
   # Attachments of risky file types (stack parameter AttachmentPolicy). Score: Rspamd's own rules only add points
   # (mime_types). Gmail: mail with an attachment of a type Gmail blocks is rejected, also when the file is inside an
   # archive (multimap finds it, force_actions rejects with a message to the sender), and encrypted archives or
   # archives inside archives go at least to Junk. Strict: Gmail plus more Windows code types from Outlook's list.
   # The lists come with the release (attachments-*.map, sources in their headers).
-  rm -f /etc/rspamd/local.d/multimap.conf /etc/rspamd/local.d/force_actions.conf /etc/rspamd/local.d/maps.d/attachments-*.map
+  rm -f /etc/rspamd/local.d/maps.d/attachments-*.map
   if [ "$ATTACHMENT_POLICY" != 'Score' ]; then
     mkdir -p /etc/rspamd/local.d/maps.d
     lists="gmail"
@@ -1098,15 +1107,17 @@ if [ "$ANTISPAM" = 'ENABLED' ]; then
       aws s3 cp s3://$BUCKET_CONFIG/attachments-$list.map /etc/rspamd/local.d/maps.d/
       maps="$maps${maps:+, }\"/etc/rspamd/local.d/maps.d/attachments-$list.map\""
     done
-    rspamd_conf multimap.conf "BLOCKED_ATTACHMENT {" '  type = "filename";' '  filter = "extension";' \
+    multimap+=("BLOCKED_ATTACHMENT {" '  type = "filename";' '  filter = "extension";' \
       "  map = [$maps];" "  skip_archives = false;" "  score = 10.0;" \
-      '  description = "Attachment of a blocked file type (stack parameter AttachmentPolicy)";' "}"
-    rspamd_conf force_actions.conf "rules {" "  BLOCKED_ATTACHMENT_REJECT {" '    action = "reject";' \
+      '  description = "Attachment of a blocked file type (stack parameter AttachmentPolicy)";' "}")
+    force_actions+=("  BLOCKED_ATTACHMENT_REJECT {" '    action = "reject";' \
       '    expression = "BLOCKED_ATTACHMENT";' \
       '    message = "Attachments of this file type are not accepted here; share the file as a link instead";' \
       "  }" "  RISKY_ARCHIVE_JUNK {" '    action = "add header";' \
-      '    expression = "MIME_ENCRYPTED_ARCHIVE | MIME_ARCHIVE_IN_ARCHIVE";' "    least = true;" "  }" "}"
+      '    expression = "MIME_ENCRYPTED_ARCHIVE | MIME_ARCHIVE_IN_ARCHIVE";' "    least = true;" "  }")
   fi
+  rspamd_conf multimap.conf "${multimap[@]}"
+  rspamd_conf force_actions.conf "rules {" "${force_actions[@]}" "}"
   #
   # Macros in Office documents: oletools (not a virus scanner: it looks at what a document's macros do) through the
   # olefy service (Heinlein Support; olefy.py comes with the release). A macro that runs by itself when the document
@@ -1224,6 +1235,26 @@ EOF
       "# send for it, or it carries the domain's DKIM signature. One domain per line; edit it in the Rspamd web" \
       "# interface (Configuration, Lists) or here. Flashlight upgrades never change this file." \
       > /mnt/mailserver/rspamd/whitelist-domains.map
+  fi
+  # The list of addresses that forward outside (forwarding-list, for FORWARDING_RCPT above) and the admin's
+  # exclusions for it. The feature is on only while the admin's crontab runs the script: otherwise the list is
+  # emptied here, so a list left from before stops refusing mail; when on, it is refreshed now.
+  custom_file /mnt/mailserver/etc/rspamd/forwarding.conf \
+    "# Refusing Junk to addresses that forward outside (Flashlight's INSTALL guide, \"The spam filter\")." "#" \
+    "# Mail that would go to Junk (6 points or more) is refused, instead of forwarded, when it goes to an address" \
+    "# whose alias forwards to an outside mailbox (Gmail, for example). Off by default. To turn it on, add this line" \
+    "# to /mnt/mailserver/etc/crontab, outside the Flashlight block:" \
+    "#   */15 * * * * root /mnt/mailserver/automation/forwarding-list" \
+    "# To turn it off, remove the line and run:" "#   sudo /mnt/mailserver/automation/forwarding-list --clear" "#" \
+    "# Addresses that keep forwarding everything: one \"exclude = PATTERN\" line each, as many as needed (shell" \
+    "# patterns, case doesn't matter). Spam complaints to abuse@ often look like spam themselves. Examples:" \
+    "#   exclude = abuse@*" "#   exclude = postmaster@*" "#   exclude = john@example.com" "#   exclude = *@example.com" \
+    "#" "# Flashlight upgrades never change this file."
+  if grep -qE '^[^#]*/mnt/mailserver/automation/forwarding-list' /mnt/mailserver/etc/crontab; then
+    /mnt/mailserver/automation/forwarding-list ||
+      /usr/local/sbin/instance-log WARN "forwarding-list: the list of addresses that forward outside wasn't refreshed"
+  else
+    /mnt/mailserver/automation/forwarding-list --clear
   fi
   chown -R _rspamd:_rspamd /mnt/mailserver/rspamd
   rspamd_conf whitelist.conf "rules {" "  FLASHLIGHT_WHITELIST_SPF {" "    valid_spf = true;" \

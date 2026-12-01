@@ -286,6 +286,7 @@ Flashlight. Each program reads them after Flashlight's, so they win:
 | Apache | `etc/httpd/custom.conf`, `custom-mail.conf`, `custom-admin.conf` | Global, inside the webmail site, inside the admin site |
 | MariaDB | `etc/mariadb/custom.cnf` | Read after `flashlight.cnf` |
 | Rspamd | `etc/rspamd/override.d/` | Linked as `/etc/rspamd/override.d`; a file replaces the whole section of that name |
+| Rspamd (Junk to forwarding addresses) | `etc/rspamd/forwarding.conf` | Addresses `forwarding-list` leaves off its list (`exclude = PATTERN`) |
 | fail2ban | `etc/fail2ban/custom.local` | Read after `jail.local`; starts as commented examples from the release |
 | Mail storage statistics | `etc/storage-stats/custom.ini` | The thresholds of the page's amber marks, read at every visit |
 | Roundcube, PostfixAdmin, phpMyAdmin | `etc/roundcube/custom.inc.php`, `etc/postfixadmin/custom.php`, `etc/phpmyadmin/custom.php` | Included at the end of Flashlight's config |
@@ -388,8 +389,9 @@ flowchart LR
 2. **Rspamd** (first milter) scores the message (see [Spam filter](#spam-filter)). ClamAV, olefy and the
    blocklists (Spamhaus and others, asked over DNS) only report to Rspamd what they found; Rspamd alone decides
    and answers Postfix. From 15 points, or for a virus or a blocked attachment, the message is refused during the
-   SMTP session, so the sender learns about it. From 6 points it gets an `X-Spam: Yes` header. There is no
-   greylisting: it would delay legitimate mail by minutes or hours.
+   SMTP session, so the sender learns about it. From 6 points it gets an `X-Spam: Yes` header, or, when the
+   admin has turned it on, it is refused if it goes to an address that forwards outside (see
+   [What it checks](#what-it-checks)). There is no greylisting: it would delay legitimate mail by minutes or hours.
 3. **OpenDKIM** (second milter) only signs; with the spam filter, Rspamd has already checked SPF, DKIM and
    DMARC and written the Authentication-Results header. Without the spam filter OpenDKIM verifies too.
 4. **Dovecot** delivers through LMTP. A global Sieve script (`sieve_before`) puts mail with `X-Spam: Yes` into
@@ -447,6 +449,7 @@ attachments. Added by Flashlight:
 | Macros in Office documents | always | olefy passes Office files to oletools; a macro that runs by itself and does suspicious things adds 7 points (Junk). If pip can't install oletools, the server works without the check (`WARN` line) |
 | Viruses | Antivirus | ClamAV scans every part of the message; a virus is refused. The signature database is on EFS, so a new instance only updates it |
 | Partner whitelist | `rspamd/whitelist-domains.map` | −6 points if a listed domain's SPF passes, −6 more if its DKIM passes (−12 when both pass) |
+| Junk to addresses that forward outside | off; on while the admin's crontab runs `forwarding-list` | Mail that would go to Junk is refused instead when a recipient is on `rspamd/forwarding.map` (FORWARDING_RCPT): the addresses whose aliases forward outside, written by `forwarding-list` every 15 minutes, without the admin's exclusions (`etc/rspamd/forwarding.conf`). It follows the Junk threshold (`require_action`). An empty list changes nothing; a new instance empties it when no crontab line runs the script |
 
 Thresholds: 6 points add the spam header (Junk), 15 refuse the message (see
 [Incoming mail](#incoming-mail-port-25)).
@@ -525,6 +528,7 @@ test CA; switching to `production` with a stack update replaces it on the next n
 | Sundays 03:15 | `rebuild-check` (RebuildAfterDays > 0) |
 | Twice a day | Certificate renewal |
 | Daily | Log rotation: Roundcube's logs on EFS are rotated weekly and kept 13 weeks (`instance.log` isn't rotated) |
+| Every 15 minutes, only if the admin adds the line | `forwarding-list` (spam filter): the list of addresses that forward outside, for refusing Junk to them (see [What it checks](#what-it-checks)) |
 | No schedule | Trash and Junk: Dovecot deletes messages older than 30 days when a session of the user ends (see [Incoming mail](#incoming-mail-port-25)) |
 
 Times are in the server's time zone (TimeZone).
