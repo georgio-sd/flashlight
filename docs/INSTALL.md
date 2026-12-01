@@ -957,6 +957,25 @@ records in Route 53:
   an existing `_dmarc` record. It creates one only for a domain that has none, at every new instance, so a
   deleted record comes back (to turn DMARC off, set `p=none` instead), and a record left by a previous mail
   service stays as it was; check it after the install.
+- **BIMI (brand logo)** shows your company's logo next to your messages in the inbox of mail services that
+  support it (Gmail, Apple Mail, Yahoo and others; Outlook doesn't). Checkers such as MXToolbox report its absence
+  as "Brand Logo not appearing in inboxes", a supplemental note, not an error. The server's side is done: every
+  message is signed with your domain's DKIM key and passes SPF, and DMARC is enforced (`p=reject; sp=reject`),
+  which BIMI requires; a logo is shown only on mail that passes DMARC. The rest is yours, as it depends on your
+  brand:
+  1. The logo as an SVG file in the SVG Tiny PS profile (square, no scripts or external links), on a web
+     address with HTTPS.
+  2. For Gmail and Apple Mail, a certificate for the logo from a certification authority that issues them
+     (DigiCert or Sectigo, for example), paid yearly: a VMC (Verified Mark Certificate) for a registered
+     trademark, or a CMC (Common Mark Certificate) for a logo your company has used publicly for at least a
+     year. Its `.pem` file also goes on an HTTPS address. Without one, Gmail and Apple Mail show no logo; some
+     other services show it to senders with enough mail and a good reputation.
+  3. A TXT record in Route 53: name `default._bimi.<domain>`, value
+     `v=BIMI1; l=https://example.com/logo.svg; a=https://example.com/logo.pem` (leave `a=` empty without a
+     certificate).
+
+  Keep DMARC at `p=quarantine` or `p=reject` (and without `pct=` below 100): with `p=none` the logo is not shown.
+  Flashlight never creates or changes the BIMI record.
 
 ### Old server images
 
