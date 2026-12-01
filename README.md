@@ -64,8 +64,8 @@ flowchart LR
         end
         efs[("Amazon EFS<br/>mail, databases, settings<br/>stored across several Availability Zones")]
         s3["S3 bucket<br/>installer files and logs"]
-        backup["AWS Backup<br/>optional"]
-        sns["SNS topic<br/>alert emails to the admin<br/>optional"]
+        backup["AWS Backup"]
+        sns["SNS topic<br/>alert emails to the admin"]
     end
     users --> eip
     others --> eip
