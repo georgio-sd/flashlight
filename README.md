@@ -10,6 +10,11 @@ So do the logs: who logged in and from where, which messages came and went is re
 server, not at a mail provider. There is no per-user fee: you pay AWS for the resources the server uses,
 however many mailboxes you have.
 
+Most self-hosted mail server suites run on any machine and leave the infrastructure under it, its reliability
+and automation, to the admin. Flashlight is built for AWS instead: it uses AWS's own services to keep the server
+running, the data safe and access secure, and sets them up and ties them together by itself. The basic install
+is a short form that suits most companies as it is, with room for deeper customization when you need it.
+
 Three things came first in Flashlight's design: keeping the company's mail safe, keeping the server running, and
 keeping its costs down. The routine work is automated: installation, certificates, DNS records, recovery after
 failures and upgrades. Running a mail server still takes some technical skill, though (see
