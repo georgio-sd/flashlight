@@ -352,7 +352,7 @@ if ($csv && $last) {
   h1 { margin: 4px 0 0; font-size: 28px; line-height: 1.15; font-weight: 650; }
   h2 { margin: 0; font-size: 18px; font-weight: 650; }
   a { color: var(--fg); text-decoration-color: var(--line); }
-  a:hover { text-decoration-color: var(--accent); }
+  a:hover { text-decoration-color: currentColor; }
   code { font-family: var(--mono); font-size: 14px; }
   .muted { color: var(--muted); font-size: 13px; margin: 0; }
   .status { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--muted); }
@@ -387,8 +387,8 @@ if ($csv && $last) {
                border-radius: 50%; border: 1px solid var(--line); color: var(--muted); font-size: 8.5px;
                font-weight: 700; line-height: 1; cursor: pointer; margin-left: 1px; }
   button.tip::before { content: ""; position: absolute; inset: -7px; }
-  button.tip:hover, button.tip:focus-visible { border-color: var(--accent); color: var(--accent); }
-  button.tip:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  button.tip:hover, button.tip:focus-visible { border-color: currentColor; }
+  button.tip:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
   .tipbox:not(:popover-open) { display: none; }
   @supports not selector(:popover-open) { .tipbox { display: none; } }
   .tipbox:popover-open { display: block; position: fixed; inset: auto; margin: 0; max-width: min(320px, 90vw);
@@ -413,7 +413,7 @@ if ($csv && $last) {
   /* the title (a two-line one is a block of its own) and its sort arrow side by side, at the bottom */
   th button { all: unset; cursor: pointer; display: inline-flex; align-items: flex-end; }
   th button > span { display: block; }
-  th button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  th button:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
   /* every column title keeps room for the sort arrow, shown only on the sorted one: a click doesn't move the columns */
   th button::after { content: "▼"; display: inline-block; width: 1em; margin-left: 3px; text-align: center;
                      visibility: hidden; }
