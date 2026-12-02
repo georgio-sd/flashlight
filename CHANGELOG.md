@@ -28,6 +28,9 @@ folder is frozen.
 - Port 25 no longer relays mail from the server itself without a login: a process on the server (a broken-into
   admin application, for one) can't send spam out through it. Mail to your own domains is still accepted
   (PostfixAdmin's welcome mail), and Flashlight's own mail goes through the sendmail command as before.
+- Mailbox passwords set in PostfixAdmin need at least 12 characters, with a digit, an upper case and a lower case
+  letter (before: 5 characters, 3 letters, 2 digits). A new mailbox with the password fields left empty gets a
+  random password. Existing passwords keep working.
 
 ### Added
 

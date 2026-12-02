@@ -382,6 +382,21 @@ your password manager.
 All your mail domains are already in PostfixAdmin, each with the `abuse@` and `postmaster@` aliases. Create
 the mailboxes in PostfixAdmin (**Virtual List**, **Add Mailbox**), and set their quotas there.
 
+**Mailbox passwords.**
+
+- **Requirements.** At least 12 characters, with at least one digit, one upper case and one lower case letter.
+  A password that doesn't meet them is refused, and the form says what is needed.
+- **A random password for a new mailbox.** Leave both password fields empty in **Add Mailbox**. PostfixAdmin
+  makes up a random 12-character password and shows it once, at the top of the page after the mailbox is created.
+  Copy it then: it can't be seen later and isn't in the welcome mail. It is built from digits and letters of
+  both cases, but isn't checked against the requirements, so now and then it lacks one kind (a digit, most
+  often). It is just as safe: what makes a password strong is its length and randomness.
+- **Changing a mailbox's password.** Type a new one. PostfixAdmin makes one up only for new mailboxes; on edit,
+  empty password fields keep the password as it is. On the server, `pwgen -csn 12 1` gives a random one.
+- **Passwords set before** keep working: the requirements apply only when a password is set.
+- **Your own rules** go to `/mnt/mailserver/etc/postfixadmin/custom.php` (`$CONF['password_validation']`, see
+  [Customizing the server](#customizing-the-server)).
+
 PostfixAdmin's own mail (the welcome mail of a new mailbox, **Send Email**, **Broadcast message**) comes from
 `postmaster@` of your main domain and reaches your own mailboxes only: the server doesn't pass mail on to outside
 addresses without a login. To write to an outside address, use webmail.

@@ -596,7 +596,9 @@ password), loads nothing from outside, and sends a strict Content-Security-Polic
   zones). It can't change the installer files, so a compromised server can't plant a modified installer for the
   next instances.
 - **Passwords.** Generated on the first install, kept in `root/secrets` and `root/credentials` (root only). The
-  admin tools are behind the admin site's password (basic auth over HTTPS) and their own logins.
+  admin tools are behind the admin site's password (basic auth over HTTPS) and their own logins. Mailbox
+  passwords set in PostfixAdmin need at least 12 characters, with a digit, an upper case and a lower case letter;
+  a new mailbox can get a random one (PostfixAdmin's password generator, `config.local.php`).
 - **fail2ban** bans addresses after repeated failed logins to SSH, mail, webmail and the admin site (nftables).
 - **SELinux is off**, for ease of developing the server; a later release may turn it on.
 - **The server's reputation.** No open relay, not even for the server itself: port 25 takes mail for its own

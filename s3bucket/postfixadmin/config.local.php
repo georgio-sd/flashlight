@@ -46,6 +46,19 @@ $CONF['quota_multiplier'] = '1048576';
 $CONF['footer_text'] = 'Return to https://{admindomain}/padmin/';
 $CONF['footer_link'] = 'https://{admindomain}/padmin/';
 
+// Mailbox passwords: at least 12 characters, with a digit, an upper case and a lower case letter. All rules are in
+// one check, so the form names them all at once (PostfixAdmin shows only the first failed rule). A new mailbox
+// whose password fields are left empty gets a random 12-character password, shown once after creation; on edit,
+// empty fields keep the password as it is.
+$CONF['generate_password'] = 'YES';
+$CONF['password_validation'] = array(
+    'flashlight' => function ($password) {
+        return mb_strlen($password) >= 12 && preg_match('/[0-9]/', $password)
+            && preg_match('/[A-Z]/', $password) && preg_match('/[a-z]/', $password) ? ''
+            : 'Password needs at least 12 characters, with at least one digit, one upper case and one lower case letter. For a new mailbox, leave it empty to get a random one.';
+    },
+);
+
 // Your own settings (read last, so they win): /mnt/mailserver/etc/postfixadmin/custom.php
 // It is never changed by Flashlight upgrades; set values there as in this file, e.g. $CONF['page_size'] = '50';
 if (is_file('/mnt/mailserver/etc/postfixadmin/custom.php')) {
