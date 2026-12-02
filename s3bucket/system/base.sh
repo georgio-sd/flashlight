@@ -208,9 +208,14 @@ dnf install -y epel-release
 # EPEL builds for the newest RHEL minor release, and AlmaLinux can be a minor release behind it: the newest
 # EPEL packages may then need libraries this OS doesn't have yet (certbot did on AlmaLinux 10.2 vs EPEL 10.3).
 # EPEL keeps a branch per minor release, so use the one of this OS. The version is read after the OS update
-# in UserData, so a newer AlmaLinux release gets its matching EPEL branch.
-os_minor=$(. /etc/os-release && echo "${VERSION_ID#*.}")
-sed -i "s/-\$releasever&/-\$releasever.$os_minor\&/" /etc/yum.repos.d/epel.repo
+# in UserData, so a newer AlmaLinux release gets its matching EPEL branch. Whatever follows $releasever in the
+# metalink goes (epel-release 10-9 writes epel-$releasever${stream:+s}, which a plain match missed).
+os_version=$(. /etc/os-release && echo "$VERSION_ID")
+os_major=${os_version%.*}
+os_minor=${os_version#*.}
+sed -i -E "s/(repo=epel(-debug|-source)?-)\\\$releasever[^&]*&/\1\$releasever.$os_minor\&/" /etc/yum.repos.d/epel.repo
+grep -q "repo=epel-\$releasever.$os_minor&" /etc/yum.repos.d/epel.repo ||
+  /usr/local/sbin/instance-log WARN "EPEL isn't pinned to AlmaLinux $os_version (epel.repo changed): its newest packages may need a newer OS"
 # Postfix 3.8.5-11 leaves its queue folder to its tmpfiles rules, which run only at the end of the install, after
 # its own install script has looked for the folder ("fatal: chdir(/var/spool/postfix)" in the mail log otherwise)
 mkdir -p /var/spool/postfix
@@ -1179,6 +1184,33 @@ EOF
   rm -f /etc/rspamd/local.d/antivirus.conf
   if [ "$ANTIVIRUS" = 'ENABLED' ]; then
     dnf install -y clamav clamd
+    # ClamAV's security fixes reach EPEL's branches at different times (1.4.7 in 2026-11 only in the branch of the
+    # next AlmaLinux release). Its packages are taken from the next branch when they install as they are: ClamAV's
+    # own packages upgraded, nothing else installed or changed. Otherwise, or when there is no next branch (not yet,
+    # or no more) or it can't be reached, ClamAV of this OS's branch stays. The plan is checked first (--assumeno).
+    next=$os_major.$((os_minor + 1))
+    printf '%s\n' "[epel-next]" "name=EPEL $next, ClamAV only (base.sh)" \
+      "metalink=https://mirrors.fedoraproject.org/metalink?repo=epel-$next&arch=\$basearch" \
+      "includepkgs=clamav*,clamd" "gpgcheck=1" "gpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-EPEL-$os_major" \
+      "enabled=0" "timeout=20" "retries=2" > /etc/yum.repos.d/epel-next.repo
+    # (--assumeno always exits 1)
+    plan=$(LC_ALL=C dnf --enablerepo=epel-next --assumeno upgrade 'clamav*' clamd 2>&1) || true
+    # the plan's table (after its second ==== line): only an "Upgrading:" section, every package in it ClamAV's
+    only_clamav=$(awk '/^Transaction Summary/ {t = 0} t && /^[A-Z].*:$/ && $0 != "Upgrading:" {bad = 1}
+      t && /^ [^ ]/ {n++; if ($1 !~ /^(clamav|clamd)/) bad = 1} /^=+$/ {if (++s == 2) t = 1}
+      END {print (n && !bad) ? "yes" : "no"}' <<< "$plan")
+    if grep -q '^Error: Failed to download metadata' <<< "$plan"; then
+      echo "base.sh: no EPEL $next (or it can't be reached), ClamAV of EPEL $os_version stays"
+    elif grep -q '^Nothing to do' <<< "$plan"; then
+      echo "base.sh: EPEL $next has no newer ClamAV"
+    elif [ "$only_clamav" = yes ]; then
+      dnf --enablerepo=epel-next -y upgrade 'clamav*' clamd ||
+        /usr/local/sbin/instance-log WARN "ClamAV of EPEL $next didn't install, $(rpm -q --qf '%{VERSION}' clamav) kept"
+    else
+      echo "$plan"
+      /usr/local/sbin/instance-log WARN "ClamAV of EPEL $next needs other packages (install log), $(rpm -q --qf '%{VERSION}' clamav) of EPEL $os_version kept"
+    fi
+    rm -f /etc/yum.repos.d/epel-next.repo
     # (the clamupdate user's ID may differ on each new instance)
     install -d -m 755 /mnt/mailserver/clamav
     chown -R clamupdate:clamupdate /mnt/mailserver/clamav

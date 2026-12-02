@@ -31,6 +31,13 @@ folder is frozen.
 - Mailbox passwords set in PostfixAdmin need at least 12 characters, with a digit, an upper case and a lower case
   letter (before: 5 characters, 3 letters, 2 digits). A new mailbox with the password fields left empty gets a
   random password. Existing passwords keep working.
+- ClamAV gets its security fixes as soon as EPEL has them for the next AlmaLinux minor release (ClamAV 1.4.7, with
+  fixes for crafted mail and files, reached only that branch): every new instance takes ClamAV from there when
+  nothing else has to change for it, and otherwise keeps the one of its own branch (with a `WARN` when the next
+  branch needs other packages).
+- EPEL is pinned to the server's AlmaLinux minor release again: a newer `epel-release` changed its repository line,
+  and the pin missed it. Without it, a server rebuilt after a new Red Hat minor release but before AlmaLinux's could
+  get EPEL packages made for the newer system.
 
 ### Added
 

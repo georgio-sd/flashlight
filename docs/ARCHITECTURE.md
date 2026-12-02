@@ -105,7 +105,8 @@ associations, SNS subscriptions), short-lived Spot requests, and the network obj
    - associates the Elastic IP;
    - writes its own flag `flag-ec2id-<instance id>` on EFS, which makes any other running instance stop its
      services (see [Only one instance](#only-one-instance));
-   - installs the packages (EPEL from the branch of this AlmaLinux minor release), quiets known harmless
+   - installs the packages (EPEL from the branch of this AlmaLinux minor release, a `WARN` if the pin fails;
+     ClamAV also from the next branch, see [What it checks](#what-it-checks)), quiets known harmless
      warnings, closes the instance metadata to everyone but root and limits webmail's network access
      (nftables), creates swap and raises the inotify limit for IMAP IDLE;
    - starts MariaDB and, if the data are from an older release, backs them up and upgrades them (see
@@ -226,7 +227,7 @@ an upgrade of the data back before that; if it couldn't, this one doesn't take o
 | BACKUP | The daily database dump |
 | ALERT | A mailbox that may be compromised |
 | CHECK, ERROR | The weekly Spot price check: its decision with the prices, or why it couldn't compare |
-| WARN | Something works with less than planned or needs a look: swap made smaller, oletools not installed, the storage statistics database not set up or the nightly statistics had errors, an alert email not sent or an AlertEmail address not confirmed, the spam filter's data over 85% of Valkey's memory cap, a second SPF record of a domain deleted, a web application newer than the release's kept |
+| WARN | Something works with less than planned or needs a look: swap made smaller, EPEL not pinned to the AlmaLinux minor release, ClamAV of the next EPEL branch kept out (it needs other packages), oletools not installed, the storage statistics database not set up or the nightly statistics had errors, an alert email not sent or an AlertEmail address not confirmed, the spam filter's data over 85% of Valkey's memory cap, a second SPF record of a domain deleted, a web application newer than the release's kept |
 | USER | The admin's user-script.sh failed |
 
 The file isn't rotated: a server in normal use adds about 30 KB a month.
@@ -447,7 +448,7 @@ attachments. Added by Flashlight:
 | Spamhaus via DQS | SpamhausDQSKey | Spamhaus's address, domain and hash lists, queried with the key (Spamhaus refuses AWS without one) |
 | Risky attachments | AttachmentPolicy | `Score` (the default): Rspamd's own rules only add points for risky file types. `Gmail`: the file types Gmail blocks (`attachments-gmail.map`), also inside archives: the message is refused with an explanation for the sender; encrypted archives and archives inside archives go at least to Junk. `Strict`: the same with Gmail's list plus more Windows code types from Outlook's list (`attachments-strict.map`) |
 | Macros in Office documents | always | olefy passes Office files to oletools; a macro that runs by itself and does suspicious things adds 7 points (Junk). If pip can't install oletools, the server works without the check (`WARN` line) |
-| Viruses | Antivirus | ClamAV scans every part of the message; a virus is refused. The signature database is on EFS, so a new instance only updates it |
+| Viruses | Antivirus | ClamAV scans every part of the message; a virus is refused. The signature database is on EFS, so a new instance only updates it. ClamAV's security fixes reach EPEL's branches at different times, so every new instance takes ClamAV from the branch of the next AlmaLinux minor release when its packages install as they are (only ClamAV's own packages upgraded, nothing else); otherwise, or with no such branch, it keeps the one of its own branch (a `WARN` when the next branch needs other packages) |
 | Partner whitelist | `rspamd/whitelist-domains.map` | −6 points if a listed domain's SPF passes, −6 more if its DKIM passes (−12 when both pass) |
 | Junk to addresses that forward outside | off; on while the admin's crontab runs `forwarding-list` | Mail that would go to Junk is refused instead when a recipient is on `rspamd/forwarding.map` (FORWARDING_RCPT): the addresses whose aliases forward outside, written by `forwarding-list` every 15 minutes, without the admin's exclusions (`etc/rspamd/forwarding.conf`). It follows the Junk threshold (`require_action`). An empty list changes nothing; a new instance empties it when no crontab line runs the script |
 
