@@ -276,6 +276,12 @@ The release fixes what was done on `develop` and builds the bridge from the prev
     stand's own domains, webmail, admin pages, DKIM, DNS records.
     Once per release, with the options on: Antivirus `ENABLED` (a test virus, EICAR, is refused) and
     AttachmentPolicy `Gmail` (an `.exe` attachment is refused with the explanation).
+    **ClamAV version:** `journalctl -u clamav-freshclam | grep -A1 OUTDATED` on that install shows nothing. ClamAV
+    comes from EPEL, unpinned, and its security fixes reach EPEL's branches at different times: if it reports a
+    newer recommended version, look the package up in Bodhi
+    (https://bodhi.fedoraproject.org/updates/?packages=clamav) for the EPEL branch of the server's AlmaLinux
+    (`EPEL-10.N`) and the leading one, and read the ClamAV release notes for security fixes
+    (https://github.com/Cisco-Talos/clamav/releases).
     **Logs:** every log in the Logs table of ARCHITECTURE.md gets fresh lines from its own program after an
     action that should log (a test mail, a failed webmail login, a wrong admin site password): the right owner,
     a recent write time, no "Permission denied". A log nobody writes to fails silently (fail2ban, for one,
