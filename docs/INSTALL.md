@@ -394,39 +394,8 @@ the mailboxes in PostfixAdmin (**Virtual List**, **Add Mailbox**), and set their
 - **Changing a mailbox's password.** Type a new one. PostfixAdmin makes one up only for new mailboxes; on edit,
   empty password fields keep the password as it is. On the server, `pwgen -csn 12 1` gives a random one.
 - **Passwords set before** keep working: the requirements apply only when a password is set.
-- **Your own rules** go to `/mnt/mailserver/etc/postfixadmin/custom.php` (see below).
-
-**Your own password rules.** Set `$CONF['password_validation']` in `/mnt/mailserver/etc/postfixadmin/custom.php`
-(see [Customizing the server](#customizing-the-server)): it replaces Flashlight's rules as a whole. These are
-Flashlight's rules as they are; copy them and change what you need:
-
-```php
-// Mailbox passwords: at least 12 characters, with a digit, an upper case and a lower case letter.
-// One check with one message, so the form names all the requirements at once.
-$CONF['password_validation'] = array(
-    'flashlight' => function ($password) {
-        return mb_strlen($password) >= 12 && preg_match('/[0-9]/', $password)
-            && preg_match('/[A-Z]/', $password) && preg_match('/[a-z]/', $password) ? ''
-            : 'Password needs at least 12 characters, with at least one digit, one upper case and one lower case letter. For a new mailbox, leave it empty to get a random one.';
-    },
-);
-// A random password for a new mailbox: always 12 characters, digits and letters only. If your rules ask for
-// more (a longer password, special characters), turn it off: 'NO'
-$CONF['generate_password'] = 'YES';
-```
-
-The function returns an empty string for a good password, or the message the form shows. An empty array
-(`array()`) turns all the checks off. The changes work at once; check them:
-
-1. The file has no errors (an error stops PostfixAdmin as a whole):
-   ```
-   sudo php -l /mnt/mailserver/etc/postfixadmin/custom.php
-   ```
-2. A password passes or not: the command prints `OK` or the form's message. Try made-up passwords, not real
-   ones (the command line is kept in the shell history):
-   ```
-   cd /var/www/admin/padmin && sudo -u apache php -r 'require "common.php"; echo implode("\n", validate_password($argv[1])) ?: "OK", "\n";' 'Abcdefghijk1'
-   ```
+- **Your own rules** go to `/mnt/mailserver/etc/postfixadmin/custom.php` (see
+  [Customizing the server](#customizing-the-server)).
 
 PostfixAdmin's own mail (the welcome mail of a new mailbox, **Send Email**, **Broadcast message**) comes from
 `postmaster@` of your main domain and reaches your own mailboxes only: the server doesn't pass mail on to outside
@@ -793,6 +762,38 @@ Each spam folder takes two rules (21 and 22 for the Russian one, 23 and 24 for t
 take 25 and 26. Dovecot stops at the first missing number, so leave no gaps. `sieve_env_custom_no_ham` lists all
 your trash and spam folders, separated by `|`. On a new server, `custom.conf` already holds this example,
 commented out.
+
+**Example: your own mailbox password rules.** Set `$CONF['password_validation']` in
+`/mnt/mailserver/etc/postfixadmin/custom.php`: it replaces Flashlight's rules as a whole. These are
+Flashlight's rules as they are; copy them and change what you need:
+
+```php
+// Mailbox passwords: at least 12 characters, with a digit, an upper case and a lower case letter.
+// One check with one message, so the form names all the requirements at once.
+$CONF['password_validation'] = array(
+    'flashlight' => function ($password) {
+        return mb_strlen($password) >= 12 && preg_match('/[0-9]/', $password)
+            && preg_match('/[A-Z]/', $password) && preg_match('/[a-z]/', $password) ? ''
+            : 'Password needs at least 12 characters, with at least one digit, one upper case and one lower case letter. For a new mailbox, leave it empty to get a random one.';
+    },
+);
+// A random password for a new mailbox: always 12 characters, digits and letters only. If your rules ask for
+// more (a longer password, special characters), turn it off: 'NO'
+$CONF['generate_password'] = 'YES';
+```
+
+The function returns an empty string for a good password, or the message the form shows. An empty array
+(`array()`) turns all the checks off. The changes work at once; check them:
+
+1. The file has no errors (an error stops PostfixAdmin as a whole):
+   ```
+   sudo php -l /mnt/mailserver/etc/postfixadmin/custom.php
+   ```
+2. A password passes or not: the command prints `OK` or the form's message. Try made-up passwords, not real
+   ones (the command line is kept in the shell history):
+   ```
+   cd /var/www/admin/padmin && sudo -u apache php -r 'require "common.php"; echo implode("\n", validate_password($argv[1])) ?: "OK", "\n";' 'Abcdefghijk1'
+   ```
 
 **Your own install script.** For changes that aren't settings (extra packages, for example), upload your own
 `user-script.sh` to the config bucket: every new server runs it once after the install. The template with
