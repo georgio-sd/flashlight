@@ -4,10 +4,11 @@
 All notable changes of Flashlight Mail Server. Each release has a tag (`v1.0`, ...) and a page under GitHub
 Releases with its templates. How to move a server to a newer release: [docs/UPGRADING.md](docs/UPGRADING.md).
 
-## [Unreleased]
+## [1.3] - 2026-12-02
 
-Changes for the next release (1.3). Its installer files are in the public bucket folder `v1.3/`; the `v1.2/`
-folder is frozen.
+Upgrades that are all or nothing, ClamAV security fixes as soon as EPEL has them, stricter mailbox passwords,
+refusing Junk to addresses that forward outside (off by default), and a newer EFS client. The data on EFS need
+no migration.
 
 | Program | 1.2 | 1.3 |
 |---|---|---|
@@ -20,6 +21,21 @@ folder is frozen.
 | oletools (macro check in attachments) | 0.60.2 | 0.60.2 |
 | olefy (connects oletools to Rspamd) | 9c01c57 | 9c01c57 |
 | amazon-efs-utils (EFS client) | 3.4.0 | **4.0.0** |
+
+### Upgrading from 1.2
+
+Follow [docs/UPGRADING.md](docs/UPGRADING.md). No parameter needs to change: keep them all as they are.
+
+The data need no migration. The new instance backs them up first, as every upgrade now does, and the event log
+shows `UPGRADE data 1.2 -> 1.3` and `UPGRADE data now at 1.3`. If the install fails before the server is ready,
+the data go back to 1.2 by themselves (`data back at Flashlight 1.2`) and the 1.2 server runs on them as before:
+fix the cause and upgrade again (UPGRADING, "If the upgrade fails").
+
+Mailbox passwords set from now on need at least 12 characters, with a digit, an upper case and a lower case
+letter; the passwords you have keep working.
+
+From 1.1, upgrade straight to 1.3 and keep the parameters; read the notes of 1.2 below too (webmail's network
+access). From 1.0, first change the parameters listed under "Upgrading from 1.0" of 1.1 below.
 
 ### Security
 

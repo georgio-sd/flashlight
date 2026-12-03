@@ -665,7 +665,7 @@ whenever the release brings a newer one. How to upgrade: [UPGRADING](UPGRADING.m
 | Component | Version | Source |
 |---|---|---|
 | AlmaLinux | 10 | Flashlight's image, updated at every install |
-| amazon-efs-utils (the EFS client) | 3.4 | The release (a prebuilt RPM, see `build/efs-utils.md`) |
+| amazon-efs-utils (the EFS client) | 4.0 | The release (a prebuilt RPM, see `build/efs-utils.md`) |
 | Postfix | 3.8 | AlmaLinux |
 | Dovecot (with Pigeonhole) | 2.3 | AlmaLinux |
 | OpenDKIM | 2.11 | EPEL |
@@ -680,5 +680,5 @@ whenever the release brings a newer one. How to upgrade: [UPGRADING](UPGRADING.m
 | Valkey | 8.1 | AlmaLinux (follows it, see RELEASING) |
 | Unbound | 1.26 | AlmaLinux |
 | oletools, olefy (connects it to Rspamd) | 0.60, 9c01c57 | oletools: PyPI with pinned hashes; olefy: the release (`olefy.py`) |
-| ClamAV | 1.4 | EPEL |
+| ClamAV | 1.4 | EPEL (its branch, or the next one when it installs as it is) |
 | fail2ban | 1.1 | EPEL |
