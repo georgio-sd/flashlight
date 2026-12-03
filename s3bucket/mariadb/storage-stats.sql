@@ -6,7 +6,8 @@
 -- storage-stats (nightly, as root through the unix socket) writes the snapshots; the page reads them as the apache
 -- user, also through the socket, with SELECT only and no password.
 --
--- Schema version 1. A later change of the tables comes with a migration and a new version in meta.
+-- Schema version 2 (1.3 added the sizes of the other folders to storage_day). A change of the tables goes here,
+-- written so that it also brings an older database up (ADD COLUMN IF NOT EXISTS), with a new version in meta.
 -- Sizes are bytes; NULL means not known (a source failed, or a folder too large to count).
 
 CREATE DATABASE IF NOT EXISTS flashlight CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
@@ -74,10 +75,19 @@ CREATE TABLE IF NOT EXISTS storage_day (
   efs_archive_bytes    BIGINT    NULL,
   mailbox_bytes        BIGINT    NULL,
   deleted_bytes        BIGINT    NULL,
+  webapps_bytes        BIGINT    NULL,                -- the other folders, as disk usage (du): www/
+  database_bytes       BIGINT    NULL,                -- mysql/
+  backup_bytes         BIGINT    NULL,                -- backup/ (upgrade backups and the nightly dumps)
   started              DATETIME  NOT NULL,
   duration_seconds     INT       NOT NULL,
   errors               TEXT      NULL                 -- NULL: no errors
 ) ENGINE=InnoDB;
+-- schema 2: the same columns on a database made by schema 1 (1.2); its older rows keep NULL there
+ALTER TABLE storage_day
+  ADD COLUMN IF NOT EXISTS webapps_bytes  BIGINT NULL AFTER deleted_bytes,
+  ADD COLUMN IF NOT EXISTS database_bytes BIGINT NULL AFTER webapps_bytes,
+  ADD COLUMN IF NOT EXISTS backup_bytes   BIGINT NULL AFTER database_bytes;
+UPDATE meta SET value = '2' WHERE name = 'schema_version';
 
 -- the page: read only, as the apache user (PHP-FPM) through the unix socket
 CREATE USER IF NOT EXISTS 'apache'@'localhost' IDENTIFIED VIA unix_socket;

@@ -4,6 +4,101 @@
 All notable changes of Flashlight Mail Server. Each release has a tag (`v1.0`, ...) and a page under GitHub
 Releases with its templates. How to move a server to a newer release: [docs/UPGRADING.md](docs/UPGRADING.md).
 
+## [1.3] - 2026-12-02
+
+Upgrades that are all or nothing, ClamAV security fixes as soon as EPEL has them, stricter mailbox passwords,
+refusing Junk to addresses that forward outside (off by default), and a newer EFS client. The data on EFS need
+no migration.
+
+| Program | 1.2 | 1.3 |
+|---|---|---|
+| AlmaLinux (server base image) | 10.3 | 10.3 |
+| Roundcube (webmail) | 1.7.7 | 1.7.7 |
+| Roundcube skin Larry | 03ccd35 | 03ccd35 |
+| PostfixAdmin | 4.0.7 | 4.0.7 |
+| phpMyAdmin | 5.2.3 | 5.2.3 |
+| Rspamd (spam filter) | 4.3.1 | 4.3.1 |
+| oletools (macro check in attachments) | 0.60.2 | 0.60.2 |
+| olefy (connects oletools to Rspamd) | 9c01c57 | 9c01c57 |
+| amazon-efs-utils (EFS client) | 3.4.0 | **4.0.0** |
+
+### Upgrading from 1.2
+
+Follow [docs/UPGRADING.md](docs/UPGRADING.md). No parameter needs to change: keep them all as they are.
+
+The data need no migration. The new instance backs them up first, as every upgrade now does, and the event log
+shows `UPGRADE data 1.2 -> 1.3` and `UPGRADE data now at 1.3`. If the install fails before the server is ready,
+the data go back to 1.2 by themselves (`data back at Flashlight 1.2`) and the 1.2 server runs on them as before:
+fix the cause and upgrade again (UPGRADING, "If the upgrade fails").
+
+Mailbox passwords set from now on need at least 12 characters, with a digit, an upper case and a lower case
+letter; the passwords you have keep working.
+
+From 1.1, upgrade straight to 1.3 and keep the parameters; read the notes of 1.2 below too (webmail's network
+access). From 1.0, first change the parameters listed under "Upgrading from 1.0" of 1.1 below.
+
+### Security
+
+- The server's AWS role may associate only its own stack's Elastic IP (it could associate any address of the
+  account): a compromised server can't take the address of another server or service.
+- Port 25 no longer relays mail from the server itself without a login: a process on the server (a broken-into
+  admin application, for one) can't send spam out through it. Mail to your own domains is still accepted
+  (PostfixAdmin's welcome mail), and Flashlight's own mail goes through the sendmail command as before.
+- Mailbox passwords set in PostfixAdmin need at least 12 characters, with a digit, an upper case and a lower case
+  letter (before: 5 characters, 3 letters, 2 digits). A new mailbox with the password fields left empty gets a
+  random password. Existing passwords keep working.
+- ClamAV gets its security fixes as soon as EPEL has them for the next AlmaLinux minor release (ClamAV 1.4.7, with
+  fixes for crafted mail and files, reached only that branch): every new instance takes ClamAV from there when
+  nothing else has to change for it, and otherwise keeps the one of its own branch (with a `WARN` when the next
+  branch needs other packages).
+- EPEL is pinned to the server's AlmaLinux minor release again: a newer `epel-release` changed its repository line,
+  and the pin missed it. Without it, a server rebuilt after a new Red Hat minor release but before AlmaLinux's could
+  get EPEL packages made for the newer system.
+
+### Added
+
+- Optional: mail that would go to Junk is refused instead of forwarded when it is addressed to an alias that
+  forwards to an outside mailbox (Gmail, for example), so the outside service doesn't count forwarded spam against
+  your server. Off by default; one crontab line turns it on, with exceptions such as `abuse@` in a settings file
+  (INSTALL, "The spam filter").
+
+### Changed
+
+- A failed upgrade always leaves the data at the previous release. Until now the data were brought back only
+  when a data change itself failed; an install that failed later left them at the new release, so going back to
+  the previous release needed a restore by hand, and after a stack update without maintenance mode the old
+  instance kept its services stopped. Now every upgrade is backed up and stays open until the new instance is
+  ready, and a failed install restores the backup before it reports the failure: going back just works, and the
+  old instance resumes service by itself.
+- Upgrade backups (`/mnt/mailserver/backup/upgrade-*`) say what they are: each has a `HISTORY` file with what it
+  holds and how the upgrade ended, and the folder of a failed attempt also keeps its install log. Once a later
+  upgrade works, what the failed attempt left is packed into one archive overnight. The database dumps in them are
+  compressed. UPGRADING explains the folder ("What's in backup/").
+- A stage 2 update to a new release always installs a new instance. Until now CloudFormation kept the running
+  one when the release didn't change the instance's start commands, and the new release came only with the next
+  replacement (a Spot interruption, for example). The event log also warns when the stage 2 template and the
+  installer files from stage 1 are of different releases.
+- The weekly Spot price check no longer replaces the server only for it to land in the same pool, with minutes
+  without mail and nothing saved. It compares current prices instead of 7-day averages, and with the second
+  cheapest pool, from 25% up (was 30% above the cheapest): AWS's choice of the new pool may pass over the
+  cheapest one, so at least two pools must be well below. A server younger than 14 days, and one whose group has
+  only two pools, is left alone.
+- AttachmentPolicy `Strict` also refuses 17 more Windows file types from Outlook's blocked list, among them
+  shortcut and launcher files used in attacks (settingcontent-ms, appref-ms, application, search-ms, library-ms,
+  appcontent-ms, website), Windows Sandbox files (wsb), Shell Scrap objects (shs), desktop themes (theme), data
+  link files (udl), HTML components (htc), and the PowerShell files that were missing (ps2, ps2xml, psdm1, pssc).
+- amazon-efs-utils 4.0.0 (mounts the mail storage): the encrypted connection to EFS comes back more reliably after
+  a network hiccup (retries with backoff, detection of a dead connection).
+- The Mail storage statistics page shows what the storage holds besides mail: the web applications, the database,
+  upgrade backups and dumps, and file overhead (EFS stores every file in 4 KB blocks, plus metadata), instead of
+  one "Other". A (?) next to each part of the storage bars explains it. INSTALL explains why a small server
+  stores more than its mail.
+- The backup of a web application kept after its update is one archive (`old.tar.gz`) instead of its folder of
+  thousands of files: smaller, and far fewer files on EFS.
+- PostfixAdmin's own mail (the welcome mail of a new mailbox, broadcasts) comes from `postmaster@` of the main
+  domain instead of the admin's AdminEmail address; replies still reach the admin, as `postmaster@` forwards
+  there.
+
 ## [1.2] - 2026-11-29
 
 Webmail kept apart from the rest of the server, the Mail storage statistics page, messages up to 25 MB, Trash

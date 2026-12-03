@@ -61,8 +61,8 @@ takes the first placeholder; existing numbers never change.
 Data is what lives on EFS and isn't rewritten on every new instance: the databases (`mysql/`, among them
 `flashlight`), the admin's settings files and the certificates and keys (`etc/`, `root/`), the spam filter's
 learning (`valkey/`, `rspamd/`), mail and the mail queue (`mail/`, `spool/`). A release that needs a one-off
-change to the data ships a migration (below); before it runs, the databases and the `etc`, `www`, `root` and
-`automation` folders are backed up.
+change to the data ships a migration (below). Before any upgrade, with or without a migration, the databases and
+the `etc`, `www`, `root` and `automation` folders are backed up, and restored if the install fails before READY.
 
 Mail (`/mnt/mailserver/mail`) and the mail queue are never changed by a migration: they are not in the
 upgrade backup.
@@ -94,11 +94,12 @@ of each application is recorded in `/mnt/mailserver/versions` (`roundcube=`, `la
 
 An application is installed on the first install. On existing data, every new instance runs
 `upgrade-data app NAME PACKAGE` for each application. When the recorded package isn't the release's one, it:
-1. dumps the application's database and moves its folder into `backup/upgrade-NAME-<date>/`;
+1. dumps the application's database (`db-<database>.sql.gz`) and moves its folder into
+   `backup/upgrade-NAME-<date>/`;
 2. runs the application's recipe `update_NAME` in `upgrade-data`: the new package goes into an empty folder,
    followed by the application's own upgrade steps (database schema, for example);
-3. records the new package. If the recipe fails, it puts the old folder and database back, writes `FAILED` and
-   stops the install.
+3. records the new package and packs the old folder into `old.tar.gz` (left unpacked, with a `WARN`, if packing
+   fails). If the recipe fails, it puts the old folder and database back, writes `FAILED` and stops the install.
 
 It never installs an older package than the recorded one (`WARN`, kept). An application without a recipe stops
 the install with `FAILED ... no update recipe` as soon as its package changes. The recipes exist for:
@@ -138,7 +139,10 @@ none.
 - one after another, from the data's release to the installer's release, so a user can skip releases. A release
   step without a migration only raises the release recorded for the data.
 
-If a migration fails, everything is restored from the backup and the install stops. A migration therefore
+If a migration fails, everything is restored from the backup and the install stops. The upgrade stays open
+(`upgrade_pending=` in `versions`) until the install is READY (`upgrade-data commit` in `install-finish`): if the
+install fails at any later step, `install-finish` restores the same backup before it signals FAILURE
+(`upgrade-data rollback`), so the data of a failed upgrade are always back at `<from>`. A migration therefore
 doesn't need its own rollback, but it must not change anything outside the backup (mail, the queue, other
 AWS resources).
 
@@ -158,9 +162,14 @@ storage statistics from `storage-stats.sql`, for example). It may only rely on w
 change to the `flashlight` database goes into `storage-stats.sql` itself, which keeps its schema version in the
 `meta` table.
 
-The backup is `backup/upgrade-<from>-<to>-<date>/`, kept 90 days; after a failure the failed state is kept in its
-`failed/` folder. The event log shows each step (`UPGRADE`) or the failure (`FAILED`). How to test a migration:
-checklist, step 12.
+The backup is `backup/upgrade-<from>-<to>-<date>/` (compressed dumps `db-*.sql.gz` and `users.sql.gz`,
+`files.tar.gz`, `versions`), kept 90 days; after a failure the failed state is kept in its `failed/` folder and
+the install log in `install.log`. Its `HISTORY` file gets a line for each event (`note` in `upgrade-data`): a new
+event that changes a backup writes one too. When an upgrade to a release finishes (`commit`), the failed attempts
+at it or an older release are closed, and the nightly `db-backup` packs their `failed/` into `failed.tar.gz`
+(`pack-closed`); a successful application update closes its earlier failed updates the same way. The event log
+shows each step (`UPGRADE`) or the failure (`FAILED`). What the folders hold, for the admin: UPGRADING.md, "What's
+in backup/". How to test a migration: checklist, step 12.
 
 ## Starting a version
 
@@ -170,7 +179,9 @@ starts, the code names `X.Y` everywhere, so a stand installed from `develop` is 
 1. In `s3bucket/system/upgrade-data`, set `this_release=X.Y` and append `X.Y` to `releases` (oldest first, every
    release listed). The flag file on EFS and the `versions` file take the number from there.
 2. In `1-dns-preset.yaml`, point `BaseUrl` under `Mappings` to `.../vX.Y` (the one place it is set; DnsPreset
-   gets it too, so an upgrade also takes the newest server image).
+   gets it too, so an upgrade also takes the newest server image). In `2-deployment.yaml`, set
+   `FLASHLIGHT_TEMPLATE=X.Y` in UserData: it makes a stage 2 update to `X.Y` replace the instance even when nothing
+   else in UserData changed, and `base.sh` warns when it differs from `this_release`.
 3. In `CHANGELOG.md`, open an `[Unreleased]` section for the changes of `X.Y`, with the version table under its
    first paragraph: the previous release's column and an `X.Y` column, same rows in the same order (AlmaLinux,
    Roundcube, Larry, PostfixAdmin, phpMyAdmin, Rspamd, oletools, olefy, amazon-efs-utils).
@@ -188,8 +199,8 @@ release (checklist, step 12).
 
 The release fixes what was done on `develop` and builds the bridge from the previous release.
 
-1. **Version.** `this_release`, the last entry of `releases` and `BaseUrl` name `X.Y` (set when the work
-   started, see above).
+1. **Version.** `this_release`, the last entry of `releases`, `BaseUrl` and `FLASHLIGHT_TEMPLATE` name `X.Y` (set
+   when the work started, see above).
 2. **Migration**, if the data change: write `s3bucket/migrations/upgrade-<previous>-X.Y.sh` and add the step
    `<previous>-X.Y` to `migrations` in `upgrade-data`. A step that isn't listed there runs no script.
    A new MariaDB release series (the first two numbers, e.g. 10.11 to 11.4, usually with a new AlmaLinux) changes
@@ -265,6 +276,12 @@ The release fixes what was done on `develop` and builds the bridge from the prev
     stand's own domains, webmail, admin pages, DKIM, DNS records.
     Once per release, with the options on: Antivirus `ENABLED` (a test virus, EICAR, is refused) and
     AttachmentPolicy `Gmail` (an `.exe` attachment is refused with the explanation).
+    **ClamAV version:** `journalctl -u clamav-freshclam | grep -A1 OUTDATED` on that install shows nothing. ClamAV
+    comes from EPEL, unpinned, and its security fixes reach EPEL's branches at different times: if it reports a
+    newer recommended version, look the package up in Bodhi
+    (https://bodhi.fedoraproject.org/updates/?packages=clamav) for the EPEL branch of the server's AlmaLinux
+    (`EPEL-10.N`) and the leading one, and read the ClamAV release notes for security fixes
+    (https://github.com/Cisco-Talos/clamav/releases).
     **Logs:** every log in the Logs table of ARCHITECTURE.md gets fresh lines from its own program after an
     action that should log (a test mail, a failed webmail login, a wrong admin site password): the right owner,
     a recent write time, no "Permission denied". A log nobody writes to fails silently (fail2ban, for one,
@@ -274,6 +291,10 @@ The release fixes what was done on `develop` and builds the bridge from the prev
     still there, the logs written as in step 11. If the release has a migration, also test a release skip (from
     two releases back) if one exists, and a failing migration. A failing migration is tested on the instance with
     `MIGRATIONS_DIR`, `RELEASES` and `THIS_RELEASE`, which `upgrade-data` reads instead of its built-in values.
+    When the rollback code (`upgrade-data rollback`, `install-finish`) changed, also make an upgrade fail after
+    the data were upgraded (a failing command added to `base.sh` in the stand's config bucket, then a missing
+    service after the reboot): `data back at` in the event log, `versions` as before, and the old instance
+    resumes by itself on a stack update without maintenance mode.
 13. **Publish the files.** Make sure `vX.Y/packages/` holds exactly the release's packages: the ones it updates
     (steps 6 to 8) replaced, the old ones removed. Upload `s3bucket/` to
     `s3://flashlight-mail-server/vX.Y/` once more, keeping the layout, so the folder matches the release, and check

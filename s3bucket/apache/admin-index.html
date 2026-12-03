@@ -17,7 +17,7 @@
 <style>
   :root {
     --bg: #eef1f5; --surface: #ffffff; --fg: #17202b; --muted: #5b6675; --line: #d6dce4;
-    --accent: #b86f00; --accent-soft: #fff1d6; --tile: #e7ecf3;
+    --accent: #b86f00; --tile: #e7ecf3;
     --font: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
     --mono: ui-monospace, "SF Mono", "Cascadia Mono", Consolas, "Liberation Mono", monospace;
     color-scheme: light;
@@ -25,7 +25,7 @@
   @media (prefers-color-scheme: dark) {
     :root {
       --bg: #10151c; --surface: #18202a; --fg: #e6ebf1; --muted: #93a0af; --line: #273240;
-      --accent: #f0a73a; --accent-soft: #2b2316; --tile: #212b37; color-scheme: dark;
+      --accent: #f0a73a; --tile: #212b37; color-scheme: dark;
     }
   }
   body {
@@ -51,14 +51,14 @@
   .tool.main { grid-column: 1 / -1; padding: 26px; }
   /* the small tiles go two to a row; a last one without a pair (the Rspamd tile, with the spam filter) takes the whole row */
   .tool:nth-child(even):last-child { grid-column: 1 / -1; }
-  .tool:hover { border-color: var(--accent); transform: translateY(-1px); }
-  .tool:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+  .tool:hover { border-color: currentColor; transform: translateY(-1px); }
+  .tool:focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }
   .icon {
     width: 48px; height: 48px; border-radius: 10px; background: var(--tile); color: var(--fg);
     display: grid; place-items: center; transition: background .15s, color .15s;
   }
   .main .icon { width: 56px; height: 56px; }
-  .tool:hover .icon { background: var(--accent-soft); color: var(--accent); }
+  .tool:hover .icon { background: var(--line); }
   .text { display: grid; gap: 4px; min-width: 0; }
   .name { font-size: 17px; font-weight: 650; display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
   .main .name { font-size: 20px; }
@@ -73,7 +73,7 @@
   }
   footer nav { display: flex; flex-wrap: wrap; gap: 8px 20px; }
   footer a { color: var(--fg); text-decoration: none; border-bottom: 1px solid var(--line); }
-  footer a:hover { border-color: var(--accent); }
+  footer a:hover { border-color: currentColor; }
 
   @media (max-width: 560px) {
     body { padding-top: 32px; padding-bottom: 28px; }

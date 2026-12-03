@@ -1,0 +1,60 @@
+#!/bin/bash
+# Copyright 2020-2026 Samson (https://github.com/georgio-sd)
+# SPDX-License-Identifier: LicenseRef-PolyForm-Shield-1.0.0 (see LICENSE)
+#
+# Refusing Junk to addresses that forward outside (off unless the admin turns it on, docs/INSTALL.md, "The spam
+# filter"). Writes the list of addresses whose mail PostfixAdmin forwards to an address outside the server's
+# domains (aliases, also "forward and keep a copy"; through alias domains too). For a message to one of them that
+# would go to Junk, Rspamd refuses it instead of accepting it (rule FORWARDING_RCPT, from Flashlight's Rspamd
+# settings): Junk isn't forwarded to the outside mailbox. Catch-all aliases (@domain) are not on the list.
+#
+#   forwarding-list           writes the list (the admin's crontab runs it every 15 minutes when the feature is on)
+#   forwarding-list --clear   empties it: the feature is off (base.sh also empties it at every install when no
+#                             active crontab line runs this script)
+#
+# Addresses never put on the list: "exclude = PATTERN" lines in /mnt/mailserver/etc/rspamd/forwarding.conf (shell
+# patterns, case doesn't matter). If the database can't be read, the list stays as it was.
+#
+conf=/mnt/mailserver/etc/rspamd/forwarding.conf
+list=/mnt/mailserver/rspamd/forwarding.map
+set -o pipefail
+
+# the new list replaces the old one only if it differs (Rspamd reads the file again when it changes)
+write() {
+  { printf '%s\n' "# Addresses that forward outside: Junk to them is refused. Written by forwarding-list, don't edit."
+    cat; } > $list.new || exit 1
+  if cmp -s $list.new $list; then rm -f $list.new; else chmod 644 $list.new && mv $list.new $list; fi
+}
+
+mkdir -p ${list%/*}
+if [ "$1" = --clear ]; then
+  write < /dev/null
+  exit 0
+fi
+
+# the server's domains (alias domains included), and the aliases as "order address goto" lines: the aliases
+# themselves first (order 1), then the addresses they get through alias domains (order 2)
+domains=$(mariadb -N -B -e "SELECT domain FROM postfix.domain WHERE domain <> 'ALL' AND active = 1
+  UNION SELECT alias_domain FROM postfix.alias_domain WHERE active = 1") || exit 1
+aliases=$(mariadb -N -B -e "SELECT 1 AS o, address, goto FROM postfix.alias WHERE active = 1 AND address NOT LIKE '@%'
+  UNION ALL SELECT 2, CONCAT(SUBSTRING_INDEX(a.address, '@', 1), '@', d.alias_domain), a.goto
+    FROM postfix.alias a JOIN postfix.alias_domain d ON d.target_domain = SUBSTRING_INDEX(a.address, '@', -1)
+    WHERE a.active = 1 AND d.active = 1 AND a.address NOT LIKE '@%'
+  ORDER BY o") || exit 1
+excludes=$(sed -n 's/^[[:space:]]*exclude[[:space:]]*=[[:space:]]*\(.*[^[:space:]]\)[[:space:]]*$/\1/p' $conf 2> /dev/null)
+
+# an address is on the list if one of its targets is outside the server's domains (an alias of its own in an alias
+# domain wins over the target domain's, as in Postfix)
+awk -v doms="$domains" '
+  BEGIN { n = split(tolower(doms), d, "\n"); for (i = 1; i <= n; i++) own[d[i]] = 1 }
+  { addr = tolower($2); if (addr in seen) next; seen[addr] = 1
+    n = split(tolower($3), to, ",")
+    for (i = 1; i <= n; i++) { t = to[i]; gsub(/^[ \t]+|[ \t]+$/, "", t); if (t == "") continue
+      if (!(substr(t, index(t, "@") + 1) in own)) { print addr; break } } }' <<< "$aliases" | sort -u |
+  while read -r addr; do
+    skip=""
+    while read -r pattern; do
+      [ -n "$pattern" ] && [[ "$addr" == ${pattern,,} ]] && { skip=1; break; }
+    done <<< "$excludes"
+    [ -n "$skip" ] || echo "$addr"
+  done | write

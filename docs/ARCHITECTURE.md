@@ -99,14 +99,18 @@ associations, SNS subscriptions), short-lived Spot requests, and the network obj
      30 seconds after a crash;
    - mounts EFS (TLS) at `/mnt/mailserver`, with an NFS client identity of its own, and installs the helper
      scripts;
-   - stops if the data on EFS belong to a newer Flashlight release;
+   - stops if the data on EFS belong to a newer Flashlight release; warns (`WARN`) if the stage 2 template is of
+     another release than the installer files (`FLASHLIGHT_TEMPLATE` in UserData; a new release changes it, so
+     a stage 2 update to it always replaces the instance);
    - associates the Elastic IP;
    - writes its own flag `flag-ec2id-<instance id>` on EFS, which makes any other running instance stop its
      services (see [Only one instance](#only-one-instance));
-   - installs the packages (EPEL from the branch of this AlmaLinux minor release), quiets known harmless
+   - installs the packages (EPEL from the branch of this AlmaLinux minor release, a `WARN` if the pin fails;
+     ClamAV also from the next branch, see [What it checks](#what-it-checks)), quiets known harmless
      warnings, closes the instance metadata to everyone but root and limits webmail's network access
      (nftables), creates swap and raises the inotify limit for IMAP IDLE;
-   - starts MariaDB and, if the data are from an older release, upgrades them (see [UPGRADING](UPGRADING.md));
+   - starts MariaDB and, if the data are from an older release, backs them up and upgrades them (see
+     [UPGRADING](UPGRADING.md)); the upgrade stays open until READY;
      creates the database of the storage statistics where it is missing;
    - on existing data, updates a web application whose installed package (in `versions`) is older than the
      release's, with its own upgrade steps, a backup, and a restore on a failure;
@@ -136,7 +140,10 @@ whether the antivirus database must be downloaded.
 
 `install-finish` keeps the install log in the config bucket (`install-logs/`), which survives even when the stack
 rolls back and deletes the EFS, and writes a `FAILED` line naming the command that failed. An install still
-running after 60 minutes (hung on a download, for example) is stopped and fails the same way. Then:
+running after 60 minutes (hung on a download, for example) is stopped and fails the same way. If the install
+upgraded the data from an older release, it first brings them back from the upgrade backup (`upgrade-data
+rollback`, with the services that write to EFS stopped), so a failed upgrade leaves the data at the old release.
+Then:
 
 - **during a stack create or update:** it signals FAILURE at once, so the rollback starts in a minute instead of
   after the 30-minute timeout. No retry: the person running the update takes over.
@@ -179,7 +186,7 @@ ordinary mail to AdminEmail (see [Outgoing mail and compromised mailboxes](#outg
 | Cause | What happens |
 |---|---|
 | Spot interruption | `spot-instance-shutdown` (the `autoshutdown` service) watches the instance metadata for the 2-minute notice. On it, `replace-instance` stops the services cleanly and asks the Auto Scaling group for a new instance |
-| Weekly Spot price check (Spot only) | `spotprices.py`, Saturday-to-Sunday night 01:15: compares the 7-day average price of this instance's pool (type and zone) with every pool the group may use (InstanceType and InstanceType2 in each zone). If it is 30% or more above the cheapest, the instance asks to be replaced; the group picks the new pool |
+| Weekly Spot price check (Spot only) | `spotprices.py`, Saturday-to-Sunday night 01:15: compares the current price of this instance's pool (type and zone) with every pool the group may use (InstanceType and InstanceType2 in each zone). If it is 25% or more above the second cheapest pool, the instance asks to be replaced; the group picks the new pool by its own strategy, which may pass over the cheapest one, so at least two pools must be well below. An instance younger than 14 days and a group of only two pools are left alone. Current prices, not averages: they move a few percent a day, while a week can shift them by 40% |
 | Scheduled rebuild | `rebuild-check`, Sundays 03:15: once the current instance is older than RebuildAfterDays (counted from the last replacement, or from the first install if there was none; reboots don't reset it), it asks to be replaced, so the server runs on current packages |
 | Failed instance | The Auto Scaling group's EC2 health check replaces it |
 | Failed install after a replacement | `install-finish` terminates the instance and the group starts a new one, up to 3 installs in 3 hours (see [When an install fails](#when-an-install-fails)) |
@@ -199,8 +206,8 @@ the antivirus updater, cron with Flashlight's jobs, the log rotation and certifi
 Spot watcher, so it can't ask for yet another instance, and waits. What keeps running only reads EFS or works
 locally (fail2ban, the virus scanner, Unbound); the event log gets this instance's `STOP` line. Usually it's
 terminated soon after. If instead the newer instance is terminated first (its install failed and the update
-rolled back), this one takes over again: its flag, its services, the Elastic IP. It doesn't take over data that
-the newer instance has already upgraded to a newer release.
+rolled back), this one takes over again: its flag, its services, the Elastic IP. The failed instance has brought
+an upgrade of the data back before that; if it couldn't, this one doesn't take over data of a newer release.
 
 ### The event log
 
@@ -220,7 +227,7 @@ the newer instance has already upgraded to a newer release.
 | BACKUP | The daily database dump |
 | ALERT | A mailbox that may be compromised |
 | CHECK, ERROR | The weekly Spot price check: its decision with the prices, or why it couldn't compare |
-| WARN | Something works with less than planned or needs a look: swap made smaller, oletools not installed, the storage statistics database not set up or the nightly statistics had errors, an alert email not sent or an AlertEmail address not confirmed, the spam filter's data over 85% of Valkey's memory cap, a second SPF record of a domain deleted, a web application newer than the release's kept |
+| WARN | Something works with less than planned or needs a look: swap made smaller, EPEL not pinned to the AlmaLinux minor release, ClamAV of the next EPEL branch kept out (it needs other packages), oletools not installed, the storage statistics database not set up or the nightly statistics had errors, an alert email not sent or an AlertEmail address not confirmed, the spam filter's data over 85% of Valkey's memory cap, a second SPF record of a domain deleted, a web application newer than the release's kept |
 | USER | The admin's user-script.sh failed |
 
 The file isn't rotated: a server in normal use adds about 30 KB a month.
@@ -245,7 +252,7 @@ The file isn't rotated: a server in normal use adds about 30 KB a month.
 | `clamav/` | The antivirus signatures (only while Antivirus is enabled) |
 | `root/` | `credentials`, `secrets` (generated passwords and keys), `unbanip` (how to lift a fail2ban ban) |
 | `automation/` | Flashlight's scripts: the cron jobs, the Spot watcher, `replace-instance` |
-| `backup/` | Database dumps (28 days) and upgrade backups (90 days) |
+| `backup/` | Database dumps (28 days) and upgrade backups (90 days, each with its `HISTORY`; see [UPGRADING](UPGRADING.md#whats-in-backup)) |
 | `log/` | `instance.log`, the log of every install (`install/`, 90 days), and the state files of the alert emails (`alert-last-failure`) and of `outbound-alert` |
 | `versions` | The Flashlight release of the data, and what the last instance ran: its image and OS, the web applications, and the packages that work with the data (MariaDB, Dovecot, Rspamd, Valkey) |
 | `flag`, `flag-ec2id-<id>` | The first install is done; the instance that owns the EFS now |
@@ -280,6 +287,7 @@ Flashlight. Each program reads them after Flashlight's, so they win:
 | Apache | `etc/httpd/custom.conf`, `custom-mail.conf`, `custom-admin.conf` | Global, inside the webmail site, inside the admin site |
 | MariaDB | `etc/mariadb/custom.cnf` | Read after `flashlight.cnf` |
 | Rspamd | `etc/rspamd/override.d/` | Linked as `/etc/rspamd/override.d`; a file replaces the whole section of that name |
+| Rspamd (Junk to forwarding addresses) | `etc/rspamd/forwarding.conf` | Addresses `forwarding-list` leaves off its list (`exclude = PATTERN`) |
 | fail2ban | `etc/fail2ban/custom.local` | Read after `jail.local`; starts as commented examples from the release |
 | Mail storage statistics | `etc/storage-stats/custom.ini` | The thresholds of the page's amber marks, read at every visit |
 | Roundcube, PostfixAdmin, phpMyAdmin | `etc/roundcube/custom.inc.php`, `etc/postfixadmin/custom.php`, `etc/phpmyadmin/custom.php` | Included at the end of Flashlight's config |
@@ -382,8 +390,9 @@ flowchart LR
 2. **Rspamd** (first milter) scores the message (see [Spam filter](#spam-filter)). ClamAV, olefy and the
    blocklists (Spamhaus and others, asked over DNS) only report to Rspamd what they found; Rspamd alone decides
    and answers Postfix. From 15 points, or for a virus or a blocked attachment, the message is refused during the
-   SMTP session, so the sender learns about it. From 6 points it gets an `X-Spam: Yes` header. There is no
-   greylisting: it would delay legitimate mail by minutes or hours.
+   SMTP session, so the sender learns about it. From 6 points it gets an `X-Spam: Yes` header, or, when the
+   admin has turned it on, it is refused if it goes to an address that forwards outside (see
+   [What it checks](#what-it-checks)). There is no greylisting: it would delay legitimate mail by minutes or hours.
 3. **OpenDKIM** (second milter) only signs; with the spam filter, Rspamd has already checked SPF, DKIM and
    DMARC and written the Authentication-Results header. Without the spam filter OpenDKIM verifies too.
 4. **Dovecot** delivers through LMTP. A global Sieve script (`sieve_before`) puts mail with `X-Spam: Yes` into
@@ -439,8 +448,9 @@ attachments. Added by Flashlight:
 | Spamhaus via DQS | SpamhausDQSKey | Spamhaus's address, domain and hash lists, queried with the key (Spamhaus refuses AWS without one) |
 | Risky attachments | AttachmentPolicy | `Score` (the default): Rspamd's own rules only add points for risky file types. `Gmail`: the file types Gmail blocks (`attachments-gmail.map`), also inside archives: the message is refused with an explanation for the sender; encrypted archives and archives inside archives go at least to Junk. `Strict`: the same with Gmail's list plus more Windows code types from Outlook's list (`attachments-strict.map`) |
 | Macros in Office documents | always | olefy passes Office files to oletools; a macro that runs by itself and does suspicious things adds 7 points (Junk). If pip can't install oletools, the server works without the check (`WARN` line) |
-| Viruses | Antivirus | ClamAV scans every part of the message; a virus is refused. The signature database is on EFS, so a new instance only updates it |
+| Viruses | Antivirus | ClamAV scans every part of the message; a virus is refused. The signature database is on EFS, so a new instance only updates it. ClamAV's security fixes reach EPEL's branches at different times, so every new instance takes ClamAV from the branch of the next AlmaLinux minor release when its packages install as they are (only ClamAV's own packages upgraded, nothing else); otherwise, or with no such branch, it keeps the one of its own branch (a `WARN` when the next branch needs other packages) |
 | Partner whitelist | `rspamd/whitelist-domains.map` | −6 points if a listed domain's SPF passes, −6 more if its DKIM passes (−12 when both pass) |
+| Junk to addresses that forward outside | off; on while the admin's crontab runs `forwarding-list` | Mail that would go to Junk is refused instead when a recipient is on `rspamd/forwarding.map` (FORWARDING_RCPT): the addresses whose aliases forward outside, written by `forwarding-list` every 15 minutes, without the admin's exclusions (`etc/rspamd/forwarding.conf`). It follows the Junk threshold (`require_action`). An empty list changes nothing; a new instance empties it when no crontab line runs the script |
 
 Thresholds: 6 points add the spam header (Junk), 15 refuse the message (see
 [Incoming mail](#incoming-mail-port-25)).
@@ -514,11 +524,12 @@ test CA; switching to `production` with a stack update replaces it on the next n
 | Every 10 minutes | `outbound-alert` (spam filter): warns the admin about mailboxes that may have been taken over (see [Outgoing mail and compromised mailboxes](#outgoing-mail-and-compromised-mailboxes)) |
 | Daily 04:15 | `storage-stats`: the night's snapshot for the Mail storage statistics page (see [Mail storage statistics](#mail-storage-statistics)) |
 | Daily 05:40 | `valkey-check` (spam filter): a `WARN` line while Valkey is over 85% of its memory cap |
-| Daily 22:55 | `db-backup`: dumps of all databases to `backup/`, 28 days |
+| Daily 22:55 | `db-backup`: dumps of all databases to `backup/`, 28 days; packs what failed upgrade attempts left once a later upgrade worked (`upgrade-data pack-closed`) |
 | Saturday-to-Sunday 01:15 | `spotprices.py` (Spot) |
 | Sundays 03:15 | `rebuild-check` (RebuildAfterDays > 0) |
 | Twice a day | Certificate renewal |
 | Daily | Log rotation: Roundcube's logs on EFS are rotated weekly and kept 13 weeks (`instance.log` isn't rotated) |
+| Every 15 minutes, only if the admin adds the line | `forwarding-list` (spam filter): the list of addresses that forward outside, for refusing Junk to them (see [What it checks](#what-it-checks)) |
 | No schedule | Trash and Junk: Dovecot deletes messages older than 30 days when a session of the user ends (see [Incoming mail](#incoming-mail-port-25)) |
 
 Times are in the server's time zone (TimeZone).
@@ -533,16 +544,21 @@ Times are in the server's time zone (TimeZone).
 | `mailbox_day` | mailbox and night: name, created, active, quota, size, messages, unread in the Inbox, Trash, Junk and Sent | 13 months |
 | `deleted_day` | trash folder of a deleted mailbox and night: size, when it was deleted | 13 months |
 | `domain_day` | domain and night: active, mailboxes, size, messages, deleted mailboxes | 5 years |
-| `storage_day` | night: the EFS size as AWS bills it (Standard, Infrequent Access, Archive), the mail and trash totals, the run's start, length and errors | 5 years |
-| `meta` | the schema version | |
+| `storage_day` | night: the EFS size as AWS bills it (Standard, Infrequent Access, Archive), the mail and trash totals, the disk usage of `www/`, `mysql/` and `backup/`, the run's start, length and errors | 5 years |
+| `meta` | the schema version (2 since 1.3; `storage-stats.sql` brings an older database up with `ADD COLUMN IF NOT EXISTS`) | |
 
 Sizes are Dovecot's own totals (`doveadm quota get -A`, `doveadm mailbox status -A`), read from its indexes:
 nothing is recounted, and a run takes about 5 minutes for 2,500 mailboxes. Trash, Junk and Sent are the folders
 of these names; folders that other programs use instead (Outlook's Deleted Items, for example) count in the
 mailbox's size only. What Dovecot doesn't serve (inactive mailboxes, mailboxes of an inactive domain) and the
 trash folders of deleted mailboxes are counted from the Maildir file names, which carry the sizes; a trash folder
-only once in its life, with a 10-minute limit and three nights at most. The EFS size comes from AWS. A source
-that fails leaves its fields empty; its error goes to `storage_day` and to a `WARN` line.
+only once in its life, with a 10-minute limit and three nights at most. The EFS size comes from AWS. The web
+applications (`www/`), the database (`mysql/`) and the backups (`backup/`) are measured with `du` (whole blocks,
+as EFS stores them): about 25,000 files and 7 to 17 seconds, the same every night, since their number follows
+upgrades, not mail. What is left of the EFS size is the per-file overhead of EFS (4 KB blocks, metadata of every
+file and folder), Dovecot's indexes, logs and the spam filter's data. A source that fails leaves its fields
+empty; its error goes to `storage_day` and to a `WARN` line. A snapshot without the folder sizes (from before
+1.3) shows them as one "Other".
 
 The page (`www/admin/storage_stats/index.php`, rewritten at every install) only reads. The thresholds of its
 amber marks come from the admin's `etc/storage-stats/custom.ini`, read at every visit. It connects as the `apache`
@@ -562,9 +578,9 @@ password), loads nothing from outside, and sends a strict Content-Security-Polic
   holds the password of the database of all mailboxes) and its pool's socket are closed to it. The two pools
   share one opcache, which checks the file's rights on every use (`opcache.validate_permission`): without that,
   a script the pool can't read could still be run from the cache. A firewall rule (nftables,
-  `flashlight_webmail`) lets the `webmail` user connect only to IMAP, sending (587) and ManageSieve on the server
-  itself: not to port 25, where Postfix lets the server itself send anywhere without a login, nor to the Rspamd
-  controller or Valkey, which have no password from there, nor to the internet. The admin's exceptions are in
+  `flashlight_webmail`) lets the `webmail` user connect only to IMAP (143), sending (587) and ManageSieve (4190)
+  on the server itself: not to port 25, nor to the Rspamd controller or Valkey, which have no password from there,
+  nor to the internet. The admin's exceptions are in
   `etc/nftables/webmail.nft`. Postfix's `sendmail` command, which queues mail without the network, refuses the
   `webmail` user (`authorized_submit_users`).
 - **Network.** Only the mail, web and SSH ports are open; everything else listens on 127.0.0.1 only (MariaDB,
@@ -573,19 +589,24 @@ password), loads nothing from outside, and sends a strict Content-Security-Polic
 - **Encryption.** EFS is encrypted at rest and in transit (TLS mount). The instance's root disk is encrypted with
   the AWS-managed key, so swap is too. Users connect with TLS 1.2 or newer; port 25 offers TLS to other servers.
   The config bucket answers only HTTPS: its bucket policy refuses every request without TLS, whoever makes it.
-- **The instance's rights in AWS** (IAM role): associate an Elastic IP (any of the account's: the role doesn't
-  name the address); change TXT records only, in the stack's zones only; replace only its own stack's instances;
+- **The instance's rights in AWS** (IAM role): associate the stack's own Elastic IP only (named in the role, so a
+  compromised server can't take another address of the account); change TXT records only, in the stack's zones only; replace only its own stack's instances;
   signal its own stack and read its status; read its own mail storage's size; read the config bucket, write
   `install-logs/`, and full access to `upload/`; with AlertEmail, publish to the stack's alert topic and list
   its subscriptions; besides, read-only lookups (its instances, Spot prices, its Auto Scaling group, the Route 53
   zones). It can't change the installer files, so a compromised server can't plant a modified installer for the
   next instances.
 - **Passwords.** Generated on the first install, kept in `root/secrets` and `root/credentials` (root only). The
-  admin tools are behind the admin site's password (basic auth over HTTPS) and their own logins.
+  admin tools are behind the admin site's password (basic auth over HTTPS) and their own logins. Mailbox
+  passwords set in PostfixAdmin need at least 12 characters, with a digit, an upper case and a lower case letter;
+  a new mailbox can get a random one (PostfixAdmin's password generator, `config.local.php`).
 - **fail2ban** bans addresses after repeated failed logins to SSH, mail, webmail and the admin site (nftables).
 - **SELinux is off**, for ease of developing the server; a later release may turn it on.
-- **The server's reputation.** No open relay; users send only as their own addresses, with limits; the admin is
-  warned about compromised mailboxes; DMARC `p=reject` stops others from forging your domains.
+- **The server's reputation.** No open relay, not even for the server itself: port 25 takes mail for its own
+  domains only, also from the server (PostfixAdmin's welcome mail); mail out needs a login on 587 or 465, or the
+  `sendmail` command (Flashlight's alerts, autoreplies, Sieve forwards); users send only as their own addresses,
+  with limits; the admin is warned about compromised mailboxes; DMARC `p=reject` stops others from forging your
+  domains.
 
 ## Logs
 
@@ -624,7 +645,8 @@ themselves and are rarely needed.
 - **Deleted mailboxes:** their mail is kept 30 days in `mail/.deleted/` and can be restored
   ([how](INSTALL.md#mailboxes)).
 - **Upgrades:** before a data upgrade, the new instance backs up the databases and the `etc`, `www`, `root` and
-  `automation` folders, and restores them if the upgrade fails ([UPGRADING](UPGRADING.md)). Before a web
+  `automation` folders, and restores them if the upgrade or the rest of the install fails before READY
+  ([UPGRADING](UPGRADING.md)). Before a web
   application update, the same for the application's database and folder. Kept 90 days.
 
 ## Releases and upgrades
@@ -643,7 +665,7 @@ whenever the release brings a newer one. How to upgrade: [UPGRADING](UPGRADING.m
 | Component | Version | Source |
 |---|---|---|
 | AlmaLinux | 10 | Flashlight's image, updated at every install |
-| amazon-efs-utils (the EFS client) | 3.4 | The release (a prebuilt RPM, see `build/efs-utils.md`) |
+| amazon-efs-utils (the EFS client) | 4.0 | The release (a prebuilt RPM, see `build/efs-utils.md`) |
 | Postfix | 3.8 | AlmaLinux |
 | Dovecot (with Pigeonhole) | 2.3 | AlmaLinux |
 | OpenDKIM | 2.11 | EPEL |
@@ -658,5 +680,5 @@ whenever the release brings a newer one. How to upgrade: [UPGRADING](UPGRADING.m
 | Valkey | 8.1 | AlmaLinux (follows it, see RELEASING) |
 | Unbound | 1.26 | AlmaLinux |
 | oletools, olefy (connects it to Rspamd) | 0.60, 9c01c57 | oletools: PyPI with pinned hashes; olefy: the release (`olefy.py`) |
-| ClamAV | 1.4 | EPEL |
+| ClamAV | 1.4 | EPEL (its branch, or the next one when it installs as it is) |
 | fail2ban | 1.1 | EPEL |

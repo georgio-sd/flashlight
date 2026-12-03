@@ -12,10 +12,11 @@
 # this instance takes over again: EFS flag, services, cron, and the Elastic IP last (an SSH session to the
 # temporary public IP drops at that moment). It waits for "terminated": while the other instance is still
 # shutting down, its MariaDB may still have the database open.
-# It doesn't take over while the data belong to a newer release: the other instance upgraded them before it
-# failed (a stack update straight to a newer release, without maintenance mode), and this release can't run
-# them. It then waits until the data are back at its release (the upgrade backup restored by hand), or until a
-# new install of the newer release replaces it.
+# It doesn't take over while the data belong to a newer release (a stack update straight to a newer release,
+# without maintenance mode): a failed install brings its upgrade of the data back before it goes (upgrade-data
+# rollback), so this happens only if it couldn't, and this release can't run them. It then waits until the data
+# are back at its release (the upgrade backup restored by hand), or until a new install of the newer release
+# replaces it.
 #
 # imds and instance-log live in /usr/local/sbin
 export PATH=/usr/local/sbin:$PATH

@@ -409,13 +409,24 @@ Resources:
         PolicyDocument:
           Version: 2012-10-17
           Statement:
+          # read-only lookups, which AWS doesn't limit by resource (spotprices.py, services-shutdown: is the instance
+          # that took over the EFS terminated?)
           - Effect: Allow
             Action:
-            - 'ec2:AssociateAddress'
             - 'ec2:DescribeSpotPriceHistory'
-            # services-shutdown: is the instance that took over the EFS terminated?
             - 'ec2:DescribeInstances'
             Resource: '*'
+          # the stack's own Elastic IP only (base.sh at the install, services-shutdown when it hands the address back):
+          # a broken-into server can't take another address of the account
+          - Effect: Allow
+            Action: 'ec2:AssociateAddress'
+            Resource:
+            - !Sub
+              - 'arn:aws:ec2:${AWS::Region}:${AWS::AccountId}:elastic-ip/${EipID}'
+              - EipID:
+                  Fn::ImportValue: !Sub "${DnsPreset}-EipID"
+            - !Sub 'arn:aws:ec2:${AWS::Region}:${AWS::AccountId}:instance/*'
+            - !Sub 'arn:aws:ec2:${AWS::Region}:${AWS::AccountId}:network-interface/*'
           # DNS: TXT records only, in this stack's zones only. dnsupd.py writes DKIM, SPF and DMARC;
           # certbot's Route 53 plugin adds and removes the Let's Encrypt _acme-challenge records
           # (it also looks up the zone and waits until the change is on all Route 53 servers);
@@ -564,6 +575,11 @@ Resources:
           Fn::Base64: !Sub
           - |
             #!/bin/bash -x
+            #
+            # The Flashlight release of this template. Every release changes this line, so a stage 2 update to a new
+            # release always replaces the instance (with the rest of UserData unchanged, CloudFormation would keep
+            # the running one); base.sh warns if the installer files in the config bucket are of another release
+            export FLASHLIGHT_TEMPLATE=1.3
             #
             # Defining variables
             export EIP_ID=${eipid}

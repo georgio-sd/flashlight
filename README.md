@@ -1,7 +1,7 @@
 <!-- Copyright 2020-2026 Samson (https://github.com/georgio-sd). SPDX-License-Identifier: LicenseRef-PolyForm-Shield-1.0.0 (see LICENSE) -->
 # Flashlight Mail Server
 
-**Your company's own mail server in your own AWS account, with automated setup, recovery and upgrades.**
+**Your company's own mail server in your own AWS account, with automated setup, backups and upgrades.**
 
 Flashlight is made for small and medium-sized companies that want to run their corporate mail themselves
 instead of handing it to one of the big mail providers, without having to build and look after a mail server
@@ -9,6 +9,11 @@ by hand. The mail, the mailboxes and every setting stay in the company's own AWS
 So do the logs: who logged in and from where, which messages came and went is recorded on the company's own
 server, not at a mail provider. There is no per-user fee: you pay AWS for the resources the server uses,
 however many mailboxes you have.
+
+Most self-hosted mail server suites leave the infrastructure under them, its reliability and automation, to the
+admin. Flashlight is built for AWS instead: it uses AWS's own services to keep the server running, the data safe
+and access secure, and sets them up and ties them together by itself. The basic install is a short form that
+suits most companies as it is, with room for deeper customization when you need it.
 
 Three things came first in Flashlight's design: keeping the company's mail safe, keeping the server running, and
 keeping its costs down. The routine work is automated: installation, certificates, DNS records, recovery after
@@ -28,18 +33,18 @@ failures and upgrades. Running a mail server still takes some technical skill, t
   servers and your domains are protected against forged senders
 - Spam filtering (Rspamd): sender authenticity, blocklists of senders and links (Spamhaus with your free key,
   and others), content checks and a filter that learns from your mail. Spam goes to the Junk folder, obvious
-  spam is refused before it arrives. Optionally, attachments of risky file types (programs, scripts, disk
-  images) are refused, as Gmail does. Office documents with suspicious macros go to the Junk folder (oletools)
+  spam is refused before it arrives. Attachments of risky file types (programs, scripts, disk images) can be
+  refused, as Gmail does. Office documents with suspicious macros go to the Junk folder (oletools)
 - The spam filter learns from your users: moving a message into Junk, or the "Junk" button in webmail, teaches
   it what spam is; moving it out teaches it what isn't. A web interface for the admin shows why each message got
   its verdict, and keeps a whitelist of partner domains
 - Outgoing mail is guarded against stolen passwords: users send only as their own addresses, at a pace of 30 messages
   an hour and 300 a day, with 20 recipients per message at most, and the admin gets an e-mail when a mailbox runs into these
   limits or sends spam
-- Optional virus scanning of incoming mail (ClamAV) on medium or larger servers
+- Virus scanning of incoming mail (ClamAV) on medium or larger servers
 - Protection against password guessing (fail2ban)
-- Optional alert emails when the server is down and can't recover by itself
-- Daily database backups, and optional backups of all data with AWS Backup
+- Alert emails when the server is down and can't recover by itself
+- Daily database backups, and backups of all data with AWS Backup
 - Room for your own settings beyond the install form: every program (Postfix, Dovecot, Apache, the spam filter,
   the web applications) has a settings file of yours that upgrades and server replacements never touch, and a
   script of yours runs whenever the server is rebuilt (after a replacement, an upgrade or a scheduled rebuild),
@@ -64,8 +69,8 @@ flowchart LR
         end
         efs[("Amazon EFS<br/>mail, databases, settings<br/>stored across several Availability Zones")]
         s3["S3 bucket<br/>installer files and logs"]
-        backup["AWS Backup<br/>optional"]
-        sns["SNS topic<br/>alert emails to the admin<br/>optional"]
+        backup["AWS Backup"]
+        sns["SNS topic<br/>alert emails to the admin"]
     end
     users --> eip
     others --> eip
@@ -104,6 +109,10 @@ for adding domains.
   down for a moment instead of losing a service. If that happens often, a larger instance type is one setting
   away.
 - **Only one server at a time.** A safeguard makes sure that two servers never write to the same data.
+- **Upgrades are all or nothing.** Before an upgrade, the new server backs up everything the upgrade may change.
+  If anything goes wrong before it is up and running, it puts the data back exactly as they were, and the
+  previous version runs on them as before. You never end up with a half-upgraded server; fix the cause and
+  upgrade again when it suits you.
 - **Fresh servers.** The server is rebuilt on schedule (every 30 days by default) with the current operating
   system updates.
 - **Backups.** The databases are dumped every day and the dumps are kept for four weeks. AWS Backup can
@@ -164,7 +173,7 @@ All components are well-known open-source programs:
 | Certificates | Certbot (Let's Encrypt) |
 | Spam filtering | Rspamd, with Valkey (its learned data) and Unbound (its DNS resolver) |
 | Macros in Office documents | oletools (through olefy) |
-| Virus scanning (optional) | ClamAV |
+| Virus scanning | ClamAV |
 | Protection against password guessing | fail2ban |
 
 ## What you need

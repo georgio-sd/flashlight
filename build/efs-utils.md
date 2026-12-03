@@ -5,9 +5,9 @@ The mail server installs amazon-efs-utils from a prebuilt RPM in the public buck
 not from source. Nothing in this file runs on the mail server. Use a temporary
 EC2 instance and terminate it when you are done.
 
-Current build: `amazon-efs-utils-3.4.0-1.el10.x86_64.rpm`, built 2026-11-23 on
-AlmaLinux 10.3 with Rust 1.100.0 (rustup).
-SHA-256: `42de00058d806c9a4569ca8ee2fc10f42dc974bd143e4be55734d8df566eb9f7`.
+Current build: `amazon-efs-utils-4.0.0-1.el10.x86_64.rpm`, built 2026-11-30 on
+AlmaLinux 10.3 with Rust 1.100.1 (rustup).
+SHA-256: `854dd1d316330830a3e8b9831c33cce3e791e8ed4ab7e076368a4dc5d0233c9e`.
 Published in `packages/` of the release folder (`s3://flashlight-mail-server/vX.Y/packages/`).
 
 ## When to rebuild
@@ -32,7 +32,7 @@ sh rustup-init.sh -y --profile minimal --no-modify-path
 export PATH=/root/.cargo/bin:$PATH
 
 # 3. Sources of the wanted release
-git clone --depth 1 --branch v3.4.0 https://github.com/aws/efs-utils
+git clone --depth 1 --branch v4.0.0 https://github.com/aws/efs-utils
 cd efs-utils
 make sources
 

@@ -135,7 +135,7 @@ resources and costs are easy to tell apart:
 | DnsPreset | | The name of your stage 1 stack (`example-com` in the example above) |
 | AdminEmail | | Your e-mail address. It becomes the PostfixAdmin login and receives the mail to `postmaster@` and `abuse@` of your domains, and, with Antispam, a warning about a mailbox that may have been taken over (one that hits the sending limits or sends spam). It is also the contact address of the Let's Encrypt certificate, though Let's Encrypt rarely writes any more. Use an address outside the new server, so this mail reaches you when the server has problems |
 | AlertEmail | empty | Optional, but recommended if you want to react quickly when the server breaks. Up to 3 addresses, separated by commas without spaces (`me@example.org,team@example.net`). They get an email when the server is down and can't recover by itself: the install on a new instance failed, or AWS can't start an instance at all. Each address is confirmed once, with the link in an email from AWS Notifications. Use addresses on another mail service, never on this server. See [Alert emails](#alert-emails) |
-| TimeZone | America/Chicago | The server's time zone ([list](https://www.php.net/manual/en/timezones.php)) |
+| TimeZone | America/Chicago | The server's time zone ([list](https://www.php.net/manual/en/timezones.php)). Choose the one where most of your users live: the server does its maintenance at night by this clock, and its planned restarts, which leave mail down for 5 to 10 minutes, happen early on Sunday morning (the weekly Spot price check and the scheduled rebuild). Its logs show times in this zone too |
 | CertificateMode | production | `production`: a trusted Let's Encrypt certificate. `staging`: an untrusted test certificate, for test installs; Let's Encrypt allows only a few production certificates for the same names per week. A test install can be switched to production later with a stack update |
 | KeyName | | Your EC2 key pair |
 
@@ -382,6 +382,25 @@ your password manager.
 All your mail domains are already in PostfixAdmin, each with the `abuse@` and `postmaster@` aliases. Create
 the mailboxes in PostfixAdmin (**Virtual List**, **Add Mailbox**), and set their quotas there.
 
+**Mailbox passwords.**
+
+- **Requirements.** At least 12 characters, with at least one digit, one upper case and one lower case letter.
+  A password that doesn't meet them is refused, and the form says what is needed.
+- **A random password for a new mailbox.** Leave both password fields empty in **Add Mailbox**. PostfixAdmin
+  makes up a random 12-character password and shows it once, at the top of the page after the mailbox is created.
+  Copy it then: it can't be seen later and isn't in the welcome mail. It is built from digits and letters of
+  both cases, but isn't checked against the requirements, so now and then it lacks one kind (a digit, most
+  often). It is just as safe: what makes a password strong is its length and randomness.
+- **Changing a mailbox's password.** Type a new one. PostfixAdmin makes one up only for new mailboxes; on edit,
+  empty password fields keep the password as it is. On the server, `pwgen -csn 12 1` gives a random one.
+- **Passwords set before** keep working: the requirements apply only when a password is set.
+- **Your own rules** go to `/mnt/mailserver/etc/postfixadmin/custom.php` (see
+  [Customizing the server](#customizing-the-server)).
+
+PostfixAdmin's own mail (the welcome mail of a new mailbox, **Send Email**, **Broadcast message**) comes from
+`postmaster@` of your main domain and reaches your own mailboxes only: the server doesn't pass mail on to outside
+addresses without a login. To write to an outside address, use webmail.
+
 Quotas are in MB, and 0 means no limit (the default for new domains and mailboxes):
 
 - **Mailbox quota** (set on the mailbox): the server enforces it. Mail for a full mailbox is refused while the
@@ -574,9 +593,10 @@ See [Upgrading Flashlight](UPGRADING.md).
 shows who uses the mail storage. The server takes a snapshot every night at 04:15 (server time), so the page shows
 the state of that morning; a new server shows it from its first night on.
 
-- **Storage (EFS):** how much the server stores, as AWS bills it, and how that grew over 30 days, 3, 6 and 12
-  months; how much of it is in the cheaper Infrequent Access class; and how much is mail, deleted mailboxes and
-  the rest (indexes, databases and their dumps, logs, spam filter data).
+- **Storage (EFS):** how much the server stores, as AWS bills it, and how that grew over 7 and 30 days, 3, 6 and 12
+  months; how much of it is in the cheaper Infrequent Access class; and what it holds: mail, deleted mailboxes,
+  the web applications, the database, upgrade backups and dumps, and file overhead. A (?) next to each part
+  explains it.
 - **Domains:** each domain's size, messages and mailboxes, its share and growth over 30 days, its deleted
   mailboxes.
 - **Mailboxes:** each mailbox's size, messages, unread mail in the Inbox and how that changed over 30 days, its
@@ -587,6 +607,19 @@ the state of that morning; a new server shows it from its first night on.
   work: turned off, or their domain is.
 - **Deleted mailboxes:** the mail kept for 30 days after a mailbox was deleted (see [Mailboxes](#mailboxes)),
   with the days left.
+
+**Why the storage holds more than the mail.** On a small server the mail may be the smaller part:
+
+- **Web applications** (Roundcube, PostfixAdmin, phpMyAdmin), about 230 MB, and **the database**, about 200 MB
+  (MariaDB's own files of about 180 MB plus the data), are the same on every server.
+- **Upgrade backups**: each upgrade of Flashlight or of a web application keeps a copy of what it changed for 90
+  days, tens of MB each. The nightly database dumps are kept 28 days.
+- **File overhead**: EFS stores every file in 4 KB blocks and adds metadata for each file and folder. Each
+  message is a file, so a message of 1 KB takes over 4 KB. With ordinary mail (tens of KB per message) this adds
+  about 5 to 10% to the mail; with many small messages (notifications, short replies) far more.
+
+The first two stay the same as the mail grows, so their share shrinks: on a server with tens of GB of mail they
+are a few percent.
 
 Growth figures and charts build up: each appears once the server has that much history. **Download CSV** gives
 the mailbox or domain table as a file, sizes in bytes. A problem with the nightly snapshot shows at the top of
@@ -611,6 +644,7 @@ upgrades and replacements keep it as it is.
 | PostfixAdmin | `/mnt/mailserver/etc/postfixadmin/custom.php` |
 | phpMyAdmin | `/mnt/mailserver/etc/phpmyadmin/custom.php` |
 | Rspamd (spam filter) | files in `/mnt/mailserver/etc/rspamd/override.d/` (see the README there) |
+| Refusing Junk to addresses that forward outside | `/mnt/mailserver/etc/rspamd/forwarding.conf` (see [The spam filter](#the-spam-filter)) |
 | Webmail's network access | `/mnt/mailserver/etc/nftables/webmail.nft` (see the example below) |
 
 OpenDKIM has no settings file of its own. In Rspamd, a file of yours replaces the whole section of that name,
@@ -620,9 +654,9 @@ Flashlight's settings included, so start from a copy of Flashlight's in `/etc/rs
 `webmail`, and can't reach the database of all mailboxes. Its `password` plugin with the `sql` driver would need
 that database's password and so undo the separation; mailbox passwords are changed in PostfixAdmin instead.
 
-Roundcube may connect only to IMAP, sending (587) and ManageSieve on the server itself, which is all it needs;
-everything else is refused, the internet included (a firewall rule for the `webmail` user). A plugin of yours
-that calls a web service or a local service needs an exception. Add a line per rule to
+Roundcube may connect only to IMAP (143), sending (587) and ManageSieve (4190) on the server itself, which is
+all it needs; everything else is refused, the internet included (a firewall rule for the `webmail` user). A plugin
+of yours that calls a web service or a local service needs an exception. Add a line per rule to
 `/mnt/mailserver/etc/nftables/webmail.nft`, with your ports and addresses:
 
 ```
@@ -729,6 +763,38 @@ take 25 and 26. Dovecot stops at the first missing number, so leave no gaps. `si
 your trash and spam folders, separated by `|`. On a new server, `custom.conf` already holds this example,
 commented out.
 
+**Example: your own mailbox password rules.** Set `$CONF['password_validation']` in
+`/mnt/mailserver/etc/postfixadmin/custom.php`: it replaces Flashlight's rules as a whole. These are
+Flashlight's rules as they are; copy them and change what you need:
+
+```php
+// Mailbox passwords: at least 12 characters, with a digit, an upper case and a lower case letter.
+// One check with one message, so the form names all the requirements at once.
+$CONF['password_validation'] = array(
+    'flashlight' => function ($password) {
+        return mb_strlen($password) >= 12 && preg_match('/[0-9]/', $password)
+            && preg_match('/[A-Z]/', $password) && preg_match('/[a-z]/', $password) ? ''
+            : 'Password needs at least 12 characters, with at least one digit, one upper case and one lower case letter. For a new mailbox, leave it empty to get a random one.';
+    },
+);
+// A random password for a new mailbox: always 12 characters, digits and letters only. If your rules ask for
+// more (a longer password, special characters), turn it off: 'NO'
+$CONF['generate_password'] = 'YES';
+```
+
+The function returns an empty string for a good password, or the message the form shows. An empty array
+(`array()`) turns all the checks off. The changes work at once; check them:
+
+1. The file has no errors (an error stops PostfixAdmin as a whole):
+   ```
+   sudo php -l /mnt/mailserver/etc/postfixadmin/custom.php
+   ```
+2. A password passes or not: the command prints `OK` or the form's message. Try made-up passwords, not real
+   ones (the command line is kept in the shell history):
+   ```
+   cd /var/www/admin/padmin && sudo -u apache php -r 'require "common.php"; echo implode("\n", validate_password($argv[1])) ?: "OK", "\n";' 'Abcdefghijk1'
+   ```
+
 **Your own install script.** For changes that aren't settings (extra packages, for example), upload your own
 `user-script.sh` to the config bucket: every new server runs it once after the install. The template with
 instructions is `s3bucket/system/user-script.sh` in the repository.
@@ -796,6 +862,26 @@ sudo fail2ban-client unban --all           # every banned address
   on the **Configuration** tab of the web interface, list **whitelist-domains.map**. The mail must really come
   from that domain (its SPF or DKIM must pass), so a forged sender doesn't get through. Mail with a virus or a
   blocked attachment is still refused.
+- **Junk and addresses that forward outside** (off by default). An alias in PostfixAdmin can forward mail to an
+  outside mailbox, Gmail for example; `abuse@` and `postmaster@` of every domain forward to AdminEmail. Mail from
+  15 points is refused and never forwarded, and users' own redirect filters never get Junk, but mail that goes to
+  Junk (6 to 15 points) is forwarded by such an alias as it is, and the outside service counts it against your
+  server. To refuse it instead (the sender gets "Looks like spam, and this address forwards mail elsewhere, so it
+  is not accepted"), add this line to `/mnt/mailserver/etc/crontab`, outside the Flashlight block:
+
+  ```
+  */15 * * * * root /mnt/mailserver/automation/forwarding-list
+  ```
+
+  Every 15 minutes it lists the addresses whose aliases forward outside (also "forward and keep a copy", and
+  through alias domains; catch-all aliases `@domain` are not covered), and Rspamd refuses mail to them that would
+  go to Junk, also when you change the Junk threshold. Addresses that should keep forwarding everything go into
+  `/mnt/mailserver/etc/rspamd/forwarding.conf`, one `exclude = PATTERN` line each, for example `exclude = abuse@*`
+  (spam complaints often look like spam themselves) or `exclude = *@example.com`. Good to know: SMTP refuses a
+  message as a whole, so a message to such an address and to an ordinary mailbox is refused for both; and a new
+  forwarding alias is on the list within 15 minutes. To turn it off, remove the line and run
+  `sudo /mnt/mailserver/automation/forwarding-list --clear` (a new instance also empties the list when the line
+  is gone).
 
 ### Limits on outgoing mail
 
@@ -918,6 +1004,25 @@ records in Route 53:
   an existing `_dmarc` record. It creates one only for a domain that has none, at every new instance, so a
   deleted record comes back (to turn DMARC off, set `p=none` instead), and a record left by a previous mail
   service stays as it was; check it after the install.
+- **BIMI (brand logo)** shows your company's logo next to your messages in the inbox of mail services that
+  support it (Gmail, Apple Mail, Yahoo and others; Outlook doesn't). Checkers such as MXToolbox report its absence
+  as "Brand Logo not appearing in inboxes", a supplemental note, not an error. The server's side is done: every
+  message is signed with your domain's DKIM key and passes SPF, and DMARC is enforced (`p=reject; sp=reject`),
+  which BIMI requires; a logo is shown only on mail that passes DMARC. The rest is yours, as it depends on your
+  brand:
+  1. The logo as an SVG file in the SVG Tiny PS profile (square, no scripts or external links), on a web
+     address with HTTPS.
+  2. For Gmail and Apple Mail, a certificate for the logo from a certification authority that issues them
+     (DigiCert or Sectigo, for example), paid yearly: a VMC (Verified Mark Certificate) for a registered
+     trademark, or a CMC (Common Mark Certificate) for a logo your company has used publicly for at least a
+     year. Its `.pem` file also goes on an HTTPS address. Without one, Gmail and Apple Mail show no logo; some
+     other services show it to senders with enough mail and a good reputation.
+  3. A TXT record in Route 53: name `default._bimi.<domain>`, value
+     `v=BIMI1; l=https://example.com/logo.svg; a=https://example.com/logo.pem` (leave `a=` empty without a
+     certificate).
+
+  Keep DMARC at `p=quarantine` or `p=reject` (and without `pct=` below 100): with `p=none` the logo is not shown.
+  Flashlight never creates or changes the BIMI record.
 
 ### Old server images
 

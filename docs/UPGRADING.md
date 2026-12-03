@@ -69,8 +69,8 @@ usually after 6 to 10 minutes.
 
 Why maintenance mode first: in step 2 (the stage 1 update) the installer files in the config bucket are
 already the new ones. A running instance that got replaced at that moment (a spot interruption, for example)
-would be installed from the new files by the old stage 2 template (its install commands and parameters). In
-maintenance mode no instance runs. Also, the stage 1 update takes the newest server image, and CloudFormation
+would be installed from the new files by the old stage 2 template (its install commands and parameters); the
+event log then shows `WARN the stage 2 template is of Flashlight ...`. In maintenance mode no instance runs. Also, the stage 1 update takes the newest server image, and CloudFormation
 doesn't let it change the image while stage 2 is in service: when a newer image exists, the update is rolled
 back.
 
@@ -94,29 +94,40 @@ READY    installed and rebooted, services up
 ```
 
 The `UPGRADE data` lines are about [the data](#what-an-upgrade-changes): the release they belong to, each
-release's change to them (`step`), and the release they are at now.
-
-A release that doesn't change the data shows one line instead: `UPGRADE data 1.0 -> 1.1, no data changes in
-between`. `/mnt/mailserver/versions` now shows the new release. Then send a test message and log in to webmail.
+release's change to them (`step`), and the release they are at now. A release that doesn't change the data has
+no `step` line. `/mnt/mailserver/versions` now shows the new release. Then send a test message and log in to
+webmail.
 
 ## What happens on the server
 
 The new instance mounts EFS and compares the release of the data with its own release:
 
 - **Same release:** a normal install. Only the configs and the instance are new.
-- **Older data, no data changes between the two releases:** only the release recorded for the data is raised.
-- **Older data, with data changes between the two releases:** it starts MariaDB and backs up everything a data
-  change may touch: the databases and the `etc`, `www`, `root` and `automation` folders on EFS. Mail itself is
-  never changed by an upgrade and is not in this backup. Then it runs the data changes one release after
-  another. If any of them fails, it restores the whole backup, writes a `FAILED` line to the event log and
-  stops; your data are then exactly as before the upgrade. The backup stays in
+- **Older data:** it starts MariaDB and backs up everything an upgrade may touch: the databases and the `etc`,
+  `www`, `root` and `automation` folders on EFS. Mail itself is never changed by an upgrade and is not in this
+  backup. Then it runs the data changes of the releases in between, one release after another (most releases
+  have none: then only the release recorded for the data is raised). If any of them fails, it restores the
+  whole backup, writes a `FAILED` line to the event log and stops. The backup stays in
   `/mnt/mailserver/backup/upgrade-<from>-<to>-<date>` for 90 days.
 - **Newer data** (an older release installed over data of a newer one): it stops before changing anything and
   writes a `FAILED` line.
 
+The upgrade is finished only when the new instance is ready (`READY`). If the install fails at any later step,
+or the services don't come up after its reboot, the instance restores the same backup before it reports the
+failure, and the event log shows:
+
+```
+UPGRADE  the install failed: the data go back to Flashlight 1.0 from backup/upgrade-1.0-1.1-20270301-021044
+UPGRADE  data back at Flashlight 1.0, as before the upgrade (this install's state kept in backup/upgrade-1.0-1.1-20270301-021044/failed)
+FAILED   base.sh exit 1 at command '...'; install log: ...
+```
+
+So a failed upgrade leaves your data exactly as before it, at the previous release. Mail that arrived in the
+minutes the new instance ran stays, since mail isn't in the backup.
+
 Then it compares the web applications on EFS (PostfixAdmin, phpMyAdmin, Roundcube) with the release's versions.
 An older one is updated: its database and folder go to `/mnt/mailserver/backup/upgrade-<application>-<date>`
-(kept 90 days), the new version is installed with the application's own upgrade steps, and the event log shows
+(kept 90 days; the folder is packed into `old.tar.gz` once the update worked), the new version is installed with the application's own upgrade steps, and the event log shows
 `UPGRADE postfixadmin ... now at ...`. If that fails, the old version and its database are put back, a `FAILED`
 line is written and the install stops. Your settings files for the applications are not touched.
 
@@ -130,27 +141,66 @@ line is written and the install stops. Your settings files for the applications 
 When the new instance fails to install, step 3 fails within a few minutes and CloudFormation rolls the stage 2
 stack back to maintenance mode. The server stays down until you act. To find the cause:
 
-- The install log of the failed instance is kept in your config bucket, in `install-logs/`, for 90 days.
 - `/mnt/mailserver/log/instance.log` shows how far it got.
+- The folder of the upgrade backup (see [What's in backup/](#whats-in-backup)) has the story of the attempt in
+  `HISTORY`, the install log of the failed instance in `install.log`, and what the install left in `failed/`.
+- The install log is also kept in your config bucket, in `install-logs/`, for 90 days.
 
 Then either:
 
-- **Fix the cause and run step 3 again.** This is the usual way: a failed data change has already been
-  rolled back, so the next attempt starts from the old data again.
+- **Fix the cause and run step 3 again.** This is the usual way: the failed install has brought the data back,
+  so the next attempt starts from the old data again.
 - **Go back to your previous release.** Update stage 1 with the previous release's `1-dns-preset.yaml` (this
   puts the previous installer files back into the config bucket), then stage 2 with the previous
-  `2-deployment.yaml`. This works only if the data were not upgraded: check `flashlight=` in
-  `/mnt/mailserver/versions`. If the log shows `UPGRADE data now at ...` and the install failed after that,
-  the data belong to the new release and the previous release refuses to touch them. In that case fix the
-  cause and run step 3 again, or restore the upgrade backup by hand.
+  `2-deployment.yaml`.
+
+Only if the data couldn't be brought back do they still belong to the new release, and the previous release
+refuses to touch them: the event log shows `FAILED the data couldn't be brought back`, or no `data back at`
+line at all (the instance was gone before it could, after CloudFormation's 30-minute timeout, for example), and
+`/mnt/mailserver/versions` still has `flashlight=` of the new release and an `upgrade_pending=` line with the
+backup. Then fix the cause and run step 3 again, or restore that backup by hand.
+
+## What's in backup/
+
+`/mnt/mailserver/backup` (root only) holds the nightly database dumps and the upgrade backups:
+
+| Folder or file | What it is | Kept |
+|---|---|---|
+| `<database>.<date>.sql.gz`, `users.<date>.sql.gz` | Nightly dumps of the databases and of MariaDB's users | 28 days |
+| `upgrade-<from>-<to>-<date>/` | Backup made before a data upgrade from release `<from>` to `<to>` | 90 days |
+| `upgrade-<application>-<date>/` | Backup made before an update of a web application (`roundcube`, `postfixadmin`) | 90 days |
+
+Every upgrade backup folder has a `HISTORY` file, one line per event: what the backup holds, how the upgrade
+ended (finished, or failed and rolled back), and what was packed later. Read it first. The other files:
+
+| File | What it is |
+|---|---|
+| `files.tar.gz`, `db-*.sql.gz`, `users.sql.gz`, `versions` | The data before the upgrade: the `etc`, `www`, `root` and `automation` folders, the databases, MariaDB's users and the release of the data |
+| `db-<database>.sql.gz`, `old.tar.gz` | The web application before its update: its database and its folder |
+| `upgrade-<from>-<to>.sh` | The data change of a release, kept where it ran |
+| `install.log` | The install log of an attempt that failed |
+| `failed/` | What a failed attempt left (its folders, and the dump of a database it created), for finding the cause |
+| `failed.tar.gz` | The same, packed: once a later upgrade to that release (or a newer one) worked, the nightly `db-backup` packs it, as the cause no longer needs looking into. Going back to the previous release packs nothing |
+
+Backups made by releases before 1.3 have no `HISTORY`, and their dumps are not compressed (`.sql`).
 
 ## Things to avoid
 
 - **Updating stage 2 straight to the new release without maintenance mode** (see why in
-  [Upgrade steps](#upgrade-steps)). If such an update fails after the new instance has upgraded the data, the
-  stack rolls back to the old instance, which can't run data of a newer release: it keeps its services stopped
-  and writes a `STOP ... upgraded the data` line to the event log until you run the update to the new release
-  again, or restore the upgrade backup by hand (it then resumes by itself within a minute).
+  [Upgrade steps](#upgrade-steps)). If such an update fails, the new instance brings the data back and the stack
+  rolls back to the old instance, which resumes service by itself (a `RESUME` line). Only if the data couldn't
+  be brought back (see [If the upgrade fails](#if-the-upgrade-fails)) does the old instance keep its services
+  stopped, as it can't run data of a newer release: it writes a `STOP ... upgraded the data` line to the event
+  log and waits until you run the update to the new release again, or restore the upgrade backup by hand (it
+  then resumes by itself within a minute).
+
+  After such a failure, put stage 1 back to your previous release at once (update it with the previous
+  release's `1-dns-preset.yaml`), even though mail works again. Stage 1 still holds the new release's installer
+  files, and the next replacement of the instance (a Spot interruption, a scheduled rebuild) would install them
+  with the old stage 2 template: the event log shows `WARN the stage 2 template is of Flashlight ...`, and the
+  install will likely fail the same way. Each failed attempt brings the data back, but the old instance is gone by
+  then, so mail stays down after 3 failed attempts until you act. Then fix the cause and upgrade again, the usual
+  way.
 - **Editing Flashlight's own config files.** Use your own settings files instead (see
   [Customizing the server](INSTALL.md#customizing-the-server)).
 - **Deleting `/mnt/mailserver/versions` or `/mnt/mailserver/root/secrets`.** The first tells the installer

@@ -53,7 +53,7 @@ Mappings:
   # when its properties change): it takes the newest server image then, and writes the DNS records again.
   Release:
     Installer:
-      BaseUrl: 'https://flashlight-mail-server.s3.us-west-2.amazonaws.com/v1.2'
+      BaseUrl: 'https://flashlight-mail-server.s3.us-west-2.amazonaws.com/v1.3'
 Resources:
   # Tags: Name tells the stack, flashlight:installation the whole server (this stack's name, the stage 2 stack
   # uses the same value) for the billing. The server image copy gets this stack's flashlight:installation too, as
@@ -277,9 +277,10 @@ Resources:
       - 'rspamd/spamhaus-dqs-rbl_group.conf'
       - 'rspamd/attachments-gmail.map'
       - 'rspamd/attachments-strict.map'
+      - 'rspamd/forwarding-list'
       - 'rspamd/olefy.py'
       - 'rspamd/olefy-requirements.txt'
-      - 'packages/amazon-efs-utils-3.4.0-1.el10.x86_64.rpm'
+      - 'packages/amazon-efs-utils-4.0.0-1.el10.x86_64.rpm'
       - 'packages/postfixadmin-v4.0.7-php74.tar.gz'
       - 'packages/phpMyAdmin-5.2.3-all-languages.tar.gz'
       - 'packages/roundcubemail-1.7.7-complete.tar.gz'

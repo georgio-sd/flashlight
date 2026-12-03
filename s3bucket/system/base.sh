@@ -123,7 +123,7 @@ sed -i 's/^daemon = 1/daemon = 0/' /etc/tuned/tuned-main.conf
 #
 # Installing amazon-efs-utils (prebuilt RPM, see build/efs-utils.md) and mounting EFS
 cd ~
-efs_rpm=amazon-efs-utils-3.4.0-1.el10.x86_64.rpm
+efs_rpm=amazon-efs-utils-4.0.0-1.el10.x86_64.rpm
 aws s3 cp s3://$BUCKET_CONFIG/$efs_rpm .
 dnf install -y ./$efs_rpm
 rm $efs_rpm
@@ -178,6 +178,14 @@ if [ ! -f $flag ]; then
   chown -R vmail: /mnt/mailserver/mail
 fi
 /usr/local/sbin/instance-log BOOT "new $INSTANCE_LIFECYCLE instance, installing"
+# The stage 2 template and the installer files of the config bucket (from stage 1) should be of the same release:
+# after a stage 1 update to a new release, an instance started by the old stage 2 template (a Spot replacement, for
+# example) runs the new installer with the old template's install commands and parameters. Only a warning: the
+# install goes on, and usually works. (FLASHLIGHT_TEMPLATE is empty in templates older than 1.3.)
+installer_release=$(/usr/local/sbin/upgrade-data release)
+if [ "$FLASHLIGHT_TEMPLATE" != "$installer_release" ]; then
+  /usr/local/sbin/instance-log WARN "the stage 2 template is of Flashlight ${FLASHLIGHT_TEMPLATE:-older than 1.3}, the installer files in the config bucket of $installer_release: update stage 2 to $installer_release (docs/UPGRADING.md)"
+fi
 # image of this instance and its OS before and after the OS update (information only)
 /usr/local/sbin/upgrade-data set image "$(imds ami-id) ${IMAGE_OS:-unknown OS}"
 /usr/local/sbin/upgrade-data set os "$(. /etc/os-release && echo "$PRETTY_NAME")"
@@ -200,9 +208,14 @@ dnf install -y epel-release
 # EPEL builds for the newest RHEL minor release, and AlmaLinux can be a minor release behind it: the newest
 # EPEL packages may then need libraries this OS doesn't have yet (certbot did on AlmaLinux 10.2 vs EPEL 10.3).
 # EPEL keeps a branch per minor release, so use the one of this OS. The version is read after the OS update
-# in UserData, so a newer AlmaLinux release gets its matching EPEL branch.
-os_minor=$(. /etc/os-release && echo "${VERSION_ID#*.}")
-sed -i "s/-\$releasever&/-\$releasever.$os_minor\&/" /etc/yum.repos.d/epel.repo
+# in UserData, so a newer AlmaLinux release gets its matching EPEL branch. Whatever follows $releasever in the
+# metalink goes (epel-release 10-9 writes epel-$releasever${stream:+s}, which a plain match missed).
+os_version=$(. /etc/os-release && echo "$VERSION_ID")
+os_major=${os_version%.*}
+os_minor=${os_version#*.}
+sed -i -E "s/(repo=epel(-debug|-source)?-)\\\$releasever[^&]*&/\1\$releasever.$os_minor\&/" /etc/yum.repos.d/epel.repo
+grep -q "repo=epel-\$releasever.$os_minor&" /etc/yum.repos.d/epel.repo ||
+  /usr/local/sbin/instance-log WARN "EPEL isn't pinned to AlmaLinux $os_version (epel.repo changed): its newest packages may need a newer OS"
 # Postfix 3.8.5-11 leaves its queue folder to its tmpfiles rules, which run only at the end of the install, after
 # its own install script has looked for the folder ("fatal: chdir(/var/spool/postfix)" in the mail log otherwise)
 mkdir -p /var/spool/postfix
@@ -250,18 +263,19 @@ printf '%s\n' "# Flashlight: instance metadata for root only (base.sh). DON'T ED
   '    ip daddr 169.254.169.254 meta skuid != 0 reject' '  }' '}' > /etc/nftables/flashlight-imds.nft
 echo 'include "/etc/nftables/flashlight-imds.nft"' >> /etc/sysconfig/nftables.conf
 #
-# Webmail's network access, for the webmail user only (Roundcube's PHP-FPM pool). Roundcube needs IMAP, sending
-# (587) and ManageSieve on the server itself (its database is a unix socket, which nftables doesn't see). The rest
-# is refused: a broken-into Roundcube can't relay through port 25 (Postfix lets 127.0.0.1 send anywhere without a
-# login), reach the Rspamd controller or Valkey (no password from the server itself), nor the internet.
+# Webmail's network access, for the webmail user only (Roundcube's PHP-FPM pool). Roundcube needs IMAP (143),
+# sending (587) and ManageSieve (4190) on the server itself (its database is a unix socket, which nftables doesn't
+# see). The rest is refused: a broken-into Roundcube can't reach port 25, the Rspamd controller or Valkey (no
+# password from the server itself), nor the internet.
 # The admin's exceptions (etc/nftables/webmail.nft on EFS, see INSTALL.md) go in before the reject. nftables
 # loads at boot, before EFS is mounted, so webmail-firewall copies them to the instance, only after nft checked
 # them (a broken file would stop every rule from loading at the next boot, the IMDS rule included). The rule file
 # starts by deleting its table, so it reloads alone, at once, without touching the other tables (fail2ban's).
 custom_file /mnt/mailserver/etc/nftables/webmail.nft \
-  "# Your exceptions to the network rule of webmail (Roundcube): it may connect only to IMAP, sending (587) and" \
-  "# ManageSieve on the server itself, which is all Roundcube needs. A plugin that connects elsewhere needs a line" \
-  "# here. Flashlight upgrades never change this file. After editing, run: sudo /usr/local/sbin/webmail-firewall" \
+  "# Your exceptions to the network rule of webmail (Roundcube): it may connect only to IMAP (143), sending (587)" \
+  "# and ManageSieve (4190) on the server itself, which is all Roundcube needs. A plugin that connects elsewhere" \
+  "# needs a line here. Flashlight upgrades never change this file. After editing, run:" \
+  "#   sudo /usr/local/sbin/webmail-firewall" \
   "# Examples (remove the \"#\" and put in your ports and addresses):" \
   "#   meta skuid webmail tcp dport 443 accept                                  (HTTPS anywhere)" \
   "#   meta skuid webmail tcp dport { 80, 443 } accept                          (HTTP and HTTPS anywhere)" \
@@ -468,6 +482,7 @@ padmin_db_password=$(/usr/local/sbin/secrets get postfix_db_password)
 padmin_setup_hash=$(/usr/local/sbin/secrets get padmin_setup_hash)
 # '|' as the sed delimiter: the bcrypt setup hash can contain '/'
 sed -i "s|{database_password}|$padmin_db_password|; s|{admin_email}|$ADMIN_EMAIL|g; \
+  s|{maindomain}|$(echo "$DOMAIN_NAMES" | cut -d',' -f 1)|g; \
   s|{admindomain}|$ADMIN_DOMAIN|g; s|{setup_password}|$padmin_setup_hash|" $padmin_conf
 pma_db_password=$(/usr/local/sbin/secrets get pma_db_password)
 pma_blowfish_secret=$(/usr/local/sbin/secrets get pma_blowfish_secret)
@@ -560,7 +575,8 @@ fi
 #
 # Spot instances: on the interruption notice and on the weekly price check the instance stops its
 # services and asks the ASG to replace it (replace-instance); events go to /mnt/mailserver/log/instance.log
-for tool in replace-instance rebuild-check mailbox-cleanup db-backup outbound-alert valkey-check storage-stats; do
+for tool in replace-instance rebuild-check mailbox-cleanup db-backup outbound-alert valkey-check storage-stats \
+    forwarding-list; do
   aws s3 cp s3://$BUCKET_CONFIG/$tool /mnt/mailserver/automation/
   chmod 700 /mnt/mailserver/automation/$tool
 done
@@ -1073,12 +1089,20 @@ if [ "$ANTISPAM" = 'ENABLED' ]; then
   # (the proxy waits for a message's checks longer than task_timeout)
   rspamd_conf worker-proxy.inc "allow_file_and_shm_inputs = false;" "timeout = 120s;"
   rspamd_conf arc.conf "enabled = false;"
+  # Junk to addresses that forward outside (off unless the admin turns it on, INSTALL "The spam filter"): mail to an
+  # address on forwarding-list's list that would go to Junk is refused instead, whatever the Junk threshold is
+  # (require_action), so Junk isn't forwarded to the outside mailbox. An empty list changes nothing.
+  multimap=("FORWARDING_RCPT {" '  type = "rcpt";' '  map = "/mnt/mailserver/rspamd/forwarding.map";' \
+    "  score = 0.0;" '  description = "Recipient forwards outside (forwarding-list)";' "}")
+  force_actions=("  FORWARDING_JUNK_REJECT {" '    action = "reject";' '    expression = "FORWARDING_RCPT";' \
+    '    require_action = ["add header", "rewrite subject"];' \
+    '    message = "Looks like spam, and this address forwards mail elsewhere, so it is not accepted";' "  }")
   # Attachments of risky file types (stack parameter AttachmentPolicy). Score: Rspamd's own rules only add points
   # (mime_types). Gmail: mail with an attachment of a type Gmail blocks is rejected, also when the file is inside an
   # archive (multimap finds it, force_actions rejects with a message to the sender), and encrypted archives or
   # archives inside archives go at least to Junk. Strict: Gmail plus more Windows code types from Outlook's list.
   # The lists come with the release (attachments-*.map, sources in their headers).
-  rm -f /etc/rspamd/local.d/multimap.conf /etc/rspamd/local.d/force_actions.conf /etc/rspamd/local.d/maps.d/attachments-*.map
+  rm -f /etc/rspamd/local.d/maps.d/attachments-*.map
   if [ "$ATTACHMENT_POLICY" != 'Score' ]; then
     mkdir -p /etc/rspamd/local.d/maps.d
     lists="gmail"
@@ -1088,15 +1112,17 @@ if [ "$ANTISPAM" = 'ENABLED' ]; then
       aws s3 cp s3://$BUCKET_CONFIG/attachments-$list.map /etc/rspamd/local.d/maps.d/
       maps="$maps${maps:+, }\"/etc/rspamd/local.d/maps.d/attachments-$list.map\""
     done
-    rspamd_conf multimap.conf "BLOCKED_ATTACHMENT {" '  type = "filename";' '  filter = "extension";' \
+    multimap+=("BLOCKED_ATTACHMENT {" '  type = "filename";' '  filter = "extension";' \
       "  map = [$maps];" "  skip_archives = false;" "  score = 10.0;" \
-      '  description = "Attachment of a blocked file type (stack parameter AttachmentPolicy)";' "}"
-    rspamd_conf force_actions.conf "rules {" "  BLOCKED_ATTACHMENT_REJECT {" '    action = "reject";' \
+      '  description = "Attachment of a blocked file type (stack parameter AttachmentPolicy)";' "}")
+    force_actions+=("  BLOCKED_ATTACHMENT_REJECT {" '    action = "reject";' \
       '    expression = "BLOCKED_ATTACHMENT";' \
       '    message = "Attachments of this file type are not accepted here; share the file as a link instead";' \
       "  }" "  RISKY_ARCHIVE_JUNK {" '    action = "add header";' \
-      '    expression = "MIME_ENCRYPTED_ARCHIVE | MIME_ARCHIVE_IN_ARCHIVE";' "    least = true;" "  }" "}"
+      '    expression = "MIME_ENCRYPTED_ARCHIVE | MIME_ARCHIVE_IN_ARCHIVE";' "    least = true;" "  }")
   fi
+  rspamd_conf multimap.conf "${multimap[@]}"
+  rspamd_conf force_actions.conf "rules {" "${force_actions[@]}" "}"
   #
   # Macros in Office documents: oletools (not a virus scanner: it looks at what a document's macros do) through the
   # olefy service (Heinlein Support; olefy.py comes with the release). A macro that runs by itself when the document
@@ -1158,6 +1184,33 @@ EOF
   rm -f /etc/rspamd/local.d/antivirus.conf
   if [ "$ANTIVIRUS" = 'ENABLED' ]; then
     dnf install -y clamav clamd
+    # ClamAV's security fixes reach EPEL's branches at different times (1.4.7 in 2026-11 only in the branch of the
+    # next AlmaLinux release). Its packages are taken from the next branch when they install as they are: ClamAV's
+    # own packages upgraded, nothing else installed or changed. Otherwise, or when there is no next branch (not yet,
+    # or no more) or it can't be reached, ClamAV of this OS's branch stays. The plan is checked first (--assumeno).
+    next=$os_major.$((os_minor + 1))
+    printf '%s\n' "[epel-next]" "name=EPEL $next, ClamAV only (base.sh)" \
+      "metalink=https://mirrors.fedoraproject.org/metalink?repo=epel-$next&arch=\$basearch" \
+      "includepkgs=clamav*,clamd" "gpgcheck=1" "gpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-EPEL-$os_major" \
+      "enabled=0" "timeout=20" "retries=2" > /etc/yum.repos.d/epel-next.repo
+    # (--assumeno always exits 1)
+    plan=$(LC_ALL=C dnf --enablerepo=epel-next --assumeno upgrade 'clamav*' clamd 2>&1) || true
+    # the plan's table (after its second ==== line): only an "Upgrading:" section, every package in it ClamAV's
+    only_clamav=$(awk '/^Transaction Summary/ {t = 0} t && /^[A-Z].*:$/ && $0 != "Upgrading:" {bad = 1}
+      t && /^ [^ ]/ {n++; if ($1 !~ /^(clamav|clamd)/) bad = 1} /^=+$/ {if (++s == 2) t = 1}
+      END {print (n && !bad) ? "yes" : "no"}' <<< "$plan")
+    if grep -q '^Error: Failed to download metadata' <<< "$plan"; then
+      echo "base.sh: no EPEL $next (or it can't be reached), ClamAV of EPEL $os_version stays"
+    elif grep -q '^Nothing to do' <<< "$plan"; then
+      echo "base.sh: EPEL $next has no newer ClamAV"
+    elif [ "$only_clamav" = yes ]; then
+      dnf --enablerepo=epel-next -y upgrade 'clamav*' clamd ||
+        /usr/local/sbin/instance-log WARN "ClamAV of EPEL $next didn't install, $(rpm -q --qf '%{VERSION}' clamav) kept"
+    else
+      echo "$plan"
+      /usr/local/sbin/instance-log WARN "ClamAV of EPEL $next needs other packages (install log), $(rpm -q --qf '%{VERSION}' clamav) of EPEL $os_version kept"
+    fi
+    rm -f /etc/yum.repos.d/epel-next.repo
     # (the clamupdate user's ID may differ on each new instance)
     install -d -m 755 /mnt/mailserver/clamav
     chown -R clamupdate:clamupdate /mnt/mailserver/clamav
@@ -1214,6 +1267,26 @@ EOF
       "# send for it, or it carries the domain's DKIM signature. One domain per line; edit it in the Rspamd web" \
       "# interface (Configuration, Lists) or here. Flashlight upgrades never change this file." \
       > /mnt/mailserver/rspamd/whitelist-domains.map
+  fi
+  # The list of addresses that forward outside (forwarding-list, for FORWARDING_RCPT above) and the admin's
+  # exclusions for it. The feature is on only while the admin's crontab runs the script: otherwise the list is
+  # emptied here, so a list left from before stops refusing mail; when on, it is refreshed now.
+  custom_file /mnt/mailserver/etc/rspamd/forwarding.conf \
+    "# Refusing Junk to addresses that forward outside (Flashlight's INSTALL guide, \"The spam filter\")." "#" \
+    "# Mail that would go to Junk (6 points or more) is refused, instead of forwarded, when it goes to an address" \
+    "# whose alias forwards to an outside mailbox (Gmail, for example). Off by default. To turn it on, add this line" \
+    "# to /mnt/mailserver/etc/crontab, outside the Flashlight block:" \
+    "#   */15 * * * * root /mnt/mailserver/automation/forwarding-list" \
+    "# To turn it off, remove the line and run:" "#   sudo /mnt/mailserver/automation/forwarding-list --clear" "#" \
+    "# Addresses that keep forwarding everything: one \"exclude = PATTERN\" line each, as many as needed (shell" \
+    "# patterns, case doesn't matter). Spam complaints to abuse@ often look like spam themselves. Examples:" \
+    "#   exclude = abuse@*" "#   exclude = postmaster@*" "#   exclude = john@example.com" "#   exclude = *@example.com" \
+    "#" "# Flashlight upgrades never change this file."
+  if grep -qE '^[^#]*/mnt/mailserver/automation/forwarding-list' /mnt/mailserver/etc/crontab; then
+    /mnt/mailserver/automation/forwarding-list ||
+      /usr/local/sbin/instance-log WARN "forwarding-list: the list of addresses that forward outside wasn't refreshed"
+  else
+    /mnt/mailserver/automation/forwarding-list --clear
   fi
   chown -R _rspamd:_rspamd /mnt/mailserver/rspamd
   rspamd_conf whitelist.conf "rules {" "  FLASHLIGHT_WHITELIST_SPF {" "    valid_spf = true;" \

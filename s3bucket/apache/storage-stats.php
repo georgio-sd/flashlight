@@ -176,12 +176,23 @@ function bar(array $parts, string $label): string
         $at += $w;
     }
     $svg .= '</svg><div class="legend">';
-    foreach ($parts as [$name, $class, $v]) {
+    foreach ($parts as $p) {
+        [$name, $class, $v] = $p;
         $svg .= '<span><svg class="key" viewBox="0 0 10 10" aria-hidden="true"><rect class="' . h($class)
             . '" width="10" height="10" rx="2"/></svg>' . h($name) . ' ' . bytes($v) . ' · '
-            . h(pct((float)$v, $total)) . '</span>';
+            . h(pct((float)$v, $total)) . (isset($p[3]) ? tip($name, $p[3]) : '') . '</span>';
     }
     return $svg . '</div>';
+}
+
+// A "?" after a legend entry that opens a short note (the browser's popover: closes on a second click, a click
+// elsewhere or Esc; the script places it at the button)
+function tip(string $name, string $note): string
+{
+    static $n = 0;
+    $id = 'tip' . ++$n;
+    return ' <button type="button" class="tip" popovertarget="' . $id . '" aria-label="About ' . h($name) . '">?</button>'
+        . '<span popover id="' . $id . '" class="tipbox" role="note">' . h($note) . '</span>';
 }
 
 // ---------------------------------------------------------------------------------------------------------------- data
@@ -211,17 +222,20 @@ try {
 
 if ($last) {
     $snap = $last['snapshot'];
-    // the snapshot nearest to (at most a week before) a day N days earlier; null while history is shorter
-    $earlier = function (int $days) use ($one, $snap) {
+    // the snapshot nearest to (at most $slack days before) a day N days earlier, so a missed night doesn't blank a
+    // figure; null while history is shorter
+    $earlier = function (int $days, int $slack = 7) use ($one, $snap) {
         $r = $one('SELECT snapshot FROM storage_day WHERE snapshot <= ? - INTERVAL ? DAY AND snapshot >= ? - INTERVAL ? DAY
-                   ORDER BY snapshot DESC LIMIT 1', [$snap, $days, $snap, $days + 7]);
+                   ORDER BY snapshot DESC LIMIT 1', [$snap, $days, $snap, $days + $slack]);
         return $r ? $r['snapshot'] : null;
     };
     $snap30 = $earlier(30);
-    // the storage figures: growth over these periods, each shown once that much history exists
+    // the storage figures: growth over these periods, each shown once that much history exists (a week: up to two
+    // missed nights, so it stays a week)
     $periods = [];
-    foreach (['Last 30 days' => 30, 'Last 3 months' => 91, 'Last 6 months' => 182, 'Last 12 months' => 365] as $name => $days) {
-        $was = $earlier($days);
+    foreach (['Last 7 days' => [7, 2], 'Last 30 days' => [30, 7], 'Last 3 months' => [91, 7],
+              'Last 6 months' => [182, 7], 'Last 12 months' => [365, 7]] as $name => [$days, $slack]) {
+        $was = $earlier($days, $slack);
         $periods[$name] = $was ? $one('SELECT efs_bytes FROM storage_day WHERE snapshot = ?', [$was]) : null;
     }
     $history = $all('SELECT snapshot, efs_bytes, efs_standard_bytes, efs_ia_bytes FROM storage_day
@@ -313,6 +327,7 @@ if ($csv && $last) {
     --accent: #b86f00; --accent-soft: #fff1d6; --row-off: #f6f8fa;
     --flag-bg: #fef3c7; --flag-fg: #8a3a00;
     --std: #1e40af; --ia: #93c5fd; --mail: #2563eb; --trash: #d97706; --other: #9ca3af;
+    --web: #0d9488; --db: #7c3aed; --bk: #be185d;
     --d1: #2563eb; --d2: #ea580c; --d3: #059669; --d4: #7c3aed; --d5: #db2777; --d6: #6b7280;
     --font: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
     --mono: ui-monospace, "SF Mono", "Cascadia Mono", Consolas, "Liberation Mono", monospace;
@@ -324,6 +339,7 @@ if ($csv && $last) {
       --accent: #f0a73a; --accent-soft: #2b2316; --row-off: #1d2632;
       --flag-bg: #3a2a10; --flag-fg: #fbbf24;
       --std: #93c5fd; --ia: #1d4ed8; --mail: #60a5fa; --trash: #f59e0b; --other: #6b7280;
+      --web: #2dd4bf; --db: #a78bfa; --bk: #f472b6;
       --d1: #60a5fa; --d2: #fb923c; --d3: #34d399; --d4: #a78bfa; --d5: #f472b6; --d6: #9ca3af;
       color-scheme: dark;
     }
@@ -336,7 +352,7 @@ if ($csv && $last) {
   h1 { margin: 4px 0 0; font-size: 28px; line-height: 1.15; font-weight: 650; }
   h2 { margin: 0; font-size: 18px; font-weight: 650; }
   a { color: var(--fg); text-decoration-color: var(--line); }
-  a:hover { text-decoration-color: var(--accent); }
+  a:hover { text-decoration-color: currentColor; }
   code { font-family: var(--mono); font-size: 14px; }
   .muted { color: var(--muted); font-size: 13px; margin: 0; }
   .status { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--muted); }
@@ -357,14 +373,27 @@ if ($csv && $last) {
   svg.bar { width: 100%; height: 26px; border-radius: 6px; display: block; }
   svg.chart { width: 100%; height: auto; display: block; }
   .legend { display: flex; flex-wrap: wrap; gap: 6px 20px; font-size: 13px; color: var(--muted); }
-  .legend span { display: inline-flex; align-items: center; gap: 6px; }
+  .legend > span { display: inline-flex; align-items: center; gap: 6px; }
   svg.key { width: 14px; height: 10px; }
   .grid { stroke: var(--line); stroke-width: 1; }
   .axis { fill: var(--muted); font-size: 11px; font-family: var(--font); }
   .line { fill: none; stroke-width: 2.5; stroke-linejoin: round; }
   .c-total { fill: var(--fg); stroke: var(--fg); } .c-std { fill: var(--std); stroke: var(--std); }
   .c-ia { fill: var(--ia); stroke: var(--ia); } .c-mail { fill: var(--mail); } .c-trash { fill: var(--trash); }
-  .c-other { fill: var(--other); }
+  .c-other { fill: var(--other); } .c-web { fill: var(--web); } .c-db { fill: var(--db); } .c-bk { fill: var(--bk); }
+  /* the "?" of a legend entry and its note (a popover in the top layer; hidden where the browser has no popover) */
+  /* the size of a capital letter of the legend; a wider invisible area (::before) keeps it easy to tap */
+  button.tip { all: unset; position: relative; display: inline-grid; place-items: center; width: 11px; height: 11px;
+               border-radius: 50%; border: 1px solid var(--line); color: var(--muted); font-size: 8.5px;
+               font-weight: 700; line-height: 1; cursor: pointer; margin-left: 1px; }
+  button.tip::before { content: ""; position: absolute; inset: -7px; }
+  button.tip:hover, button.tip:focus-visible { border-color: currentColor; }
+  button.tip:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+  .tipbox:not(:popover-open) { display: none; }
+  @supports not selector(:popover-open) { .tipbox { display: none; } }
+  .tipbox:popover-open { display: block; position: fixed; inset: auto; margin: 0; max-width: min(320px, 90vw);
+                         padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface);
+                         color: var(--fg); font-size: 13px; line-height: 1.45; box-shadow: 0 6px 24px rgba(0, 0, 0, .18); }
   .c-d1 { fill: var(--d1); stroke: var(--d1); } .c-d2 { fill: var(--d2); stroke: var(--d2); }
   .c-d3 { fill: var(--d3); stroke: var(--d3); } .c-d4 { fill: var(--d4); stroke: var(--d4); }
   .c-d5 { fill: var(--d5); stroke: var(--d5); } .c-d6 { fill: var(--d6); stroke: var(--d6); }
@@ -376,13 +405,21 @@ if ($csv && $last) {
   .jump { display: flex; flex-wrap: wrap; gap: 6px 20px; font-size: 14px; }
   h2 { scroll-margin-top: 16px; }
   table { border-collapse: collapse; width: 100%; }
+  /* titles sit on the bottom line, so a one-line title lines up with the last line of a two-line one */
   th { font-weight: 600; font-size: 12px; color: var(--muted); text-align: right; padding: 8px 10px;
-       border-bottom: 1px solid var(--line); white-space: nowrap; }
+       border-bottom: 1px solid var(--line); white-space: nowrap; vertical-align: bottom; }
   td { font-size: 13px; text-align: right; padding: 8px 10px; border-bottom: 1px solid var(--line); white-space: nowrap; }
   th.l, td.l { text-align: left; }
-  th button { all: unset; cursor: pointer; }
-  th button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-  th[aria-sort="descending"] button::after { content: " ▼"; } th[aria-sort="ascending"] button::after { content: " ▲"; }
+  /* the title (a two-line one is a block of its own) and its sort arrow side by side, at the bottom */
+  th button { all: unset; cursor: pointer; display: inline-flex; align-items: flex-end; }
+  th button > span { display: block; }
+  th button:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+  /* every column title keeps room for the sort arrow, shown only on the sorted one: a click doesn't move the columns */
+  th button::after { content: "▼"; display: inline-block; width: 1em; margin-left: 3px; text-align: center;
+                     visibility: hidden; }
+  th[aria-sort] button::after { visibility: visible; } th[aria-sort="ascending"] button::after { content: "▲"; }
+  /* the values of a right-aligned column end where its title does, left of the arrow's room (12px + 3px) */
+  table.sortable td:not(.l) { padding-right: 25px; }
   tr.off td { background: var(--row-off); color: var(--muted); }
   tr.total td { font-weight: 650; border-bottom: none; border-top: 1px solid var(--muted); }
   td.big { font-weight: 650; }
@@ -451,15 +488,43 @@ if ($csv && $last) {
 <?php else: ?>
     <div class="pair">
       <div class="block"><span class="title">By storage class</span>
-        <?= bar([['Standard', 'c-std', $last['efs_standard_bytes']], ['Infrequent Access', 'c-ia', $last['efs_ia_bytes']]]
-            + ((float)$last['efs_archive_bytes'] > 0 ? [2 => ['Archive', 'c-other', $last['efs_archive_bytes']]] : []),
+        <?= bar([['Standard', 'c-std', $last['efs_standard_bytes'], 'New files and files read recently, billed at the '
+                . 'full rate.'],
+            ['Infrequent Access', 'c-ia', $last['efs_ia_bytes'], 'Files nobody opened for the period of the '
+                . 'MailStorageLifecyclePolicy setting (30 days by default) move here: cheaper storage, with a small fee '
+                . 'per read. A file returns to Standard on its first read. Zero while the storage is younger than that '
+                . 'period.']]
+            + ((float)$last['efs_archive_bytes'] > 0 ? [2 => ['Archive', 'c-other', $last['efs_archive_bytes'],
+                'Files nobody opened for a long time: the cheapest storage, with a higher fee per read.']] : []),
             'Storage by class') ?>
       </div>
       <div class="block"><span class="title">By content</span>
-<?php $other = max(0, $efs - (float)$last['mailbox_bytes'] - (float)$last['deleted_bytes']); ?>
-        <?= bar([['Mailboxes', 'c-mail', $last['mailbox_bytes']], ['Deleted mailboxes', 'c-trash', $last['deleted_bytes']],
-            ['Other', 'c-other', $other]], 'Storage by content') ?>
-        <p class="muted">Other: Dovecot indexes, databases and their nightly dumps, logs, spam filter data.</p>
+<?php
+$mail = ['Mailboxes', 'c-mail', $last['mailbox_bytes'], 'Mail in the mailboxes, as Dovecot counts it (the size of '
+    . 'the messages).'];
+$trash = ['Deleted mailboxes', 'c-trash', $last['deleted_bytes'], 'Mail of mailboxes deleted in PostfixAdmin, kept '
+    . '30 days in case it is needed, then deleted for good.'];
+$counted = (float)$last['mailbox_bytes'] + (float)$last['deleted_bytes'];
+if ($last['webapps_bytes'] !== null && $last['database_bytes'] !== null && $last['backup_bytes'] !== null):
+    $parts = [$mail, $trash,
+        ['Web applications', 'c-web', $last['webapps_bytes'], 'Roundcube, PostfixAdmin and phpMyAdmin: about 230 MB, '
+            . 'the same on every server.'],
+        ['Database', 'c-db', $last['database_bytes'], 'MariaDB: the databases of PostfixAdmin, Roundcube and these '
+            . 'statistics, plus about 180 MB of its own files, which don\'t shrink.'],
+        ['Upgrade backups and dumps', 'c-bk', $last['backup_bytes'], 'Copies made when Flashlight or a web '
+            . 'application is upgraded, kept 90 days, and the nightly database dumps, kept 28 days.']];
+    $counted += (float)$last['webapps_bytes'] + (float)$last['database_bytes'] + (float)$last['backup_bytes'];
+    $parts[] = ['File overhead and the rest', 'c-other', max(0, $efs - $counted), 'EFS stores every file in 4 KB '
+        . 'blocks and adds metadata for each file and folder, so small messages take more space than their size. Also '
+        . 'Dovecot\'s indexes, the logs and the spam filter\'s data.'];
+else:
+    // a snapshot without the folder sizes (before 1.3, or their measurement failed)
+    $parts = [$mail, $trash, ['Other', 'c-other', max(0, $efs - $counted), 'The web applications, the databases '
+        . 'and their dumps, upgrade backups, EFS\'s per-file overhead (4 KB blocks and metadata), Dovecot\'s indexes, '
+        . 'logs and spam filter data.']];
+endif;
+?>
+        <?= bar($parts, 'Storage by content') ?>
       </div>
     </div>
 <?php endif ?>
@@ -570,8 +635,8 @@ if ($csv && $last) {
           <th class="l"><button type="button" data-type="text">Active</button></th>
           <th aria-sort="descending"><button type="button" data-type="num">Size</button></th>
           <th><button type="button" data-type="num">Messages</button></th>
-          <th><button type="button" data-type="num">Unread in Inbox</button></th>
-          <th><button type="button" data-type="num">Unread, 30 days</button></th>
+          <th><button type="button" data-type="num"><span>Unread<br>in Inbox</span></button></th>
+          <th><button type="button" data-type="num"><span>Unread,<br>30 days</span></button></th>
           <th><button type="button" data-type="num">Trash</button></th>
           <th><button type="button" data-type="num">Junk</button></th>
           <th><button type="button" data-type="num">Sent</button></th>
@@ -668,6 +733,44 @@ if ($csv && $last) {
 <script nonce="<?= h($nonce) ?>">
 (function () {
   document.querySelectorAll('[data-js]').forEach(function (el) { el.hidden = false; });
+
+  // the notes of the legend: placed under their "?" (above it near the bottom of the window); closed on scroll and
+  // resize, where they would drift. A browser without popovers shows the note as the button's tooltip instead.
+  var popovers = typeof HTMLElement.prototype.togglePopover === 'function';
+  document.querySelectorAll('button.tip').forEach(function (button) {
+    var box = document.getElementById(button.getAttribute('popovertarget'));
+    if (!popovers) { button.title = box.textContent; return; }
+    box.addEventListener('toggle', function (e) {
+      if (e.newState !== 'open') return;
+      var r = button.getBoundingClientRect(), w = box.offsetWidth, h = box.offsetHeight;
+      box.style.left = Math.max(8, Math.min(r.left - 8, window.innerWidth - w - 8)) + 'px';
+      box.style.top = (r.bottom + 6 + h > window.innerHeight - 8 ? Math.max(8, r.top - 6 - h) : r.bottom + 6) + 'px';
+    });
+  });
+  function closeTips() {
+    document.querySelectorAll('.tipbox').forEach(function (box) {
+      if (box.matches && popovers && box.matches(':popover-open')) box.hidePopover();
+    });
+  }
+  window.addEventListener('scroll', closeTips, { passive: true });
+  window.addEventListener('resize', closeTips);
+
+  // The page is 1200 px wide. A table that doesn't fit widens it by what it lacks, as far as the window allows;
+  // in a narrower window the table scrolls inside its frame. Measured again when the window changes.
+  var wrap = document.querySelector('.wrap'), fitting = 0;
+  function fit() {
+    wrap.style.maxWidth = '';
+    var extra = 0;
+    document.querySelectorAll('.scroll').forEach(function (frame) {
+      extra = Math.max(extra, frame.scrollWidth - frame.clientWidth);
+    });
+    if (extra > 0) wrap.style.maxWidth = Math.ceil(wrap.getBoundingClientRect().width + extra + 2) + 'px';
+  }
+  fit();
+  window.addEventListener('resize', function () {
+    cancelAnimationFrame(fitting);
+    fitting = requestAnimationFrame(fit);
+  });
 
   // sorting by a click on a column title: numbers by their data-v, the rest as text
   document.querySelectorAll('table.sortable').forEach(function (table) {
