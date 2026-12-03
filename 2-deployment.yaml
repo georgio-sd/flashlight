@@ -579,7 +579,7 @@ Resources:
             # The Flashlight release of this template. Every release changes this line, so a stage 2 update to a new
             # release always replaces the instance (with the rest of UserData unchanged, CloudFormation would keep
             # the running one); base.sh warns if the installer files in the config bucket are of another release
-            export FLASHLIGHT_TEMPLATE=1.3
+            export FLASHLIGHT_TEMPLATE=1.4
             #
             # Defining variables
             export EIP_ID=${eipid}
