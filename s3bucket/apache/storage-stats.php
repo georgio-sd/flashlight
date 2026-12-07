@@ -367,6 +367,13 @@ if ($csv && $last) {
   .figure .label { font-size: 13px; color: var(--muted); }
   .figure .big { font-size: 38px; font-weight: 700; line-height: 1.1; }
   .figure .mid { font-size: 22px; font-weight: 650; }
+  /* digits of one width, so a figure doesn't shift from day to day */
+  .figure .big, .figure .mid { font-variant-numeric: tabular-nums; }
+  /* the size now, set apart from the changes after it */
+  .figure.now { padding-right: 40px; border-right: 1px solid var(--line); }
+  /* the changes in columns of one width, for the longest value bytes() gives (−999.9 MB), so the row stays even
+     as the periods fill in */
+  .figure.period .mid { min-width: 5.5em; }
   .pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 32px; }
   .block { display: grid; gap: 8px; min-width: 0; align-content: start; }
   .block .title { font-size: 13px; font-weight: 650; }
@@ -476,9 +483,9 @@ if ($csv && $last) {
     <h2 id="storage">Storage (EFS)</h2>
 <?php $efs = $last['efs_bytes'] === null ? null : (float)$last['efs_bytes']; ?>
     <div class="figures">
-      <div class="figure"><span class="label">Stored now</span><span class="big"><?= bytes($efs) ?></span></div>
+      <div class="figure now"><span class="label">Stored now</span><span class="big"><?= bytes($efs) ?></span></div>
 <?php foreach ($periods as $name => $was): ?>
-      <div class="figure"><span class="label"><?= h($name) ?></span>
+      <div class="figure period"><span class="label"><?= h($name) ?></span>
         <span class="mid"><?= $was === null ? '<span class="muted">builds up</span>'
             : change(($efs === null || $was['efs_bytes'] === null) ? null : $efs - (float)$was['efs_bytes']) ?></span></div>
 <?php endforeach ?>

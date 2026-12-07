@@ -21,6 +21,15 @@ folder is frozen.
 | olefy (connects oletools to Rspamd) | 9c01c57 | 9c01c57 |
 | amazon-efs-utils (EFS client) | 4.0.0 | 4.0.0 |
 
+### Changed
+
+- Quieter logs: scanners' requests for missing PHP files no longer reach PHP and no longer log "Primary script
+  unknown", refused requests by IP address no longer log an error each, and sshd no longer logs
+  "AuthorizedKeysCommand path is not absolute" (EC2 Instance Connect, which the server doesn't use, is removed
+  instead of overridden).
+- Mail storage statistics page: the storage growth figures stand in even columns, so the row no longer shifts as the
+  periods fill in, and the size stored now is set apart from them.
+
 ## [1.3] - 2026-12-02
 
 Upgrades that are all or nothing, ClamAV security fixes as soon as EPEL has them, stricter mailbox passwords,

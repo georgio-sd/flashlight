@@ -84,12 +84,12 @@ sed -i "s/^udp6\(.*\)/#udp6\1/; s/^tcp6\(.*\)/#tcp6\1/" /etc/netconfig
 # Disabling amazon-ssm-agent
 systemctl disable amazon-ssm-agent
 #
-# Disabling EC2 Instance Connect: the image's package makes sshd look up temporary keys in the instance metadata at
-# every key login, as user ec2-instance-connect, which the metadata rule below refuses (root only), so it only logged
-# "failed to get IMDS token". The server is entered with the stack's key pair. sshd keeps the first value it reads
-# and reads its drop-ins in name order, so this file wins over the package's 60-ec2-instance-connect.conf, also
-# after package updates. To use Instance Connect, delete it (its lookup also needs the metadata).
-echo 'AuthorizedKeysCommand none' > /etc/ssh/sshd_config.d/50-flashlight.conf
+# Removing EC2 Instance Connect: the image's package makes sshd look up temporary keys in the instance metadata at
+# every key login that the key files don't settle, as user ec2-instance-connect, which the metadata rule below
+# refuses (root only). Overriding its setting with "AuthorizedKeysCommand none" only traded that error for another
+# ("AuthorizedKeysCommand path is not absolute"). The server is entered with the stack's key pair; a removed package
+# doesn't come back with updates. The install reboots at the end, so sshd reads its config without it.
+dnf remove -y ec2-instance-connect
 #
 # Disabling nm-cloud-setup: it sets up extra private IPs and network interfaces from the instance metadata, and the
 # server has one interface with one IP (AWS maps the Elastic IP itself). Left on, it polls the metadata every 5

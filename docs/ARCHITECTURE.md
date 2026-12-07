@@ -92,7 +92,8 @@ associations, SNS subscriptions), short-lived Spot requests, and the network obj
    no passwords.
 2. **`base.sh`** does the rest:
    - turns off what the image runs but the server doesn't need: IPv6 (the VPC has none), amazon-ssm-agent, EC2
-     Instance Connect's SSH key lookup (`/etc/ssh/sshd_config.d/50-flashlight.conf`), nm-cloud-setup (it sets
+     Instance Connect (the package is removed: its SSH key lookup needs the instance metadata, which only root may
+     reach), nm-cloud-setup (it sets
      up extra IPs and network interfaces from the instance metadata, while the server has one interface with one
      IP), fwupd, the dnf cache refresh, SSSD and gssproxy;
    - makes the services that keep data on EFS start only after it is mounted, and start again by themselves
@@ -307,7 +308,7 @@ every install; lines outside belong to the admin.
 | Dovecot | IMAP, login checks for Postfix, delivery (LMTP, a Unix socket for Postfix only), the quota check before Postfix takes a message (a full mailbox is refused at once, not bounced later), ManageSieve | 143, 993; 4190 (closed from outside) |
 | OpenDKIM | Signs outgoing mail | 127.0.0.1:8891 |
 | MariaDB | The PostfixAdmin, Roundcube and phpMyAdmin databases, and `flashlight` (the storage statistics) | 127.0.0.1:3306 (Flashlight's clients use the unix socket) |
-| Apache + PHP-FPM | Webmail (its own pool, the `webmail` user), the admin site (the `apache` user) | 80 (redirects), 443 |
+| Apache + PHP-FPM | Webmail (its own pool, the `webmail` user), the admin site (the `apache` user); only PHP files that exist go to PHP-FPM, and requests by IP address or for unknown names are refused without an error log line | 80 (redirects), 443 |
 | Rspamd | The spam filter (milter, workers, web interface) | 127.0.0.1:11332-11334 |
 | Valkey | Rspamd's learned data | 127.0.0.1:6379 |
 | Unbound | Rspamd's DNS resolver | 127.0.0.1:53 |
