@@ -318,11 +318,12 @@ systemctl enable --now nftables
 /usr/local/sbin/webmail-firewall ||
   /usr/local/sbin/instance-log WARN "webmail-firewall: error in etc/nftables/webmail.nft, your exceptions are left out (details in the install log)"
 # The CalDAV server's network access, for the dav user (its PHP-FPM pool): only IMAP on the server itself, where it
-# checks the users' passwords (its database is a unix socket); nothing else, the internet included
+# checks the users' passwords, and the sending port (587), where it sends meeting letters to people outside with
+# the user's own sign-in (its database is a unix socket); nothing else, the internet included
 printf '%s\n' "# Flashlight: the CalDAV server's network access (base.sh). DON'T EDIT: rewritten on every new instance." \
   'table inet flashlight_dav' 'delete table inet flashlight_dav' \
   'table inet flashlight_dav {' '  chain output {' '    type filter hook output priority 0; policy accept;' \
-  '    meta skuid dav ip daddr 127.0.0.1 tcp dport 143 accept' '    meta skuid dav reject' '  }' '}' \
+  '    meta skuid dav ip daddr 127.0.0.1 tcp dport { 143, 587 } accept' '    meta skuid dav reject' '  }' '}' \
   > /etc/nftables/flashlight-dav.nft
 echo 'include "/etc/nftables/flashlight-dav.nft"' >> /etc/sysconfig/nftables.conf
 nft -f /etc/nftables/flashlight-dav.nft

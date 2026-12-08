@@ -18,6 +18,8 @@
 // - Meetings are scheduled by the server (RFC 6638): invited people of the domain find a meeting in their calendar
 //   at once, waiting for their answer; the answers update the organizer's meeting. A mailbox that never signed in
 //   gets its calendar when it is first invited. Copies in the users' scheduling inboxes go after 30 days.
+// - Changes made in mail programs and phones reach people outside the domain by letter (iMIP), sent with the
+//   user's own sign-in on port 587 (logs/imip.log); the webmail sends its own letters.
 // - /dav/freebusy/<address>.ifb gives a person's busy times, without titles, to users of the same domain (the
 //   CalConnect "Freebusy Read URL" the Kolab calendar asks for).
 
@@ -159,6 +161,121 @@ class FlashlightPrincipalCollection extends Sabre\CalDAV\Principal\Collection
     }
 }
 
+// Meeting letters (iMIP) to people the server can't deliver to: outside the user's domain or on other mail servers.
+// Only for changes made in mail programs and phones (not on the webmail's port 8008: the webmail sends its own
+// letters). A letter goes from the user's own address, signed in to the server's sending port (587) with the user's
+// own address and password, as any letter the user sends; it carries the meeting as text/calendar, which mail
+// programs show as an invitation (or answer, or cancellation). Each letter is logged in logs/imip.log.
+class FlashlightImip
+{
+    public static ?array $login = null;
+
+    public static function schedule(Sabre\VObject\ITip\Message $message): void
+    {
+        $status = (string) $message->scheduleStatus;
+        if (($_SERVER['SERVER_PORT'] ?? '') === '8008' || strncmp($status, '3.7', 3) !== 0 || !$message->significantChange
+            || stripos((string) $message->sender, 'mailto:') !== 0 || stripos((string) $message->recipient, 'mailto:') !== 0
+            || self::$login === null) {
+            return;
+        }
+        $from = strtolower(substr($message->sender, 7));
+        $to = substr($message->recipient, 7);
+        if ($from !== self::$login[0] || !preg_match('/^[^\s<>@]+@[^\s<>@]+$/', $to)) {
+            return;
+        }
+        $event = $message->message->VEVENT ?? null;
+        $summary = $event && isset($event->SUMMARY) ? (string) $event->SUMMARY : 'Meeting';
+        $subject = match (strtoupper($message->method)) {
+            'CANCEL' => 'Cancelled: ' . $summary,
+            'REPLY' => self::answer($message) . ': ' . $summary,
+            default => ($event && (int) (string) ($event->SEQUENCE ?? 0) > 0 ? 'Updated invitation: ' : 'Invitation: ') . $summary,
+        };
+        $text = $subject . "\r\n";
+        if ($event && isset($event->DTSTART)) {
+            $text .= 'When: ' . $event->DTSTART->getDateTime()->format('l, F j, Y, H:i T') . "\r\n";
+        }
+        if ($event && isset($event->LOCATION) && (string) $event->LOCATION !== '') {
+            $text .= 'Where: ' . $event->LOCATION . "\r\n";
+        }
+        $text .= 'Organizer: ' . ($event && isset($event->ORGANIZER) ? substr((string) $event->ORGANIZER, 7) : $from) . "\r\n";
+        $boundary = 'flashlight-' . bin2hex(random_bytes(12));
+        $name = trim((string) $message->senderName);
+        $name = $name === '' ? '' : (preg_match('/[^\x20-\x7e]/', $name) ? self::header($name)
+            : '"' . addcslashes($name, '"\\') . '"') . ' ';
+        $headers = [
+            'From: ' . $name . '<' . $from . '>',
+            'To: <' . $to . '>',
+            'Subject: ' . self::header($subject),
+            'Date: ' . date('r'),
+            'Message-ID: <' . bin2hex(random_bytes(16)) . strrchr($from, '@') . '>',
+            'MIME-Version: 1.0',
+            'Content-Type: multipart/alternative; boundary="' . $boundary . '"',
+        ];
+        $data = implode("\r\n", $headers) . "\r\n\r\n"
+            . '--' . $boundary . "\r\nContent-Type: text/plain; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\n"
+            . chunk_split(base64_encode($text)) . '--' . $boundary . "\r\n"
+            . 'Content-Type: text/calendar; charset=UTF-8; method=' . strtoupper($message->method) . "\r\n"
+            . "Content-Transfer-Encoding: base64\r\n\r\n" . chunk_split(base64_encode($message->message->serialize()))
+            . '--' . $boundary . "--\r\n";
+        $error = self::send(self::$login[0], self::$login[1], $from, $to, $data);
+        $message->scheduleStatus = $error === null ? '1.1;Sent by mail' : '5.1;Could not send the letter';
+        @file_put_contents(__DIR__ . '/logs/imip.log', sprintf("%s %s %s from %s to %s: %s\n", date('Y-m-d H:i:s'),
+            strtoupper($message->method), preg_replace('/[^\x20-\x7e]/', '?', substr($summary, 0, 60)), $from, $to,
+            $error ?? 'sent'), FILE_APPEND | LOCK_EX);
+    }
+
+    private static function answer(Sabre\VObject\ITip\Message $message): string
+    {
+        foreach ($message->message->VEVENT->ATTENDEE ?? [] as $attendee) {
+            $partstat = strtoupper((string) ($attendee['PARTSTAT'] ?? ''));
+            if ($partstat === 'ACCEPTED') return 'Accepted';
+            if ($partstat === 'TENTATIVE') return 'Tentative';
+            if ($partstat === 'DECLINED') return 'Declined';
+        }
+        return 'Answer';
+    }
+
+    // a header value in plain ASCII, or encoded (RFC 2047)
+    private static function header(string $value): string
+    {
+        return preg_match('/[^\x20-\x7e]/', $value) ? '=?UTF-8?B?' . base64_encode($value) . '?=' : $value;
+    }
+
+    // one letter over SMTP on 127.0.0.1:587: STARTTLS (the certificate is for the mail host, not checked on the
+    // server itself, as for the webmail), AUTH PLAIN with the user's sign-in; returns null or the error
+    private static function send(string $user, string $password, string $from, string $to, string $data): ?string
+    {
+        $context = stream_context_create(['ssl' => ['verify_peer' => false, 'verify_peer_name' => false]]);
+        $s = @stream_socket_client('tcp://127.0.0.1:587', $errno, $error, 10, STREAM_CLIENT_CONNECT, $context);
+        if (!$s) {
+            return "no connection: $error";
+        }
+        stream_set_timeout($s, 30);
+        $talk = function (?string $line, string $expect) use ($s): ?string {
+            if ($line !== null) {
+                fwrite($s, $line . "\r\n");
+            }
+            $reply = '';
+            while (($l = fgets($s)) !== false) {
+                $reply .= $l;
+                if (strlen($l) < 4 || $l[3] !== '-') {
+                    break;
+                }
+            }
+            return strncmp($reply, $expect, 3) === 0 ? null : trim(strtok($reply, "\r\n") ?: 'no answer');
+        };
+        $body = preg_replace('/^\./m', '..', $data);
+        $error = $talk(null, '220') ?? $talk('EHLO localhost', '250') ?? $talk('STARTTLS', '220')
+            ?? (stream_socket_enable_crypto($s, true, STREAM_CRYPTO_METHOD_TLS_CLIENT) ? null : 'TLS failed')
+            ?? $talk('EHLO localhost', '250') ?? $talk('AUTH PLAIN ' . base64_encode("\0$user\0$password"), '235')
+            ?? $talk("MAIL FROM:<$from>", '250') ?? $talk("RCPT TO:<$to>", '250') ?? $talk('DATA', '354')
+            ?? $talk($body . "\r\n.", '250');
+        fwrite($s, "QUIT\r\n");
+        fclose($s);
+        return $error;
+    }
+}
+
 // Calendar names. A calendar without a name of its own (NULL in the database) is named after its owner when it
 // is shown: the user's first calendar, and a calendar shared with the user that the user didn't rename. The owner's
 // name comes from PostfixAdmin (the mailbox's "Name", through the view roundcube.directory_mailbox), so a changed
@@ -291,6 +408,8 @@ class FlashlightAuth extends Sabre\DAV\Auth\Backend\AbstractBasic
         if (!$this->validateUserPass($user, $credentials[1])) {
             return [false, 'Username or password was incorrect'];
         }
+        // the letters to people outside go with the user's own sign-in (FlashlightImip)
+        FlashlightImip::$login = [$user, $credentials[1]];
         return [true, $this->principalPrefix . $user];
     }
 
@@ -496,6 +615,8 @@ $server->on('schedule', function (Sabre\VObject\ITip\Message $message) use ($pdo
         $principals->name_delivered($uri, $message->uid);
     }
 }, 110);
+// people the server couldn't deliver to get a letter (FlashlightImip)
+$server->on('schedule', [FlashlightImip::class, 'schedule'], 120);
 $server->addPlugin(new Sabre\DAV\Sync\Plugin());
 $server->addPlugin(new Sabre\DAV\Sharing\Plugin());
 $server->addPlugin(new Sabre\CalDAV\SharingPlugin());
