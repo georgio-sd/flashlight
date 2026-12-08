@@ -1,0 +1,385 @@
+<?php
+// Copyright 2020-2026 Samson (https://github.com/georgio-sd)
+// SPDX-License-Identifier: LicenseRef-PolyForm-Shield-1.0.0 (see LICENSE)
+// Flashlight's CalDAV server (SabreDAV), at https://<mail domain>/dav/ for mail programs and phones, and at
+// http://127.0.0.1:8008/dav for the webmail calendar. Runs in its own PHP-FPM pool as the dav user.
+// DON'T EDIT THIS FILE: base.sh rewrites it at every boot from the Flashlight release.
+//
+// - Users sign in with their mail address and mail password, checked by Dovecot (an IMAP login on 127.0.0.1); a
+//   good check is remembered for 10 minutes, so phones that sync often don't log in to Dovecot at every request.
+//   Failed sign-ins are written to logs/auth.log with the client's address (the fail2ban jail dav-auth).
+// - A user's principal and first calendar are created at the first sign-in. That calendar is named after its
+//   owner (the mailbox's name in PostfixAdmin, or the address before the @) and follows a change of that name,
+//   until the user gives it a name of its own.
+// - Users share their calendars with people of the same mail domain, read or read-write (the Kolab calendar's
+//   "sharing" mode, draft-pot-webdav-resource-sharing); people are found only in the user's own domain. A shared
+//   calendar is reported with its owner and gets the owner's color of a palette; mail programs see the owner in
+//   its name ("Name (address)", or "Calendar name, Name (address)"), the webmail shows it by itself.
+// - /dav/freebusy/<address>.ifb gives a person's busy times, without titles, to users of the same domain (the
+//   CalConnect "Freebusy Read URL" the Kolab calendar asks for).
+
+use Sabre\HTTP\RequestInterface;
+use Sabre\HTTP\ResponseInterface;
+
+require __DIR__ . '/vendor/autoload.php';
+// the database password and the key of the sign-in cache (written by base.sh, readable by the dav user only)
+$cfg = require __DIR__ . '/config.php';
+
+$pdo = new PDO('mysql:unix_socket=/var/lib/mysql/mysql.sock;dbname=caldav;charset=utf8mb4', 'caldav', $cfg['db_pass'],
+    [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
+
+// People are found (for sharing, and by programs' searches) only in the signed-in user's own mail domain
+class FlashlightPrincipals extends Sabre\DAVACL\PrincipalBackend\PDO
+{
+    public ?string $domain = null;
+
+    private function in_domain(?string $address): bool
+    {
+        return $this->domain !== null && $address !== null && strtolower((string) strrchr($address, '@')) === $this->domain;
+    }
+
+    public function findByUri($uri, $principalPrefix)
+    {
+        if (stripos($uri, 'mailto:') === 0 && !$this->in_domain(substr($uri, 7))) {
+            return null;
+        }
+        $found = parent::findByUri($uri, $principalPrefix);
+        return $found !== null && $this->in_domain($found) ? $found : null;
+    }
+
+    public function searchPrincipals($prefixPath, array $searchProperties, $test = 'allof')
+    {
+        return array_values(array_filter(parent::searchPrincipals($prefixPath, $searchProperties, $test),
+            fn($uri) => $this->in_domain($uri)));
+    }
+}
+
+// Calendar names. A calendar without a name of its own (NULL in the database) is named after its owner when it
+// is shown: the user's first calendar, and a calendar shared with the user that the user didn't rename. The owner's
+// name comes from PostfixAdmin (the mailbox's "Name", through the view roundcube.directory_mailbox), so a changed
+// name shows at once.
+class FlashlightNames
+{
+    private static array $people = [];
+
+    public function __construct(private PDO $pdo)
+    {
+    }
+
+    // a person's name in PostfixAdmin, '' if none
+    public function person(string $email): string
+    {
+        if (!isset(self::$people[$email])) {
+            $name = $this->pdo->prepare('SELECT name FROM roundcube.directory_mailbox WHERE email = ?');
+            $name->execute([$email]);
+            self::$people[$email] = trim((string) $name->fetchColumn());
+        }
+        return self::$people[$email];
+    }
+
+    // a calendar without a name of its own, as its owner sees it: the person's name, or the address before the @
+    public function own(string $email): string
+    {
+        return $this->person($email) !== '' ? $this->person($email) : strstr($email, '@', true);
+    }
+
+    // the owner as mail programs show it with a shared calendar: "Name (address)", or the address
+    public function label(string $email): string
+    {
+        return $this->person($email) !== '' ? $this->person($email) . ' (' . $email . ')' : $email;
+    }
+
+    // [the owner's address, the calendar's name of its own or null] of a calendar
+    public function owner(int $calendarId): ?array
+    {
+        $owner = $this->pdo->prepare('SELECT principaluri, displayname FROM calendarinstances WHERE calendarid = ? AND access = 1');
+        $owner->execute([$calendarId]);
+        $row = $owner->fetch(PDO::FETCH_ASSOC);
+        return $row ? [substr($row['principaluri'], strlen('principals/')), $row['displayname']] : null;
+    }
+
+    // a shared calendar the user didn't rename: in the webmail its owner's name of it (the webmail puts the owner's
+    // address before it), in mail programs with the owner after it
+    public function shared(int $calendarId, bool $webmail): ?string
+    {
+        if (!$owner = $this->owner($calendarId)) {
+            return null;
+        }
+        [$email, $name] = $owner;
+        if ($webmail) {
+            return $name ?? $this->own($email);
+        }
+        return $name === null ? $this->label($email) : $name . ', ' . $this->label($email);
+    }
+}
+
+class FlashlightCalendars extends Sabre\CalDAV\Backend\PDO
+{
+    // The Kolab calendar sends the whole sharing list back with every change, the owner too (as the Cyrus server
+    // wants it); the owner isn't a sharee, so that entry is left out (Sabre would fail on it). Sabre copies the
+    // calendar's name to the people it is shared with: they get none of their own, so they see the owner's.
+    public function updateInvites($calendarId, array $sharees)
+    {
+        $owner = $this->pdo->prepare('SELECT principaluri, displayname FROM calendarinstances WHERE calendarid = ? AND access = 1');
+        $owner->execute([$calendarId[0]]);
+        $owner = $owner->fetch(PDO::FETCH_ASSOC);
+        $sharees = array_values(array_filter($sharees, fn($s) =>
+            $s->access !== Sabre\DAV\Sharing\Plugin::ACCESS_SHAREDOWNER && $s->principal !== $owner['principaluri']));
+        if ($sharees) {
+            parent::updateInvites($calendarId, $sharees);
+            $this->pdo->prepare('UPDATE calendarinstances SET displayname = NULL
+                WHERE calendarid = ? AND access IN (2, 3) AND displayname <=> ?')->execute([$calendarId[0], $owner['displayname']]);
+        }
+    }
+
+    // A name saved that is the one shown anyway (the webmail sends the name with every change of a calendar's
+    // settings, its color for example) keeps the calendar without a name of its own, so it goes on following the
+    // owner's name
+    public function updateCalendar($calendarId, Sabre\DAV\PropPatch $propPatch)
+    {
+        $mutations = $propPatch->getMutations();
+        if (isset($mutations['{DAV:}displayname']) && is_string($mutations['{DAV:}displayname'])) {
+            [$calendar, $instance] = $calendarId;
+            $names = new FlashlightNames($this->pdo);
+            $access = $this->pdo->prepare('SELECT access FROM calendarinstances WHERE id = ?');
+            $access->execute([$instance]);
+            $owner = $names->owner($calendar);
+            $shown = (int) $access->fetchColumn() === 1
+                ? ($owner ? [$names->own($owner[0])] : [])
+                : [$names->shared($calendar, true), $names->shared($calendar, false)];
+            if (in_array(trim($mutations['{DAV:}displayname']), $shown, true)) {
+                $propPatch->handle('{DAV:}displayname', function () use ($instance) {
+                    $this->pdo->prepare('UPDATE calendarinstances SET displayname = NULL WHERE id = ?')->execute([$instance]);
+                    return true;
+                });
+            }
+        }
+        parent::updateCalendar($calendarId, $propPatch);
+    }
+}
+
+class FlashlightAuth extends Sabre\DAV\Auth\Backend\AbstractBasic
+{
+    // a good password check is remembered this long (a changed password works at once; the old one still works
+    // for up to this long on a device that used it)
+    private const CACHE_SECONDS = 600;
+    // calendar colors: the user's own blue, a calendar shared with them one of the palette chosen by its owner
+    // (the same for all of that owner's calendars); the user can change both
+    private const OWN_COLOR = '#1E88E5';
+    private const PALETTE = ['#E53935', '#43A047', '#FB8C00', '#8E24AA', '#00ACC1', '#6D4C41', '#D81B60', '#7CB342',
+        '#3949AB', '#F4511E'];
+
+    public function __construct(private PDO $pdo, private Sabre\CalDAV\Backend\PDO $calendars,
+        private FlashlightPrincipals $principals, private string $cache_key)
+    {
+        $this->realm = 'Mail';
+    }
+
+    // the address in lower case is the user's name everywhere
+    public function check(RequestInterface $request, ResponseInterface $response)
+    {
+        $auth = new Sabre\HTTP\Auth\Basic($this->realm, $request, $response);
+        $credentials = $auth->getCredentials();
+        if (!$credentials) {
+            return [false, "No 'Authorization: Basic' header found"];
+        }
+        $user = strtolower(trim($credentials[0]));
+        if (!$this->validateUserPass($user, $credentials[1])) {
+            return [false, 'Username or password was incorrect'];
+        }
+        return [true, $this->principalPrefix . $user];
+    }
+
+    protected function validateUserPass($username, $password)
+    {
+        if (!preg_match('/^[^\s@]+@[^\s@]+$/', $username) || $password === '' || !$this->password_ok($username, $password)) {
+            self::log_failure($username);
+            return false;
+        }
+        $uri = 'principals/' . $username;
+        $this->pdo->prepare('INSERT IGNORE INTO principals (uri, email, displayname) VALUES (?, ?, ?)')
+            ->execute([$uri, $username, $username]);
+        if (!$this->calendars->getCalendarsForUser($uri)) {
+            // without a name of its own: named after its owner (FlashlightNames)
+            $this->calendars->createCalendar($uri, 'default', ['{http://apple.com/ns/ical/}calendar-color' => self::OWN_COLOR]);
+        }
+        $this->principals->domain = strtolower(strrchr($username, '@'));
+        $this->shared_calendars($username, $uri);
+        return true;
+    }
+
+    // the sign-in cache keeps an HMAC of the address and password, never the password
+    private function password_ok(string $username, string $password): bool
+    {
+        $mac = hash_hmac('sha256', $username . "\0" . $password, $this->cache_key, true);
+        $cached = $this->pdo->prepare('SELECT mac FROM flashlight_auth_cache WHERE username = ? AND expires > ?');
+        $cached->execute([$username, time()]);
+        $known = $cached->fetchColumn();
+        if ($known !== false && hash_equals($known, $mac)) {
+            return true;
+        }
+        if (!self::imap_login($username, $password)) {
+            return false;
+        }
+        $this->pdo->prepare('REPLACE INTO flashlight_auth_cache (username, mac, expires) VALUES (?, ?, ?)')
+            ->execute([$username, $mac, time() + self::CACHE_SECONDS]);
+        $this->pdo->prepare('DELETE FROM flashlight_auth_cache WHERE expires < ?')->execute([time()]);
+        return true;
+    }
+
+    // one IMAP login to Dovecot (AUTHENTICATE PLAIN with the initial response)
+    private static function imap_login(string $user, string $password): bool
+    {
+        $s = @stream_socket_client('tcp://127.0.0.1:143', $errno, $error, 5);
+        if (!$s) {
+            return false;
+        }
+        stream_set_timeout($s, 15);
+        fgets($s);
+        fwrite($s, 'a AUTHENTICATE PLAIN ' . base64_encode("\0$user\0$password") . "\r\n");
+        $ok = false;
+        while (($line = fgets($s)) !== false) {
+            if (strncmp($line, 'a ', 2) === 0) {
+                $ok = strncmp($line, 'a OK', 4) === 0;
+                break;
+            }
+        }
+        fwrite($s, "b LOGOUT\r\n");
+        fclose($s);
+        return $ok;
+    }
+
+    // for fail2ban: the client's address comes before the name it tried, which is cut and cleaned (a name can't
+    // fake an address in the line)
+    private static function log_failure(string $username): void
+    {
+        $name = substr(preg_replace('/[^\x21-\x7e]/', '?', $username), 0, 100);
+        @file_put_contents(__DIR__ . '/logs/auth.log', sprintf("%s DAV login failed from %s for user %s\n",
+            date('Y-m-d H:i:s'), $_SERVER['REMOTE_ADDR'] ?? '-', $name), FILE_APPEND | LOCK_EX);
+    }
+
+    // Calendars shared with the user before their first sign-in waited without a principal (Sabre marks them
+    // invalid): now they are theirs, if the owner is of the same domain. A newly shared calendar (Sabre copies the
+    // owner's color to it) gets the owner's color of the palette, once (flashlight_shares_colored remembers it):
+    // the user may change it.
+    private function shared_calendars(string $username, string $uri): void
+    {
+        $waiting = $this->pdo->prepare("SELECT i.id, o.principaluri AS owner FROM calendarinstances i
+            JOIN calendarinstances o ON o.calendarid = i.calendarid AND o.access = 1
+            WHERE i.principaluri IS NULL AND LOWER(i.share_href) = ?");
+        $waiting->execute(['mailto:' . $username]);
+        $claim = $this->pdo->prepare('UPDATE calendarinstances SET principaluri = ?, share_invitestatus = 2 WHERE id = ?');
+        foreach ($waiting->fetchAll(PDO::FETCH_ASSOC) as $row) {
+            if (strtolower((string) strrchr($row['owner'], '@')) === strtolower(strrchr($username, '@'))) {
+                $claim->execute([$uri, $row['id']]);
+            }
+        }
+        $new = $this->pdo->prepare('SELECT i.id, o.principaluri AS owner FROM calendarinstances i
+            JOIN calendarinstances o ON o.calendarid = i.calendarid AND o.access = 1
+            WHERE i.principaluri = ? AND i.access IN (2, 3)
+              AND i.id NOT IN (SELECT instance_id FROM flashlight_shares_colored)');
+        $new->execute([$uri]);
+        $color = $this->pdo->prepare('UPDATE calendarinstances SET calendarcolor = ? WHERE id = ?');
+        $seen = $this->pdo->prepare('INSERT IGNORE INTO flashlight_shares_colored (instance_id) VALUES (?)');
+        foreach ($new->fetchAll(PDO::FETCH_ASSOC) as $row) {
+            $color->execute([self::PALETTE[crc32($row['owner']) % count(self::PALETTE)], $row['id']]);
+            $seen->execute([$row['id']]);
+        }
+    }
+}
+
+// a person's busy times from their own calendars (events marked free and cancelled ones don't count)
+function freebusy(string $email, FlashlightAuth $auth, Sabre\CalDAV\Backend\PDO $calendars): void
+{
+    [$ok, $principal] = $auth->check(Sabre\HTTP\Sapi::getRequest(), new Sabre\HTTP\Response());
+    if (!$ok) {
+        header('WWW-Authenticate: Basic realm="Mail", charset="UTF-8"');
+        http_response_code(401);
+        return;
+    }
+    $user = substr($principal, strlen('principals/'));
+    $email = strtolower(rawurldecode($email));
+    $own = array_filter($calendars->getCalendarsForUser('principals/' . $email), fn($c) => ($c['share-access'] ?? 1) == 1);
+    // only people of the user's own mail domain who have a calendar
+    if (strrchr($email, '@') !== strrchr($user, '@') || !$own) {
+        http_response_code(404);
+        return;
+    }
+    $utc = new DateTimeZone('UTC');
+    $range = function (string $name, string $default) use ($utc) {
+        $value = isset($_GET[$name]) ? DateTime::createFromFormat('Ymd\THis\Z', (string) $_GET[$name], $utc) : false;
+        return $value ?: new DateTime($default, $utc);
+    };
+    $start = $range('start', '-7 days');
+    $end = $range('end', '+26 weeks');
+    $filter = ['name' => 'VCALENDAR', 'prop-filters' => [], 'is-not-defined' => false, 'time-range' => null,
+        'comp-filters' => [['name' => 'VEVENT', 'comp-filters' => [], 'prop-filters' => [], 'is-not-defined' => false,
+            'time-range' => ['start' => $start, 'end' => $end]]]];
+    $objects = [];
+    foreach ($own as $cal) {
+        foreach ($calendars->getMultipleCalendarObjects($cal['id'], $calendars->calendarQuery($cal['id'], $filter)) as $o) {
+            $objects[] = Sabre\VObject\Reader::read($o['calendardata']);
+        }
+    }
+    $result = (new Sabre\VObject\FreeBusyGenerator($start, $end, $objects, $utc))->getResult();
+    $result->VFREEBUSY->add('ORGANIZER', 'mailto:' . $email);
+    header('Content-Type: text/calendar; charset=utf-8');
+    echo $result->serialize();
+}
+
+$principals = new FlashlightPrincipals($pdo);
+$calendars = new FlashlightCalendars($pdo);
+$auth = new FlashlightAuth($pdo, $calendars, $principals, $cfg['cache_key']);
+
+if (preg_match('#^/freebusy/([^/]+)\.ifb$#', $_SERVER['PATH_INFO'] ?? '', $m)) {
+    freebusy($m[1], $auth, $calendars);
+    exit;
+}
+
+$server = new Sabre\DAV\Server([
+    new Sabre\CalDAV\Principal\Collection($principals),
+    new Sabre\CalDAV\CalendarRoot($principals, $calendars),
+]);
+$server->setBaseUri('/dav/');
+$names = new FlashlightNames($pdo);
+// A calendar shared with the user is reported with its real owner ({DAV:}owner): Sabre names the user, and the
+// Kolab calendar would then take a read-only calendar for the user's own and offer to edit its events (the webmail
+// also shows the owner's address before the name of such a calendar)
+$server->on('propFind', function (Sabre\DAV\PropFind $propFind, Sabre\DAV\INode $node) use ($names, $server) {
+    if (!$node instanceof Sabre\DAV\Sharing\ISharedNode
+        || $node->getShareAccess() === Sabre\DAV\Sharing\Plugin::ACCESS_SHAREDOWNER
+        || !$owner = $names->owner((int) substr($node->getShareResourceUri(), strlen('/ns/share/')))) {
+        return;
+    }
+    $propFind->handle('{DAV:}owner', fn() => new Sabre\DAV\Xml\Property\Href($server->getBaseUri() . 'principals/' . $owner[0] . '/'));
+}, 10);
+// The name of a calendar without one of its own (FlashlightNames). After Sabre's own listener at 120, which sets
+// all of a calendar's properties at once.
+$server->on('propFind', function (Sabre\DAV\PropFind $propFind, Sabre\DAV\INode $node) use ($names) {
+    if (!$node instanceof Sabre\CalDAV\SharedCalendar
+        || (!$propFind->isAllProps() && $propFind->getStatus('{DAV:}displayname') === null)
+        || (string) $propFind->get('{DAV:}displayname') !== '') {
+        return;
+    }
+    $calendar = (int) substr($node->getShareResourceUri(), strlen('/ns/share/'));
+    if ($node->getShareAccess() === Sabre\DAV\Sharing\Plugin::ACCESS_SHAREDOWNER) {
+        $owner = $names->owner($calendar);
+        $name = $owner ? $names->own($owner[0]) : null;
+    } else {
+        $name = $names->shared($calendar, ($_SERVER['SERVER_PORT'] ?? '') === '8008');
+    }
+    if ($name !== null) {
+        $propFind->set('{DAV:}displayname', $name);
+    }
+}, 125);
+$server->addPlugin(new Sabre\DAV\Auth\Plugin($auth));
+$server->addPlugin(new Sabre\DAVACL\Plugin());
+$server->addPlugin(new Sabre\CalDAV\Plugin());
+$server->addPlugin(new Sabre\DAV\Sync\Plugin());
+$server->addPlugin(new Sabre\DAV\Sharing\Plugin());
+$server->addPlugin(new Sabre\CalDAV\SharingPlugin());
+$server->addPlugin(new Sabre\CalDAV\ICSExportPlugin());
+// other properties programs set on calendars (the Kolab calendar saves its "alarms" with the color and the name;
+// without a place for it, Sabre would refuse the whole change)
+$server->addPlugin(new Sabre\DAV\PropertyStorage\Plugin(new Sabre\DAV\PropertyStorage\Backend\PDO($pdo)));
+$server->exec();

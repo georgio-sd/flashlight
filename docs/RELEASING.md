@@ -92,6 +92,11 @@ named in the `Files` list and in `base.sh` (`pfa_tar`, `pma_tar`, `rc_tar`, `lar
 of each application is recorded in `/mnt/mailserver/versions` (`roundcube=`, `larry=`, `postfixadmin=`,
 `phpmyadmin=`).
 
+The calendar's two packages (`cal_tar`, `dav_tar` in `base.sh`, built as in
+[build/calendar.md](../build/calendar.md)) are different: they hold no user data, so every instance unpacks them
+again, and the schemas of their tables are brought up to date at every boot. They need no recipe and no record in
+`versions`; the upgrade backup has their files and databases anyway (`www/` and every database).
+
 An application is installed on the first install. On existing data, every new instance runs
 `upgrade-data app NAME PACKAGE` for each application. When the recorded package isn't the release's one, it:
 1. dumps the application's database (`db-<database>.sql.gz`) and moves its folder into
@@ -220,7 +225,10 @@ The release fixes what was done on `develop` and builds the bridge from the prev
    Outlook blocks; update them and the date in their headers.
 6. **Web applications.** Look for newer releases of Roundcube (and its skin Larry), PostfixAdmin and phpMyAdmin,
    above all security fixes. Take a newer one as in [Packages](#packages): its notes, the checksum, the recipe,
-   the test on a stand.
+   the test on a stand. The same for the calendar: Kolab's Roundcube plugins
+   (https://git.kolab.org/diffusion/RPK/, release tags) and SabreDAV (https://github.com/sabre-io/dav/releases);
+   both are rebuilt as in [build/calendar.md](../build/calendar.md), which also says what a newer Roundcube means
+   for them.
 7. **Rspamd package.** Instances install only the Rspamd package that comes with the release (`packages/`), never
    from Rspamd's repository: the repository keeps only its newest package, and bug-fix releases have changed what
    Flashlight relies on (4.3.0 stopped creating Rspamd's user, 4.3.1 moved the web interface settings). Keep the

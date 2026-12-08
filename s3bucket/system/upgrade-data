@@ -93,7 +93,7 @@ backup() {
   # (GNU tar applies --exclude only to the paths after it)
   tar czf $dir/files.tar.gz -C $efs \
     --exclude=www/webmail/temp --exclude=www/webmail/logs --exclude=www/admin/phpmyadmin/tmp \
-    --exclude=www/admin/padmin/templates_c \
+    --exclude=www/admin/padmin/templates_c --exclude=www/dav/logs \
     etc www root automation || return 1
   tar tzf $dir/files.tar.gz > /dev/null
 }
@@ -110,7 +110,7 @@ restore() {
   done
   rmdir $dir/restored
   # the folders that were not in the backup (temporary files, logs) go back where they were
-  for d in www/webmail/temp www/webmail/logs www/admin/phpmyadmin/tmp www/admin/padmin/templates_c; do
+  for d in www/webmail/temp www/webmail/logs www/admin/phpmyadmin/tmp www/admin/padmin/templates_c www/dav/logs; do
     [ -e $dir/failed/$d ] && [ ! -e $efs/$d ] && mv $dir/failed/$d $efs/$d
   done
   dbs=$(mariadb -N -B -u root -e 'SHOW DATABASES') || return 1

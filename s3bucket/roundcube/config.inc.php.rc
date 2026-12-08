@@ -32,7 +32,14 @@ $config['des_key'] = '{des_key}';
 $config['cipher_method'] = 'AES-256-CBC';
 
 // (markasjunk, the "Spam" and "Not spam" buttons, with the spam filter: base.sh fills it in)
-$config['plugins'] = ['acl', 'managesieve', 'userinfo'{AntispamPlugins}];
+// calendar: Kolab's calendar on Flashlight's CalDAV server; domain_directory: the "Colleagues" address book (the
+// mailboxes and aliases of the user's own domain). Without the calendar, in custom.inc.php:
+//   $config['plugins'] = array_values(array_diff($config['plugins'], ['calendar']));
+$config['plugins'] = ['acl', 'managesieve', 'userinfo'{AntispamPlugins}, 'calendar', 'domain_directory'];
+// the calendar's PHP libraries (they come with it, in the libkolab plugin's folder)
+if (is_file(__DIR__ . '/../plugins/libkolab/vendor/autoload.php')) {
+    require_once __DIR__ . '/../plugins/libkolab/vendor/autoload.php';
+}
 
 // Filters and vacation replies (Dovecot ManageSieve on localhost:4190)
 $config['managesieve_vacation'] = 1;

@@ -1,0 +1,220 @@
+<?php
+// Copyright 2020-2026 Samson (https://github.com/georgio-sd)
+// SPDX-License-Identifier: LicenseRef-PolyForm-Shield-1.0.0 (see LICENSE)
+// The address book of the domain_directory plugin: read-only, people and groups of one mail domain.
+class domain_directory_book extends rcube_addressbook
+{
+    public $primary_key = 'ID';
+    public $readonly = true;
+    public $groups = true;
+    public $coltypes = ['name' => ['limit' => 1], 'email' => ['limit' => 1]];
+
+    // standard role addresses aren't groups of people
+    private const ROLES = ['postmaster', 'abuse', 'hostmaster', 'webmaster', 'mailer-daemon', 'noreply', 'no-reply'];
+
+    private $db;
+    private $domain;
+    private $filter;
+    private $result;
+    private $people;
+    private $aliases;
+
+    public function __construct($db, string $user)
+    {
+        $this->db = $db;
+        $this->domain = strtolower((string) substr((string) strrchr($user, '@'), 1));
+        $this->ready = $this->domain !== '';
+    }
+
+    public function get_name()
+    {
+        return 'Colleagues (' . $this->domain . ')';
+    }
+
+    public function set_search_set($filter): void
+    {
+        $this->filter = $filter;
+    }
+
+    public function get_search_set()
+    {
+        return $this->filter;
+    }
+
+    public function reset(): void
+    {
+        $this->result = null;
+        $this->filter = null;
+    }
+
+    public function set_group($group_id)
+    {
+        $this->group_id = $group_id ?: null;
+    }
+
+    // address => name of the domain's active mailboxes
+    private function people(): array
+    {
+        if ($this->people === null) {
+            $this->people = [];
+            $res = $this->db->query('SELECT email, name FROM directory_mailbox WHERE domain = ? ORDER BY name, email',
+                $this->domain);
+            while ($res && ($row = $this->db->fetch_assoc($res))) {
+                $this->people[strtolower($row['email'])] = trim((string) $row['name']);
+            }
+        }
+        return $this->people;
+    }
+
+    // alias address => its recipients, for aliases with at least one recipient among the domain's mailboxes
+    private function aliases(): array
+    {
+        if ($this->aliases === null) {
+            $this->aliases = [];
+            $people = $this->people();
+            $res = $this->db->query('SELECT address, goto FROM directory_alias WHERE domain = ? ORDER BY address',
+                $this->domain);
+            while ($res && ($row = $this->db->fetch_assoc($res))) {
+                $address = strtolower($row['address']);
+                if (in_array(strstr($address, '@', true), self::ROLES)) {
+                    continue;
+                }
+                $members = array_values(array_unique(array_filter(array_map(
+                    fn($a) => strtolower(trim($a)), explode(',', (string) $row['goto'])))));
+                if (array_intersect($members, array_keys($people))) {
+                    $this->aliases[$address] = $members;
+                }
+            }
+        }
+        return $this->aliases;
+    }
+
+    private function record(string $email): array
+    {
+        $name = $this->people()[$email] ?? '';
+        return ['ID' => bin2hex($email), 'name' => $name !== '' ? $name : $email, 'email' => $email];
+    }
+
+    // the addresses in view: the group's recipients or all people, narrowed by the search
+    private function addresses(): array
+    {
+        $list = $this->group_id !== null
+            ? ($this->aliases()[(string) @hex2bin($this->group_id)] ?? [])
+            : array_keys($this->people());
+        if (is_array($this->filter) && isset($this->filter['ids'])) {
+            $list = array_values(array_intersect($list, $this->filter['ids']));
+        } elseif (is_array($this->filter) && $this->filter['value'] !== '') {
+            $list = array_values(array_filter($list, fn($email) => $this->matches($email)));
+        }
+        return $list;
+    }
+
+    private function matches(string $email): bool
+    {
+        $value = mb_strtolower($this->filter['value']);
+        $name = mb_strtolower($this->people()[$email] ?? '');
+        $mode = (int) $this->filter['mode'];
+        if ($mode & rcube_addressbook::SEARCH_STRICT) {
+            return $email === $value || $name === $value;
+        }
+        if ($mode & rcube_addressbook::SEARCH_PREFIX) {
+            foreach (array_merge([$email], preg_split('/\s+/', $name)) as $word) {
+                if ($word !== '' && strpos($word, $value) === 0) {
+                    return true;
+                }
+            }
+            return false;
+        }
+        return strpos($email, $value) !== false || strpos($name, $value) !== false;
+    }
+
+    public function list_records($cols = null, $subset = 0, $nocount = false)
+    {
+        $list = $this->addresses();
+        usort($list, fn($a, $b) => strcasecmp($this->record($a)['name'], $this->record($b)['name']));
+        $first = ($this->list_page - 1) * $this->page_size;
+        $length = $subset != 0 ? abs($subset) : $this->page_size;
+        if ($subset < 0) {
+            $first += $this->page_size - $length;
+        }
+        $this->result = new rcube_result_set(count($list), $first);
+        foreach (array_slice($list, $first, $length) as $email) {
+            $this->result->add($this->record($email));
+        }
+        return $this->result;
+    }
+
+    public function search($fields, $value, $mode = 0, $select = true, $nocount = false, $required = [])
+    {
+        if ($fields === $this->primary_key || $fields === [$this->primary_key]) {
+            $ids = is_array($value) ? $value : explode(self::SEPARATOR, (string) $value);
+            $this->filter = ['ids' => array_map(fn($id) => (string) @hex2bin($id), $ids)];
+        } else {
+            $value = is_array($value) ? implode(' ', array_filter($value)) : (string) $value;
+            $this->filter = ['value' => trim($value), 'mode' => (int) $mode];
+        }
+        return $select ? $this->list_records(null, 0, $nocount) : $this->count();
+    }
+
+    public function count()
+    {
+        return new rcube_result_set(count($this->addresses()), ($this->list_page - 1) * $this->page_size);
+    }
+
+    public function get_result()
+    {
+        return $this->result;
+    }
+
+    public function get_record($id, $assoc = false)
+    {
+        $email = (string) @hex2bin($id);
+        $known = isset($this->people()[$email]);
+        foreach ($this->aliases() as $members) {
+            $known = $known || in_array($email, $members);
+        }
+        if (!$known) {
+            return false;
+        }
+        $record = $this->record($email);
+        $this->result = new rcube_result_set(1);
+        $this->result->add($record);
+        return $assoc ? $record : $this->result;
+    }
+
+    public function list_groups($search = null, $mode = 0)
+    {
+        $groups = [];
+        foreach (array_keys($this->aliases()) as $address) {
+            if (is_string($search) && $search !== '') {
+                $search = mb_strtolower($search);
+                $hit = ($mode & rcube_addressbook::SEARCH_STRICT) ? $address === $search
+                    : (($mode & rcube_addressbook::SEARCH_PREFIX) ? strpos($address, $search) === 0
+                    : strpos($address, $search) !== false);
+                if (!$hit) {
+                    continue;
+                }
+            }
+            $groups[] = ['ID' => bin2hex($address), 'name' => $address];
+        }
+        return $groups;
+    }
+
+    public function get_group($group_id)
+    {
+        $address = (string) @hex2bin($group_id);
+        return isset($this->aliases()[$address]) ? ['ID' => $group_id, 'name' => $address] : null;
+    }
+
+    public function get_record_groups($id)
+    {
+        $email = (string) @hex2bin($id);
+        $groups = [];
+        foreach ($this->aliases() as $address => $members) {
+            if (in_array($email, $members)) {
+                $groups[bin2hex($address)] = $address;
+            }
+        }
+        return $groups;
+    }
+}
