@@ -83,6 +83,14 @@ class FlashlightPrincipals extends Sabre\DAVACL\PrincipalBackend\PDO
         }
     }
 
+    // an active mailbox (the webmail's directory view lists only those)
+    public function active_mailbox(string $email): bool
+    {
+        $mailbox = $this->pdo->prepare('SELECT 1 FROM roundcube.directory_mailbox WHERE email = ?');
+        $mailbox->execute([strtolower($email)]);
+        return (bool) $mailbox->fetchColumn();
+    }
+
     private function in_domain(?string $address): bool
     {
         return $this->domain !== null && $address !== null && strtolower((string) strrchr($address, '@')) === $this->domain;
@@ -94,14 +102,12 @@ class FlashlightPrincipals extends Sabre\DAVACL\PrincipalBackend\PDO
             return null;
         }
         $found = parent::findByUri($uri, $principalPrefix);
-        if ($found === null && stripos($uri, 'mailto:') === 0) {
+        // an active mailbox of the domain gets its principal and first calendar here when it has none yet (people
+        // search makes principals without a calendar): its first meeting or share needs them
+        if (stripos($uri, 'mailto:') === 0 && $this->active_mailbox(substr($uri, 7))) {
             $email = strtolower(substr($uri, 7));
-            $mailbox = $this->pdo->prepare('SELECT 1 FROM roundcube.directory_mailbox WHERE email = ?');
-            $mailbox->execute([$email]);
-            if ($mailbox->fetchColumn()) {
-                $this->provision($email);
-                $found = 'principals/' . $email;
-            }
+            $this->provision($email);
+            $found = 'principals/' . $email;
         }
         return $found !== null && $this->in_domain($found) ? $found : null;
     }
@@ -511,8 +517,9 @@ class FlashlightAuth extends Sabre\DAV\Auth\Backend\AbstractBasic
     }
 }
 
-// a person's busy times from their own calendars (events marked free and cancelled ones don't count)
-function freebusy(string $email, FlashlightAuth $auth, Sabre\CalDAV\Backend\PDO $calendars): void
+// a person's busy times from their own calendars (events marked free and cancelled ones don't count); an active
+// mailbox of the domain without a calendar yet has no events, so it is free (unknown would look like a wrong address)
+function freebusy(string $email, FlashlightAuth $auth, Sabre\CalDAV\Backend\PDO $calendars, FlashlightPrincipals $principals): void
 {
     [$ok, $principal] = $auth->check(Sabre\HTTP\Sapi::getRequest(), new Sabre\HTTP\Response());
     if (!$ok) {
@@ -523,8 +530,8 @@ function freebusy(string $email, FlashlightAuth $auth, Sabre\CalDAV\Backend\PDO 
     $user = substr($principal, strlen('principals/'));
     $email = strtolower(rawurldecode($email));
     $own = array_filter($calendars->getCalendarsForUser('principals/' . $email), fn($c) => ($c['share-access'] ?? 1) == 1);
-    // only people of the user's own mail domain who have a calendar
-    if (strrchr($email, '@') !== strrchr($user, '@') || !$own) {
+    // only people of the user's own mail domain who have a calendar or an active mailbox
+    if (strrchr($email, '@') !== strrchr($user, '@') || (!$own && !$principals->active_mailbox($email))) {
         http_response_code(404);
         return;
     }
@@ -556,7 +563,7 @@ $principals->calendars = $calendars;
 $auth = new FlashlightAuth($pdo, $calendars, $principals, $cfg['cache_key']);
 
 if (preg_match('#^/freebusy/([^/]+)\.ifb$#', $_SERVER['PATH_INFO'] ?? '', $m)) {
-    freebusy($m[1], $auth, $calendars);
+    freebusy($m[1], $auth, $calendars, $principals);
     exit;
 }
 
