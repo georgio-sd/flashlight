@@ -104,10 +104,58 @@ class FlashlightPrincipals extends Sabre\DAVACL\PrincipalBackend\PDO
         return $found !== null && $this->in_domain($found) ? $found : null;
     }
 
+    // Programs' people search (the iPad's "Invitees", for example) looks through all active mailboxes of the
+    // user's domain, by address and by name, not only those that have a principal already; a mailbox found gets
+    // its principal (named after the person; its calendar only comes with its first meeting or share)
     public function searchPrincipals($prefixPath, array $searchProperties, $test = 'allof')
     {
-        return array_values(array_filter(parent::searchPrincipals($prefixPath, $searchProperties, $test),
-            fn($uri) => $this->in_domain($uri)));
+        $found = array_filter(parent::searchPrincipals($prefixPath, $searchProperties, $test), fn($uri) => $this->in_domain($uri));
+        $values = array_filter(array_map(fn($v) => trim(preg_replace('/^mailto:/i', '', (string) $v)), $searchProperties), 'strlen');
+        if ($this->domain === null || $prefixPath !== 'principals' || !$values) {
+            return array_values($found);
+        }
+        $match = implode($test === 'anyof' ? ' OR ' : ' AND ', array_fill(0, count($values), '(email LIKE ? OR name LIKE ?)'));
+        $args = [substr($this->domain, 1)];
+        foreach ($values as $value) {
+            $like = '%' . addcslashes($value, '%_\\') . '%';
+            array_push($args, $like, $like);
+        }
+        $mailboxes = $this->pdo->prepare("SELECT email, name FROM roundcube.directory_mailbox WHERE domain = ? AND ($match)
+            ORDER BY name, email LIMIT 50");
+        $mailboxes->execute($args);
+        $add = $this->pdo->prepare('INSERT INTO principals (uri, email, displayname) VALUES (?, ?, ?)
+            ON DUPLICATE KEY UPDATE displayname = VALUES(displayname)');
+        foreach ($mailboxes->fetchAll(PDO::FETCH_ASSOC) as $mailbox) {
+            $email = strtolower($mailbox['email']);
+            $uri = 'principals/' . $email;
+            $add->execute([$uri, $email, trim((string) $mailbox['name']) !== '' ? trim($mailbox['name']) : $email]);
+            $found[] = $uri;
+        }
+        return array_values(array_unique($found));
+    }
+}
+
+// A person's principal (name and address) can be read by the signed-in people of the same mail domain, so that
+// programs can show the people their search finds (Sabre's default: only by the person itself)
+class FlashlightUserPrincipal extends Sabre\CalDAV\Principal\User
+{
+    public function getACL()
+    {
+        $acl = parent::getACL();
+        $domain = $this->principalBackend instanceof FlashlightPrincipals ? $this->principalBackend->domain : null;
+        $email = strtolower((string) ($this->principalProperties['{http://sabredav.org/ns}email-address'] ?? ''));
+        if ($domain !== null && $email !== '' && strtolower((string) strrchr($email, '@')) === $domain) {
+            $acl[] = ['privilege' => '{DAV:}read', 'principal' => '{DAV:}authenticated', 'protected' => true];
+        }
+        return $acl;
+    }
+}
+
+class FlashlightPrincipalCollection extends Sabre\CalDAV\Principal\Collection
+{
+    public function getChildForPrincipal(array $principalInfo)
+    {
+        return new FlashlightUserPrincipal($this->principalBackend, $principalInfo);
     }
 }
 
@@ -394,7 +442,7 @@ if (preg_match('#^/freebusy/([^/]+)\.ifb$#', $_SERVER['PATH_INFO'] ?? '', $m)) {
 }
 
 $server = new Sabre\DAV\Server([
-    new Sabre\CalDAV\Principal\Collection($principals),
+    new FlashlightPrincipalCollection($principals),
     new Sabre\CalDAV\CalendarRoot($principals, $calendars),
 ]);
 $server->setBaseUri('/dav/');
