@@ -7,12 +7,12 @@ mail server. The build host only needs PHP, so use a temporary EC2 instance, or 
 the script writes only to the folder it is given (the build changes nothing else there, except git, which is
 installed for it and removed after).
 
-Current build `fl2`, built 2026-12-07 on AlmaLinux 10.3 with PHP 8.3.37 and Composer 2.11.3:
+Current build `fl4`, built 2026-12-07 on AlmaLinux 10.3 with PHP 8.3.37 and Composer 2.11.3:
 
 | Package | Contents | SHA-256 |
 |---|---|---|
-| `roundcube-kolab-calendar-3.6.1-fl2.tar.gz` | Kolab's plugins calendar, libcalendaring and libkolab at release 3.6.1 (commit `ca804db0`) with our patches; their libraries in `libkolab/vendor/`; the compiled Elastic styles | `8171b7b4d3dc04cd5c9535cb3145a5545b8c08f13747b3c7b63168615103cac8` |
-| `sabredav-4.7.1-fl2.tar.gz` | `vendor/` of the CalDAV server: SabreDAV 4.7.1 and its libraries | `630689d3ced3b578a07c56c3151ae0703f5438815f3f737757255af01689b5c8` |
+| `roundcube-kolab-calendar-3.6.1-fl4.tar.gz` | Kolab's plugins calendar, libcalendaring and libkolab at release 3.6.1 (commit `ca804db0`) with our patches; their libraries in `libkolab/vendor/`; the compiled Elastic styles | `eb06804ae6fc86039bae05333a2183f52af4667278636a5f409659e5c20cc7a0` |
+| `sabredav-4.7.1-fl4.tar.gz` | `vendor/` of the CalDAV server: SabreDAV 4.7.1 and its libraries | `630689d3ced3b578a07c56c3151ae0703f5438815f3f737757255af01689b5c8` |
 
 Published in `packages/` of the release folder (`s3://flashlight-mail-server/vX.Y/packages/`). A rebuild from the
 same files gives the same archives (fixed owners, order and times), so the checksums show that a package is the
@@ -34,6 +34,13 @@ one this folder describes.
   - `04-shared-calendars-off.patch`: a calendar shared with the user appears in the list switched off (its
     events hidden until the user switches it on); the user's own calendars start switched on, as before. The
     user's choice is remembered as before.
+  - `05-refresh-active-calendars.patch`: the browser asks for changes every few minutes, and switches on a
+    calendar it gets a change for (meant for an event the user adds to a hidden calendar). The server answered
+    for every calendar (with the CalDAV driver, "active" is always true there), so a switched-off calendar came
+    back on when someone else changed it. Now it answers only for the calendars the user has switched on.
+  - `06-answer-styles.patch` (Elastic and Larry): Kolab drew a meeting waiting for the user's answer, a declined
+    one and a cancelled one alike (pale), and gave "maybe" no class at all. Now: waiting pale with a dashed frame
+    and an italic title, "maybe" hatched, declined pale and struck through, cancelled grey and struck through.
 - `kolab/`: the plugins' libraries: sabre/vobject 4.5.9 and PEAR HTTP_Request2 2.7.0 (with their dependencies).
   Left out on purpose: caxy/php-htmldiff (GPL 2.0) and lolli42/finediff, which only the event history needs, and
   the CalDAV driver has no history.
@@ -75,6 +82,6 @@ Upload them to `s3://flashlight-mail-server/vX.Y/packages/` and update their nam
 - **Roundcube**: when the release takes a newer Roundcube package, set `RC_TAR`, `RC_URL` and `RC_SHA256` in
   `build.sh` and rebuild: the styles are compiled against Roundcube's own sources.
 
-Raise `BUILD` (`fl2`, ...) for a rebuild of the same versions with other patches or libraries. Test a fresh
+Raise `BUILD` (`fl5`, ...) for a rebuild of the same versions with other patches or libraries. Test a fresh
 install and an instance replacement with the new packages: webmail calendar, a phone or Thunderbird over CalDAV,
 an invitation, sharing a calendar.

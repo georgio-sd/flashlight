@@ -864,8 +864,8 @@ EOF
 # address book of the user's domain (domain_directory). Their files hold no user data and come from the release at
 # every boot. Events and calendars live in the caldav database, the plugins' own tables in Roundcube's; the
 # schemas are brought up to date at every boot (what is there stays).
-cal_tar=roundcube-kolab-calendar-3.6.1-fl2.tar.gz
-dav_tar=sabredav-4.7.1-fl2.tar.gz
+cal_tar=roundcube-kolab-calendar-3.6.1-fl4.tar.gz
+dav_tar=sabredav-4.7.1-fl4.tar.gz
 rc_plugins=/var/www/webmail/plugins
 dav_dir=/var/www/dav
 cd ~

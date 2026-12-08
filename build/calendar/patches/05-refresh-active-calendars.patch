@@ -1,0 +1,16 @@
+diff --git a/plugins/calendar/calendar.php b/plugins/calendar/calendar.php
+index 136c360f..fd3e2ec2 100644
+--- a/plugins/calendar/calendar.php
++++ b/plugins/calendar/calendar.php
+@@ -1655,6 +1655,11 @@ $("#rcmfd_new_category").keypress(function(event) {
+         $counts = [];
+ 
+         foreach ($this->driver->list_calendars(calendar_driver::FILTER_ACTIVE) as $cal) {
++            // only the calendars the user has switched on: the browser switches on a calendar it gets changes for
++            if (empty($cal['active'])) {
++                continue;
++            }
++
+             $events = $this->driver->load_events(
+                 rcube_utils::get_input_value('start', rcube_utils::INPUT_GPC),
+                 rcube_utils::get_input_value('end', rcube_utils::INPUT_GPC),

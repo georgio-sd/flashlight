@@ -1,0 +1,107 @@
+diff --git a/plugins/calendar/drivers/caldav/caldav_calendar.php b/plugins/calendar/drivers/caldav/caldav_calendar.php
+index d84e351b..3c960d98 100644
+--- a/plugins/calendar/drivers/caldav/caldav_calendar.php
++++ b/plugins/calendar/drivers/caldav/caldav_calendar.php
+@@ -733,7 +733,8 @@ class caldav_calendar extends kolab_storage_dav_folder
+         }
+ 
+         if ($ns == 'other' || !$this->cal->rc->config->get('kolab_invitation_calendars')) {
+-            $record = caldav_driver::add_partstat_class($record, ['NEEDS-ACTION', 'DECLINED'], $this->get_owner());
++            // "maybe" (TENTATIVE) gets its class too, for its own look (patch 06)
++            $record = caldav_driver::add_partstat_class($record, ['NEEDS-ACTION', 'TENTATIVE', 'DECLINED'], $this->get_owner());
+ 
+             // Modify invitation status class name, when invitation calendars are disabled
+             // we'll use opacity only for declined/needs-action events
+diff --git a/plugins/calendar/skins/larry/calendar.css b/plugins/calendar/skins/larry/calendar.css
+index 75ab4ce7..a0bcdfe3 100644
+--- a/plugins/calendar/skins/larry/calendar.css
++++ b/plugins/calendar/skins/larry/calendar.css
+@@ -1886,13 +1886,36 @@ a.dropdown-link:after {
+ 	box-shadow: 0 0 2px 3px rgba(71,135,177, 0.6);
+ }
+ 
+-.fc-needs-action,
++/* Each answer and a cancelled meeting look different: waiting for the user's answer pale with a dashed frame and
++   an italic title, "maybe" hatched, declined pale and struck through, cancelled grey and struck through */
++.fc-needs-action {
++	opacity: 0.6;
++	border: 2px dashed rgba(0, 0, 0, .45) !important;
++}
++
++.fc-needs-action .fc-title {
++	font-style: italic;
++}
++
++.fc-tentative {
++	background-image: repeating-linear-gradient(-45deg, rgba(255, 255, 255, .4) 0, rgba(255, 255, 255, .4) 4px,
++		transparent 4px, transparent 8px) !important;
++}
++
+ .fc-declined,
+ .cal-event-status-cancelled {
+ 	opacity: 0.6;
+ }
+ 
+-.cal-event-status-cancelled .fc-title {
++.cal-event-status-cancelled {
++	background-color: #9e9e9e !important;
++	border-color: #9e9e9e !important;
++}
++
++.fc-declined .fc-title,
++.cal-event-status-cancelled .fc-title,
++.fc-list-view tr.fc-declined .fc-list-item-title,
++.fc-list-view tr.cal-event-status-cancelled .fc-list-item-title {
+ 	text-decoration: line-through;
+ }
+ 
+diff --git a/plugins/libkolab/skins/elastic/include/calendar.less b/plugins/libkolab/skins/elastic/include/calendar.less
+index 791735bf..315d0a0b 100644
+--- a/plugins/libkolab/skins/elastic/include/calendar.less
++++ b/plugins/libkolab/skins/elastic/include/calendar.less
+@@ -368,10 +368,43 @@ fieldset.categories .input-group {
+         }
+     }
+ 
+-    .fc-needs-action,
+-    .fc-declined,
++    // Each answer and a cancelled meeting look different: waiting for the user's answer pale with a dashed frame and
++    // an italic title, "maybe" hatched, declined pale and struck through, cancelled grey and struck through
++    .fc-needs-action {
++        opacity: 0.6;
++        border: 2px dashed rgba(0, 0, 0, .45) !important;
++
++        .fc-title {
++            font-style: italic;
++        }
++    }
++
++    .fc-tentative {
++        background-image: repeating-linear-gradient(-45deg, rgba(255, 255, 255, .4) 0, rgba(255, 255, 255, .4) 4px,
++            transparent 4px, transparent 8px) !important;
++    }
++
++    .fc-declined {
++        opacity: 0.6;
++
++        .fc-title {
++            text-decoration: line-through;
++        }
++    }
++
+     .cal-event-status-cancelled {
+         opacity: 0.6;
++        background-color: #9e9e9e !important;
++        border-color: #9e9e9e !important;
++
++        .fc-title {
++            text-decoration: line-through;
++        }
++    }
++
++    .fc-list-view tr.fc-declined .fc-list-item-title,
++    .fc-list-view tr.cal-event-status-cancelled .fc-list-item-title {
++        text-decoration: line-through;
+     }
+ 
+     .fc-time i {
