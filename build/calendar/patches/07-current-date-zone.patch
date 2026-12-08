@@ -1,0 +1,46 @@
+diff --git a/plugins/calendar/calendar_ui.js b/plugins/calendar/calendar_ui.js
+index 018d7fc7..31351c23 100644
+--- a/plugins/calendar/calendar_ui.js
++++ b/plugins/calendar/calendar_ui.js
+@@ -182,6 +182,14 @@ function rcube_calendar_ui(settings)
+ 
+     /***  private methods  ***/
+ 
++    // the date the big calendar shows, as a date of the browser's time zone: with timezone false FullCalendar keeps
++    // its dates without a zone (as UTC inside), so its toDate() gave the evening before west of UTC
++    var fc_current_date = function()
++    {
++      var d = fc.fullCalendar('getDate');
++      return new Date(d.year(), d.month(), d.date(), d.hours(), d.minutes());
++    };
++
+     // same as str.split(delimiter) but it ignores delimiters within quoted strings
+     var explode_quoted_string = function(str, delimiter)
+     {
+@@ -2861,7 +2869,7 @@ function rcube_calendar_ui(settings)
+     this.print_calendars = function(view)
+     {
+       if (!view) view = fc.fullCalendar('getView').name;
+-      var date = fc.fullCalendar('getDate').toDate();
++      var date = fc_current_date();
+ 
+       rcmail.open_window(rcmail.url('print', {
+           view: view,
+@@ -2875,7 +2883,7 @@ function rcube_calendar_ui(settings)
+     this.add_event = function(templ) {
+       if (this.selected_calendar) {
+         var now = new Date();
+-        var date = fc.fullCalendar('getDate').toDate();
++        var date = fc_current_date();
+         date.setHours(now.getHours()+1);
+         date.setMinutes(0);
+         var end = new Date(date.getTime());
+@@ -3808,7 +3816,7 @@ function rcube_calendar_ui(settings)
+         $('#agendaoptions')[view.name == 'list' ? 'show' : 'hide']();
+ 
+         if (minical) {
+-          window.setTimeout(function(){ minical.datepicker('setDate', fc.fullCalendar('getDate').toDate()); }, exec_deferred);
++          window.setTimeout(function(){ minical.datepicker('setDate', fc_current_date()); }, exec_deferred);
+           if (view.name != current_view)
+             me.view_resize();
+           current_view = view.name;

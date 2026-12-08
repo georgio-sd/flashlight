@@ -7,12 +7,12 @@ mail server. The build host only needs PHP, so use a temporary EC2 instance, or 
 the script writes only to the folder it is given (the build changes nothing else there, except git, which is
 installed for it and removed after).
 
-Current build `fl4`, built 2026-12-07 on AlmaLinux 10.3 with PHP 8.3.37 and Composer 2.11.3:
+Current build `fl5`, built 2026-12-08 on AlmaLinux 10.3 with PHP 8.3.37 and Composer 2.11.3:
 
 | Package | Contents | SHA-256 |
 |---|---|---|
-| `roundcube-kolab-calendar-3.6.1-fl4.tar.gz` | Kolab's plugins calendar, libcalendaring and libkolab at release 3.6.1 (commit `ca804db0`) with our patches; their libraries in `libkolab/vendor/`; the compiled Elastic styles | `eb06804ae6fc86039bae05333a2183f52af4667278636a5f409659e5c20cc7a0` |
-| `sabredav-4.7.1-fl4.tar.gz` | `vendor/` of the CalDAV server: SabreDAV 4.7.1 and its libraries | `630689d3ced3b578a07c56c3151ae0703f5438815f3f737757255af01689b5c8` |
+| `roundcube-kolab-calendar-3.6.1-fl5.tar.gz` | Kolab's plugins calendar, libcalendaring and libkolab at release 3.6.1 (commit `ca804db0`) with our patches; their libraries in `libkolab/vendor/`; the compiled Elastic styles | `1e004344667182aa42012bdba47f7f35b678bc61fc02f4c36b9d70833a3fca4e` |
+| `sabredav-4.7.1-fl5.tar.gz` | `vendor/` of the CalDAV server: SabreDAV 4.7.1 and its libraries | `630689d3ced3b578a07c56c3151ae0703f5438815f3f737757255af01689b5c8` |
 
 Published in `packages/` of the release folder (`s3://flashlight-mail-server/vX.Y/packages/`). A rebuild from the
 same files gives the same archives (fixed owners, order and times), so the checksums show that a package is the
@@ -41,6 +41,10 @@ one this folder describes.
   - `06-answer-styles.patch` (Elastic and Larry): Kolab drew a meeting waiting for the user's answer, a declined
     one and a cancelled one alike (pale), and gave "maybe" no class at all. Now: waiting pale with a dashed frame
     and an italic title, "maybe" hatched, declined pale and struck through, cancelled grey and struck through.
+  - `07-current-date-zone.patch`: the calendar keeps its dates without a time zone (as UTC inside) and turned the
+    shown date into the browser's time as UTC midnight, which is the evening before west of UTC. So the small
+    calendar jumped to the day before after a click that changed the week, "Create" in the day view could open
+    the day before and printing could take the week before. Now the date is taken as shown.
 - `kolab/`: the plugins' libraries: sabre/vobject 4.5.9 and PEAR HTTP_Request2 2.7.0 (with their dependencies).
   Left out on purpose: caxy/php-htmldiff (GPL 2.0) and lolli42/finediff, which only the event history needs, and
   the CalDAV driver has no history.
