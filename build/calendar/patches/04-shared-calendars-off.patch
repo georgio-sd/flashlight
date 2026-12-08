@@ -1,0 +1,15 @@
+diff --git a/plugins/calendar/drivers/caldav/caldav_driver.php b/plugins/calendar/drivers/caldav/caldav_driver.php
+index 79db6a5d..1b57a254 100644
+--- a/plugins/calendar/drivers/caldav/caldav_driver.php
++++ b/plugins/calendar/drivers/caldav/caldav_driver.php
+@@ -131,7 +131,9 @@ class caldav_driver extends kolab_driver
+             'color'     => $cal->get_color(),
+             'editable'  => $cal->editable,
+             'group'     => $is_user ? 'other user' : $cal->get_namespace(), // @phpstan-ignore-line
+-            'active'    => !isset($prefs[$cal->id]['active']) || !empty($prefs[$cal->id]['active']),
++            // the user's own calendars start switched on, calendars shared with the user switched off
++            'active'    => isset($prefs[$cal->id]['active']) ? !empty($prefs[$cal->id]['active'])
++                : $cal->get_namespace() == 'personal',
+             'owner'     => $cal->get_owner(),
+             'removable' => !$cal->default,
+             // extras to hide some elements in the UI

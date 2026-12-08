@@ -1,0 +1,9 @@
+{
+    "require": {
+        "sabre/vobject": "4.5.9",
+        "pear/http_request2": "2.7.0"
+    },
+    "config": {
+        "platform": {"php": "8.3.0"}
+    }
+}

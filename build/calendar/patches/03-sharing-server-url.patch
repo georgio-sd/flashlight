@@ -1,0 +1,23 @@
+diff --git a/plugins/libkolab/lib/kolab_dav_sharing.php b/plugins/libkolab/lib/kolab_dav_sharing.php
+index 8d1a69c3..a5c7f08f 100644
+--- a/plugins/libkolab/lib/kolab_dav_sharing.php
++++ b/plugins/libkolab/lib/kolab_dav_sharing.php
+@@ -448,6 +448,18 @@ class kolab_dav_sharing
+         if (strpos($id, '?')) {
+             [$server_url, $folder_href] = explode('?', $id, 2);
+ 
++            // The identifier comes from the browser, and the request below carries the user's password:
++            // only a DAV server of this installation's own configuration is accepted
++            $rcmail = rcmail::get_instance();
++            $servers = array_filter([
++                $rcmail->config->get('calendar_caldav_server'),
++                $rcmail->config->get('tasklist_caldav_server'),
++                $rcmail->config->get('kolab_addressbook_carddav_server'),
++            ]);
++            if (!in_array(unslashify($server_url), array_map('unslashify', $servers), true)) {
++                return null;
++            }
++
+             $dav = new kolab_dav_client($server_url);
+             $props = $dav->folderInfo($folder_href);
+ 
