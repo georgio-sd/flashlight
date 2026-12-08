@@ -898,6 +898,7 @@ secret_step set up the CalDAV database user and the key of the CalDAV sign-in ca
 if ! caldav_db_password=$(/usr/local/sbin/secrets get caldav_db_password 2> /dev/null); then
   caldav_db_password=$(pwgen 32 1)
   /usr/local/sbin/secrets set caldav_db_password "$caldav_db_password"
+  printf "MariaDB\n   login: caldav\n   password: $caldav_db_password\n\n" >> /root/credentials
 fi
 if ! caldav_cache_key=$(/usr/local/sbin/secrets get caldav_cache_key 2> /dev/null); then
   caldav_cache_key=$(pwgen 32 1)
