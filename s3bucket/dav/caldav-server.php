@@ -18,6 +18,8 @@
 // - Meetings are scheduled by the server (RFC 6638): invited people of the domain find a meeting in their calendar
 //   at once, waiting for their answer; the answers update the organizer's meeting. A mailbox that never signed in
 //   gets its calendar when it is first invited. Copies in the users' scheduling inboxes go after 30 days.
+//   A change of a meeting's time sets the answers back to "waiting", and the organizer's change made on a phone
+//   that hadn't synced the latest answers yet is taken with those answers (logs/meetings.log).
 // - Changes made in mail programs and phones reach people outside the domain by letter (iMIP), sent with the
 //   user's own sign-in on port 587 (logs/imip.log); the webmail sends its own letters.
 // - /dav/freebusy/<address>.ifb gives a person's busy times, without titles, to users of the same domain (the
@@ -282,6 +284,219 @@ class FlashlightImip
     }
 }
 
+// The organizer's changes to a meeting, made in programs that don't keep up with the answers:
+// - A program saves a change only to the version of the meeting it has (If-Match); if answers came in since then,
+//   Sabre refuses it (412) and DAVx5 (Android) then drops the change and keeps the server's version. It syncs only
+//   every 15 minutes, so a change made on the phone soon after someone answered was lost. When only answers
+//   changed the meeting since the program's version (the server remembers each version an answer made, table
+//   flashlight_answer_versions), the change is taken, with those answers copied into it. Other changes in
+//   between (from another device, for example) still refuse it: they would be lost.
+// - A change of a meeting's time or repetition sets the attendees' answers back to "waiting" (the webmail and
+//   Apple's programs do it themselves, Android's calendar doesn't): they answer again for the new time.
+// The program gets no ETag for a meeting changed here, so it downloads it again. Each case: logs/meetings.log.
+class FlashlightMeetings
+{
+    // the paths whose change is taken although the program's version is older (before_put -> change)
+    private static array $merge = [];
+    // the organizer's meeting before an answer is written into it: [object id, etag], by UID and organizer
+    private static array $before = [];
+
+    public function __construct(private PDO $pdo, private Sabre\DAV\Server $server)
+    {
+    }
+
+    // before Sabre delivers an answer to the organizer: the version of the organizer's meeting
+    public function answer_before(Sabre\VObject\ITip\Message $message): void
+    {
+        if (strtoupper((string) $message->method) !== 'REPLY' || stripos((string) $message->recipient, 'mailto:') !== 0) {
+            return;
+        }
+        $object = $this->pdo->prepare('SELECT o.id, o.etag FROM calendarobjects o
+            JOIN calendarinstances i ON i.calendarid = o.calendarid AND i.access = 1
+            JOIN principals p ON p.uri = i.principaluri
+            WHERE p.email = ? AND o.uid = ? LIMIT 1');
+        $object->execute([strtolower(substr($message->recipient, 7)), (string) $message->uid]);
+        self::$before[$message->uid . ' ' . $message->recipient] = $object->fetch(PDO::FETCH_NUM) ?: null;
+    }
+
+    // after it: the version the answer made
+    public function answer_after(Sabre\VObject\ITip\Message $message): void
+    {
+        $key = $message->uid . ' ' . $message->recipient;
+        $before = self::$before[$key] ?? null;
+        unset(self::$before[$key]);
+        if (!$before || strncmp((string) $message->scheduleStatus, '1.2', 3) !== 0) {
+            return;
+        }
+        $etag = $this->pdo->prepare('SELECT etag FROM calendarobjects WHERE id = ?');
+        $etag->execute([$before[0]]);
+        $after = $etag->fetchColumn();
+        if ($after !== false && $after !== $before[1]) {
+            $this->pdo->prepare('REPLACE INTO flashlight_answer_versions (object_id, etag_before, etag_after, created)
+                VALUES (?, ?, ?, ?)')->execute([$before[0], $before[1], $after, time()]);
+        }
+    }
+
+    // a change to an older version of an event: taken if only answers came in since that version (and the meeting
+    // has the same occurrences of its own on both sides)
+    public function before_put(RequestInterface $request, ResponseInterface $response): void
+    {
+        $sent = trim((string) $request->getHeader('If-Match'));
+        $path = $request->getPath();
+        if ($sent === '' || $sent === '*' || str_contains($sent, ',') || !$this->server->tree->nodeExists($path)) {
+            return;
+        }
+        $node = $this->server->tree->getNodeForPath($path);
+        if (!$node instanceof Sabre\CalDAV\ICalendarObject) {
+            return;
+        }
+        [$parentPath, $name] = Sabre\Uri\split($path);
+        $calendar = $this->server->tree->getNodeForPath($parentPath);
+        $current = trim((string) $node->getETag(), '"');
+        $sent = trim($sent, '"');
+        if (!$calendar instanceof Sabre\CalDAV\SharedCalendar || $sent === $current) {
+            return;
+        }
+        $id = $this->pdo->prepare('SELECT id FROM calendarobjects WHERE calendarid = ? AND uri = ?');
+        $id->execute([(int) substr($calendar->getShareResourceUri(), strlen('/ns/share/')), $name]);
+        $id = $id->fetchColumn();
+        $next = $this->pdo->prepare('SELECT etag_after FROM flashlight_answer_versions WHERE object_id = ? AND etag_before = ?');
+        for ($etag = $sent, $steps = 0; $etag !== $current; $steps++) {
+            $next->execute([$id, $etag]);
+            $etag = $next->fetchColumn();
+            if ($etag === false || $steps > 100) {
+                return;
+            }
+        }
+        $body = $request->getBodyAsString();
+        $request->setBody($body);
+        try {
+            $mine = Sabre\VObject\Reader::read($body);
+            $theirs = Sabre\VObject\Reader::read($node->get());
+        } catch (Throwable $e) {
+            return;
+        }
+        if (self::occurrences($mine) !== self::occurrences($theirs)) {
+            return;
+        }
+        $request->setHeader('If-Match', '"' . $current . '"');
+        self::$merge[$path] = true;
+    }
+
+    // the organizer's change, before Sabre sends it to the attendees (its listener runs at 100)
+    public function change(RequestInterface $request, ResponseInterface $response, Sabre\VObject\Component\VCalendar $vCal,
+        $calendarPath, &$modified, $isNew): void
+    {
+        $path = $request->getPath();
+        $merge = isset(self::$merge[$path]);
+        unset(self::$merge[$path]);
+        if ($isNew) {
+            return;
+        }
+        $owner = strtolower(substr((string) $this->server->tree->getNodeForPath($calendarPath)->getOwner(), strlen('principals/')));
+        $old = Sabre\VObject\Reader::read($this->server->tree->getNodeForPath($path)->get());
+        $reset = $kept = [];
+        foreach ($vCal->select('VEVENT') as $event) {
+            if (!isset($event->ORGANIZER) || self::address($event->ORGANIZER) !== $owner || !$was = self::same($old, $event)) {
+                continue;
+            }
+            if (self::when($event) !== self::when($was)) {
+                foreach ($event->select('ATTENDEE') as $attendee) {
+                    if (self::address($attendee) !== $owner && strtoupper((string) ($attendee['PARTSTAT'] ?? 'NEEDS-ACTION')) !== 'NEEDS-ACTION') {
+                        $attendee['PARTSTAT'] = 'NEEDS-ACTION';
+                        $attendee['RSVP'] = 'TRUE';
+                        $reset[] = self::address($attendee);
+                    }
+                }
+            } elseif ($merge) {
+                $answers = [];
+                foreach ($was->select('ATTENDEE') as $attendee) {
+                    $answers[self::address($attendee)] = strtoupper((string) ($attendee['PARTSTAT'] ?? ''));
+                }
+                foreach ($event->select('ATTENDEE') as $attendee) {
+                    $answer = $answers[self::address($attendee)] ?? '';
+                    if (self::address($attendee) !== $owner && $answer !== ''
+                        && $answer !== strtoupper((string) ($attendee['PARTSTAT'] ?? ''))) {
+                        $attendee['PARTSTAT'] = $answer;
+                        $kept[] = self::address($attendee);
+                    }
+                }
+            }
+        }
+        $old->destroy();
+        if ($reset || $kept) {
+            $modified = true;
+        }
+        if ($reset || $kept || $merge) {
+            $summary = preg_replace('/[^\x20-\x7e]/', '?', substr((string) ($vCal->VEVENT->SUMMARY ?? ''), 0, 60));
+            $what = array_filter([$merge ? 'change to an older version taken' : '',
+                $kept ? 'answers kept: ' . implode(', ', array_unique($kept)) : '',
+                $reset ? 'new time, answers back to waiting: ' . implode(', ', array_unique($reset)) : '']);
+            @file_put_contents(__DIR__ . '/logs/meetings.log', sprintf("%s %s by %s: %s\n", date('Y-m-d H:i:s'),
+                $summary, FlashlightImip::$login[0] ?? '-', implode('; ', $what)), FILE_APPEND | LOCK_EX);
+        }
+    }
+
+    private static function address($property): string
+    {
+        return strtolower(preg_replace('/^mailto:/i', '', trim((string) $property)));
+    }
+
+    // an event's own occurrence key: its RECURRENCE-ID, or '' for the event itself
+    private static function key(Sabre\VObject\Component $event): string
+    {
+        return isset($event->{'RECURRENCE-ID'}) ? (string) $event->{'RECURRENCE-ID'}->getDateTime()->getTimestamp() : '';
+    }
+
+    private static function occurrences(Sabre\VObject\Document $calendar): array
+    {
+        $keys = array_map([self::class, 'key'], $calendar->select('VEVENT'));
+        sort($keys);
+        return $keys;
+    }
+
+    // the same event (or the same changed occurrence) in another version of the meeting
+    private static function same(Sabre\VObject\Document $calendar, Sabre\VObject\Component $event): ?Sabre\VObject\Component
+    {
+        foreach ($calendar->select('VEVENT') as $other) {
+            if (self::key($other) === self::key($event)) {
+                return $other;
+            }
+        }
+        return null;
+    }
+
+    // an event's time and repetition, compared as moments (a program may write the same time another way)
+    private static function when(Sabre\VObject\Component $event): string
+    {
+        if (!isset($event->DTSTART)) {
+            return '';
+        }
+        $start = $event->DTSTART->getDateTime();
+        if (isset($event->DTEND)) {
+            $end = $event->DTEND->getDateTime();
+        } elseif (isset($event->DURATION)) {
+            $end = $start->add(Sabre\VObject\DateTimeParser::parseDuration((string) $event->DURATION));
+        } else {
+            $end = $event->DTSTART->hasTime() ? $start : $start->modify('+1 day');
+        }
+        $rule = isset($event->RRULE) ? $event->RRULE->getParts() : [];
+        ksort($rule);
+        $dates = [];
+        foreach (['RDATE', 'EXDATE'] as $name) {
+            $list = [];
+            foreach ($event->select($name) as $property) {
+                foreach ($property->getDateTimes() as $date) {
+                    $list[] = $date->getTimestamp();
+                }
+            }
+            sort($list);
+            $dates[$name] = $list;
+        }
+        return json_encode([$start->getTimestamp(), $event->DTSTART->hasTime(), $end->getTimestamp(), $rule, $dates]);
+    }
+}
+
 // Calendar names. A calendar without a name of its own (NULL in the database) is named after its owner when it
 // is shown: the user's first calendar, and a calendar shared with the user that the user didn't rename. The owner's
 // name comes from PostfixAdmin (the mailbox's "Name", through the view roundcube.directory_mailbox), so a changed
@@ -434,6 +649,8 @@ class FlashlightAuth extends Sabre\DAV\Auth\Backend\AbstractBasic
         // in the calendar); only Apple's programs read and remove them, so older ones go after 30 days
         $this->pdo->prepare('DELETE FROM schedulingobjects WHERE principaluri = ? AND lastmodified < ?')
             ->execute([$uri, time() - 30 * 86400]);
+        // the versions answers made (FlashlightMeetings): a program is weeks behind at most
+        $this->pdo->prepare('DELETE FROM flashlight_answer_versions WHERE created < ?')->execute([time() - 30 * 86400]);
         return true;
     }
 
@@ -624,6 +841,13 @@ $server->on('schedule', function (Sabre\VObject\ITip\Message $message) use ($pdo
 }, 110);
 // people the server couldn't deliver to get a letter (FlashlightImip)
 $server->on('schedule', [FlashlightImip::class, 'schedule'], 120);
+// the organizer's changes in programs that don't keep up with the answers (FlashlightMeetings): after the sign-in
+// and the access check (10, 20), and before Sabre sends a change (100) or delivers an answer (100)
+$meetings = new FlashlightMeetings($pdo, $server);
+$server->on('beforeMethod:PUT', [$meetings, 'before_put']);
+$server->on('calendarObjectChange', [$meetings, 'change'], 90);
+$server->on('schedule', [$meetings, 'answer_before'], 90);
+$server->on('schedule', [$meetings, 'answer_after'], 115);
 $server->addPlugin(new Sabre\DAV\Sync\Plugin());
 $server->addPlugin(new Sabre\DAV\Sharing\Plugin());
 $server->addPlugin(new Sabre\CalDAV\SharingPlugin());

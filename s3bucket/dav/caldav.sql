@@ -113,6 +113,16 @@ CREATE TABLE IF NOT EXISTS flashlight_shares_colored (
     instance_id INTEGER UNSIGNED NOT NULL PRIMARY KEY
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
+-- caldav-server.php: each version of an organizer's meeting that an attendee's answer made (the version before ->
+-- after), so a phone's change to a version from before those answers can still be taken; kept 30 days
+CREATE TABLE IF NOT EXISTS flashlight_answer_versions (
+    object_id INTEGER UNSIGNED NOT NULL,
+    etag_before VARBINARY(32) NOT NULL,
+    etag_after VARBINARY(32) NOT NULL,
+    created INT UNSIGNED NOT NULL,
+    PRIMARY KEY (object_id, etag_before)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
 -- caldav-server.php: a good password check is remembered for a few minutes (an HMAC, never the password)
 CREATE TABLE IF NOT EXISTS flashlight_auth_cache (
     username VARBINARY(255) NOT NULL PRIMARY KEY,
