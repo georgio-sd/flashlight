@@ -1,0 +1,116 @@
+diff --git a/plugins/calendar/calendar.php b/plugins/calendar/calendar.php
+index fd3e2ec2..277c7be5 100644
+--- a/plugins/calendar/calendar.php
++++ b/plugins/calendar/calendar.php
+@@ -1212,7 +1212,7 @@ $("#rcmfd_new_category").keypress(function(event) {
+                         }
+                     }
+ 
+-                    if ($event['_savemode'] == 'future' && $event['id'] != $old['id']) {
++                    if (($event['_savemode'] ?? null) == 'future' && $event['id'] != $old['id']) {
+                         $old['thisandfuture'] = true;
+                     }
+ 
+@@ -1253,13 +1253,13 @@ $("#rcmfd_new_category").keypress(function(event) {
+                 $itip_sending  = $this->rc->config->get('calendar_itip_send_option', $this->defaults['calendar_itip_send_option']);
+                 $status        = rcube_utils::get_input_value('status', rcube_utils::INPUT_POST);
+                 $attendees     = rcube_utils::get_input_value('attendees', rcube_utils::INPUT_POST);
+-                $reply_comment = $event['comment'];
++                $reply_comment = $event['comment'] ?? null;
+ 
+                 $this->write_preprocess($event, 'edit');
+                 $ev = $this->driver->get_event($event);
+-                $ev['attendees'] = $event['attendees'];
+-                $ev['free_busy'] = $event['free_busy'];
+-                $ev['_savemode'] = $event['_savemode'];
++                $ev['attendees'] = $event['attendees'] ?? [];
++                $ev['free_busy'] = $event['free_busy'] ?? null;
++                $ev['_savemode'] = $event['_savemode'] ?? null;
+                 $ev['comment']   = $reply_comment;
+ 
+                 // send invitation to delegatee + add it as attendee
+@@ -1276,9 +1276,9 @@ $("#rcmfd_new_category").keypress(function(event) {
+                 // compose a list of attendees affected by this change
+                 $updated_attendees = array_filter(array_map(
+                     function ($j) use ($event) {
+-                        return $event['attendees'][$j];
++                        return $event['attendees'][$j] ?? null;
+                     },
+-                    $attendees
++                    (array) $attendees
+                 ));
+ 
+                 if ($success = $this->driver->edit_rsvp($event, $status, $updated_attendees)) {
+@@ -2523,7 +2523,7 @@ $("#rcmfd_new_category").keypress(function(event) {
+             }
+ 
+             // skip if this attendee has delegated and set RSVP=FALSE
+-            if ($attendee['status'] == 'DELEGATED' && $attendee['rsvp'] === false) {
++            if (($attendee['status'] ?? null) == 'DELEGATED' && ($attendee['rsvp'] ?? null) === false) {
+                 continue;
+             }
+ 
+@@ -2548,7 +2548,7 @@ $("#rcmfd_new_category").keypress(function(event) {
+         // send CANCEL message to removed attendees
+         if (!empty($old['attendees'])) {
+             foreach ($old['attendees'] as $attendee) {
+-                if ($attendee['role'] == 'ORGANIZER'
++                if (($attendee['role'] ?? null) == 'ORGANIZER'
+                     || empty($attendee['email'])
+                     || in_array(strtolower($attendee['email']), $current)
+                 ) {
+diff --git a/plugins/libcalendaring/lib/libcalendaring_itip.php b/plugins/libcalendaring/lib/libcalendaring_itip.php
+index 94e8b056..910033a2 100644
+--- a/plugins/libcalendaring/lib/libcalendaring_itip.php
++++ b/plugins/libcalendaring/lib/libcalendaring_itip.php
+@@ -271,8 +271,8 @@ class libcalendaring_itip
+         // Set SENT-BY property if the sender is not the organizer
+         if ($method == 'CANCEL' || $method == 'REQUEST') {
+             foreach ((array)$event['attendees'] as $idx => $attendee) {
+-                if ($attendee['role'] == 'ORGANIZER'
+-                    && $attendee['email']
++                if (($attendee['role'] ?? null) == 'ORGANIZER'
++                    && !empty($attendee['email'])
+                     && strcasecmp($attendee['email'], $from) != 0
+                     && strcasecmp($attendee['email'], $from_utf) != 0
+                 ) {
+@@ -483,7 +483,7 @@ class libcalendaring_itip
+                 $listed = false;
+ 
+                 foreach ($existing['attendees'] as $attendee) {
+-                    if ($attendee['role'] != 'ORGANIZER' && strcasecmp($attendee['email'], $event['attendee']) == 0) {
++                    if (($attendee['role'] ?? null) != 'ORGANIZER' && strcasecmp($attendee['email'] ?? '', $event['attendee']) == 0) {
+                         $status_lc = strtolower($status);
+                         if (in_array($status_lc, $this->rsvp_status)) {
+                             $delegatee = !empty($event['delegated-to']) ? $event['delegated-to']
+@@ -498,7 +498,7 @@ class libcalendaring_itip
+                             );
+                         }
+ 
+-                        $action = $attendee['status'] == $status || !$latest ? '' : 'update';
++                        $action = ($attendee['status'] ?? null) == $status || !$latest ? '' : 'update';
+                         $listed = true;
+                         break;
+                     }
+diff --git a/plugins/libcalendaring/libcalendaring.php b/plugins/libcalendaring/libcalendaring.php
+index f5889737..5f45e344 100644
+--- a/plugins/libcalendaring/libcalendaring.php
++++ b/plugins/libcalendaring/libcalendaring.php
+@@ -1263,7 +1263,7 @@ class libcalendaring extends rcube_plugin
+         $imap = $this->rc->get_storage();
+         $imap->set_folder($mbox);
+ 
+-        [$mime_id, $index] = explode(':', $mime_id);
++        [$mime_id, $index] = array_pad(explode(':', $mime_id, 2), 2, null);
+ 
+         $part    = $imap->get_message_part($uid, $mime_id);
+         $headers = $imap->get_message_headers($uid);
+@@ -1278,7 +1278,7 @@ class libcalendaring extends rcube_plugin
+         }
+ 
+         // successfully parsed events/tasks?
+-        if (!empty($objects) && ($object = $objects[$index]) && (!$type || $object['_type'] == $type)) {
++        if (!empty($objects) && ($object = $objects[$index] ?? null) && (!$type || $object['_type'] == $type)) {
+             if ($parser->method) {
+                 $object['_method'] = $parser->method;
+             }

@@ -7,12 +7,12 @@ mail server. The build host only needs PHP, so use a temporary EC2 instance, or 
 the script writes only to the folder it is given (the build changes nothing else there, except git, which is
 installed for it and removed after).
 
-Current build `fl5`, built 2026-12-08 on AlmaLinux 10.3 with PHP 8.3.37 and Composer 2.11.3:
+Current build `fl6`, built 2026-12-08 on AlmaLinux 10.3 with PHP 8.3.37 and Composer 2.11.3:
 
 | Package | Contents | SHA-256 |
 |---|---|---|
-| `roundcube-kolab-calendar-3.6.1-fl5.tar.gz` | Kolab's plugins calendar, libcalendaring and libkolab at release 3.6.1 (commit `ca804db0`) with our patches; their libraries in `libkolab/vendor/`; the compiled Elastic styles | `1e004344667182aa42012bdba47f7f35b678bc61fc02f4c36b9d70833a3fca4e` |
-| `sabredav-4.7.1-fl5.tar.gz` | `vendor/` of the CalDAV server: SabreDAV 4.7.1 and its libraries | `630689d3ced3b578a07c56c3151ae0703f5438815f3f737757255af01689b5c8` |
+| `roundcube-kolab-calendar-3.6.1-fl6.tar.gz` | Kolab's plugins calendar, libcalendaring and libkolab at release 3.6.1 (commit `ca804db0`) with our patches; their libraries in `libkolab/vendor/`; the compiled Elastic styles | `bc2d1ee9b5e514aee0fe884d6e896a015b1130c73c66f33d23cbba7285734f15` |
+| `sabredav-4.7.1-fl6.tar.gz` | `vendor/` of the CalDAV server: SabreDAV 4.7.1 and its libraries | `630689d3ced3b578a07c56c3151ae0703f5438815f3f737757255af01689b5c8` |
 
 Published in `packages/` of the release folder (`s3://flashlight-mail-server/vX.Y/packages/`). A rebuild from the
 same files gives the same archives (fixed owners, order and times), so the checksums show that a package is the
@@ -45,6 +45,11 @@ one this folder describes.
     shown date into the browser's time as UTC midnight, which is the evening before west of UTC. So the small
     calendar jumped to the day before after a click that changed the week, "Create" in the day view could open
     the day before and printing could take the week before. Now the date is taken as shown.
+  - `08-php-warnings.patch`: PHP warnings in the webmail's log (`Undefined array key "role"`, `"status"`,
+    `"comment"`, `"free_busy"`, `"_savemode"` and others) when answering an invitation, saving a meeting or opening
+    an answer letter: the plugins read fields an event or participant may not have. Now a missing field counts as
+    empty, as before but without the warning; an answer request without its list of participants no longer stops
+    with a fatal error.
 - `kolab/`: the plugins' libraries: sabre/vobject 4.5.9 and PEAR HTTP_Request2 2.7.0 (with their dependencies).
   Left out on purpose: caxy/php-htmldiff (GPL 2.0) and lolli42/finediff, which only the event history needs, and
   the CalDAV driver has no history.
@@ -86,6 +91,6 @@ Upload them to `s3://flashlight-mail-server/vX.Y/packages/` and update their nam
 - **Roundcube**: when the release takes a newer Roundcube package, set `RC_TAR`, `RC_URL` and `RC_SHA256` in
   `build.sh` and rebuild: the styles are compiled against Roundcube's own sources.
 
-Raise `BUILD` (`fl5`, ...) for a rebuild of the same versions with other patches or libraries. Test a fresh
+Raise `BUILD` (`fl7`, ...) for a rebuild of the same versions with other patches or libraries. Test a fresh
 install and an instance replacement with the new packages: webmail calendar, a phone or Thunderbird over CalDAV,
 an invitation, sharing a calendar.
