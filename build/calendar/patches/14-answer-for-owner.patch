@@ -1,0 +1,42 @@
+diff --git a/plugins/calendar/calendar.php b/plugins/calendar/calendar.php
+index 93e0537d..b5fb25a7 100644
+--- a/plugins/calendar/calendar.php
++++ b/plugins/calendar/calendar.php
+@@ -1303,6 +1303,19 @@ $("#rcmfd_new_category").keypress(function(event) {
+                         }
+                     }
+ 
++                    // an answer the user gives for the owner of the calendar they work in (Flashlight): the owner
++                    // answers, sent by the user
++                    $cal = !$reply_sender && !$resourceConfirmation ? $this->driver->get_calendar($event['calendar']) : null;
++                    if ($cal && !empty($cal->editable) && method_exists($cal, 'get_owner')
++                        && ($owner = $cal->get_owner()) && !in_array_nocase($owner, $emails)
++                    ) {
++                        foreach ($event['attendees'] as $attendee) {
++                            if (($attendee['role'] ?? '') != 'ORGANIZER' && strcasecmp($attendee['email'] ?? '', $owner) == 0) {
++                                $event['_resource'] = $attendee['email'];
++                            }
++                        }
++                    }
++
+                     if (!$noreply) {
+                         $itip = $this->load_itip();
+                         $itip->set_sender_email($reply_sender);
+diff --git a/plugins/calendar/calendar_ui.js b/plugins/calendar/calendar_ui.js
+index cf6331d0..8c48ab00 100644
+--- a/plugins/calendar/calendar_ui.js
++++ b/plugins/calendar/calendar_ui.js
+@@ -2391,7 +2391,12 @@ function rcube_calendar_ui(settings)
+       ) {
+         return true;
+       }
+-      return false;
++
++      // the owner of the calendar of the shown event, if the user works in it for them: the user answers the
++      // owner's invitations (Flashlight)
++      var cal = me.selected_event && me.calendars[me.selected_event.calendar],
++        owner = cal && cal.editable && cal.owner ? String(cal.owner).toLowerCase() : '';
++      return owner !== '' && owner == String(email).toLowerCase() && settings.identity.emails.indexOf(';'+owner) < 0;
+     };
+ 
+     // when the user accepts or declines an event invitation

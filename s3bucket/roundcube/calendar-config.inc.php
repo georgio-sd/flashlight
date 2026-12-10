@@ -15,6 +15,10 @@ $config['calendar_caldav_server'] = 'http://127.0.0.1:8008/dav';
 $config['calendar_work_start'] = 8;
 $config['calendar_work_end'] = 18;
 
+// people may invite others to meetings in a calendar shared with them that they may change: they work in it for
+// its owner, whose meetings these are (the owner is the organizer, they are SENT-BY)
+$config['calendar_allow_invite_shared'] = true;
+
 if (is_file('/mnt/mailserver/etc/roundcube/custom.inc.php')) {
     include '/mnt/mailserver/etc/roundcube/custom.inc.php';
 }

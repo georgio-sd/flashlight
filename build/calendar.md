@@ -7,12 +7,12 @@ mail server. The build host only needs PHP, so use a temporary EC2 instance, or 
 the script writes only to the folder it is given (the build changes nothing else there, except git, which is
 installed for it and removed after).
 
-Current build `fl7`, built 2026-12-09 on AlmaLinux 10.3 with PHP 8.3.37 and Composer 2.11.3:
+Current build `fl8`, built 2026-12-10 on AlmaLinux 10.3 with PHP 8.3.37 and Composer 2.11.3:
 
 | Package | Contents | SHA-256 |
 |---|---|---|
-| `roundcube-kolab-calendar-3.6.1-fl7.tar.gz` | Kolab's plugins calendar, libcalendaring and libkolab at release 3.6.1 (commit `ca804db0`) with our patches; their libraries in `libkolab/vendor/`; the compiled Elastic styles | `262be302a05c27d7f7711054deb13a582a30d67acbc3b6411adacbd0769f2bee` |
-| `sabredav-4.7.1-fl7.tar.gz` | `vendor/` of the CalDAV server: SabreDAV 4.7.1 and its libraries | `630689d3ced3b578a07c56c3151ae0703f5438815f3f737757255af01689b5c8` |
+| `roundcube-kolab-calendar-3.6.1-fl8.tar.gz` | Kolab's plugins calendar, libcalendaring and libkolab at release 3.6.1 (commit `ca804db0`) with our patches; their libraries in `libkolab/vendor/`; the compiled Elastic styles | `e713440933f5dbf333363322e99f9969518c461965a70260dafb0e41b9cf34cb` |
+| `sabredav-4.7.1-fl8.tar.gz` | `vendor/` of the CalDAV server: SabreDAV 4.7.1 and its libraries | `630689d3ced3b578a07c56c3151ae0703f5438815f3f737757255af01689b5c8` |
 
 Published in `packages/` of the release folder (`s3://flashlight-mail-server/vX.Y/packages/`). A rebuild from the
 same files gives the same archives (fixed owners, order and times), so the checksums show that a package is the
@@ -68,6 +68,20 @@ one this folder describes.
   - `11-privacy-field.patch` (Elastic): a "Privacy" field (Public, Private, Confidential) in the event dialog,
     and the privacy of a private or confidential event in its view. The labels are Kolab's own, in all its
     languages.
+  - `12-work-for-owner.patch`: work in a calendar of someone else that the user may change is done for its owner
+    (an assistant's work; Flashlight's CalDAV server schedules it as the owner's). A meeting made there has the
+    owner as its organizer and the user as `SENT-BY` (the plugins wrote the user as the organizer, so the answers
+    didn't reach the owner's meeting); moving or deleting it asks whether to notify the participants, as for the
+    user's own meetings (the plugins took it for someone else's meeting and sent nothing). The participants' list in
+    the text of an invitation letter no longer names the organizer. With `calendar_allow_invite_shared` (set in
+    Flashlight's calendar settings) the user may invite people there.
+  - `13-new-event-calendar.patch`: the calendar a new event goes to, of the switched-on ones the user may add events
+    to: the one shown alone (the "eye"); else the only one; else the selected one in the list; else the user's own;
+    else the first in the list; with none switched on, the user's own (the plugins took the selected one, often a
+    switched-off calendar whose new events the user then didn't see).
+  - `14-answer-for-owner.patch`: in a calendar the user may change, the owner's invitations show the answer
+    buttons, and the user answers for the owner (the answer letter names the owner, `SENT-BY` the user; Kolab's own
+    way of answering for a resource).
 - `kolab/`: the plugins' libraries: sabre/vobject 4.5.9 and PEAR HTTP_Request2 2.7.0 (with their dependencies).
   Left out on purpose: caxy/php-htmldiff (GPL 2.0) and lolli42/finediff, which only the event history needs, and
   the CalDAV driver has no history.
@@ -109,6 +123,6 @@ Upload them to `s3://flashlight-mail-server/vX.Y/packages/` and update their nam
 - **Roundcube**: when the release takes a newer Roundcube package, set `RC_TAR`, `RC_URL` and `RC_SHA256` in
   `build.sh` and rebuild: the styles are compiled against Roundcube's own sources.
 
-Raise `BUILD` (`fl8`, ...) for a rebuild of the same versions with other patches or libraries. Test a fresh
+Raise `BUILD` (`fl9`, ...) for a rebuild of the same versions with other patches or libraries. Test a fresh
 install and an instance replacement with the new packages: webmail calendar, a phone or Thunderbird over CalDAV,
 an invitation, sharing a calendar.

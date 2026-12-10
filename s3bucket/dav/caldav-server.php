@@ -23,6 +23,9 @@
 //   gets its calendar when it is first invited. Copies in the users' scheduling inboxes go after 30 days.
 //   A change of a meeting's time sets the answers back to "waiting", and the organizer's change made on a phone
 //   that hadn't synced the latest answers yet is taken with those answers (logs/meetings.log).
+// - Work in a calendar of someone else that the user may change is done for its owner (an assistant's work): its
+//   meetings are the owner's (the owner is their organizer, the user SENT-BY), invitations, changes and answers go
+//   out as the owner, and the answers come back to the owner's meeting.
 // - Changes made in mail programs and phones reach people outside the domain by letter (iMIP), sent with the
 //   user's own sign-in on port 587 (logs/imip.log); the webmail sends its own letters.
 // - /dav/freebusy/<address>.ifb gives a person's busy times, without titles, to users of the same domain (the
@@ -152,6 +155,7 @@ class FlashlightPrincipalCollection extends Sabre\CalDAV\Principal\Collection
 class FlashlightImip
 {
     public static ?array $login = null;
+    public static ?PDO $pdo = null;
 
     public static function schedule(Sabre\VObject\ITip\Message $message): void
     {
@@ -163,7 +167,7 @@ class FlashlightImip
         }
         $from = strtolower(substr($message->sender, 7));
         $to = substr($message->recipient, 7);
-        if ($from !== self::$login[0] || !preg_match('/^[^\s<>@]+@[^\s<>@]+$/', $to)) {
+        if (($from !== self::$login[0] && !self::works_for(self::$login[0], $from)) || !preg_match('/^[^\s<>@]+@[^\s<>@]+$/', $to)) {
             return;
         }
         $event = $message->message->VEVENT ?? null;
@@ -187,6 +191,7 @@ class FlashlightImip
             : '"' . addcslashes($name, '"\\') . '"') . ' ';
         $headers = [
             'From: ' . $name . '<' . $from . '>',
+            ...($from !== self::$login[0] ? ['Sender: <' . self::$login[0] . '>'] : []),
             'To: <' . $to . '>',
             'Subject: ' . self::header($subject),
             'Date: ' . date('r'),
@@ -200,11 +205,22 @@ class FlashlightImip
             . 'Content-Type: text/calendar; charset=UTF-8; method=' . strtoupper($message->method) . "\r\n"
             . "Content-Transfer-Encoding: base64\r\n\r\n" . chunk_split(base64_encode($message->message->serialize()))
             . '--' . $boundary . "--\r\n";
-        $error = self::send(self::$login[0], self::$login[1], $from, $to, $data);
+        // the envelope is the user's own (the mail server takes only the signed-in user's address there)
+        $error = self::send(self::$login[0], self::$login[1], self::$login[0], $to, $data);
         $message->scheduleStatus = $error === null ? '1.1;Sent by mail' : '5.1;Could not send the letter';
         @file_put_contents(__DIR__ . '/logs/imip.log', sprintf("%s %s %s from %s to %s: %s\n", date('Y-m-d H:i:s'),
             strtoupper($message->method), preg_replace('/[^\x20-\x7e]/', '?', substr($summary, 0, 60)), $from, $to,
             $error ?? 'sent'), FILE_APPEND | LOCK_EX);
+    }
+
+    // whether the user may change a calendar of this person (works in it for them: FlashlightSchedule)
+    private static function works_for(string $user, string $person): bool
+    {
+        $shared = self::$pdo?->prepare("SELECT 1 FROM calendarinstances s
+            JOIN calendarinstances o ON o.calendarid = s.calendarid AND o.access = 1
+            WHERE s.principaluri = ? AND s.access = 3 AND o.principaluri = ? LIMIT 1");
+        $shared?->execute(['principals/' . $user, 'principals/' . $person]);
+        return (bool) $shared?->fetchColumn();
     }
 
     private static function answer(Sabre\VObject\ITip\Message $message): string
@@ -276,7 +292,7 @@ class FlashlightMeetings
     // the organizer's meeting before an answer is written into it: [object id, etag], by UID and organizer
     private static array $before = [];
 
-    public function __construct(private PDO $pdo, private Sabre\DAV\Server $server)
+    public function __construct(private PDO $pdo, private Sabre\DAV\Server $server, private FlashlightNames $names)
     {
     }
 
@@ -368,7 +384,8 @@ class FlashlightMeetings
         if ($isNew) {
             return;
         }
-        $owner = strtolower(substr((string) $this->server->tree->getNodeForPath($calendarPath)->getOwner(), strlen('principals/')));
+        $owner = strtolower(substr(FlashlightSchedule::owner($this->server->tree->getNodeForPath($calendarPath), $this->names),
+            strlen('principals/')));
         $old = Sabre\VObject\Reader::read($this->server->tree->getNodeForPath($path)->get());
         $reset = $kept = [];
         foreach ($vCal->select('VEVENT') as $event) {
@@ -476,6 +493,131 @@ class FlashlightMeetings
 // is shown: the user's first calendar, and a calendar shared with the user that the user didn't rename. The owner's
 // name comes from PostfixAdmin (the mailbox's "Name", through the view roundcube.directory_mailbox), so a changed
 // name shows at once.
+// Work in a calendar shared with the user that they may change is done for its owner, as an assistant does: the
+// meetings there are the owner's, so the server sends their invitations, changes and cancellations as the owner,
+// the answers come back to the owner's meeting, and an invitation of the owner answered there is answered as the
+// owner. A meeting a program saves there with the user as its organizer gets the owner as its organizer, with the
+// user as SENT-BY (RFC 5545). (Sabre itself schedules as the one who saves: their copy of the calendar.)
+class FlashlightSchedule extends Sabre\CalDAV\Schedule\Plugin
+{
+    public function __construct(private FlashlightNames $names)
+    {
+    }
+
+    public function initialize(Sabre\DAV\Server $server)
+    {
+        parent::initialize($server);
+        // before FlashlightMeetings (90) and the scheduling (100)
+        $server->on('calendarObjectChange', [$this, 'organizer'], 80);
+    }
+
+    // the principal a calendar's meetings belong to: its owner's, for a calendar shared with the user too
+    public static function owner(Sabre\DAV\INode $calendar, FlashlightNames $names): string
+    {
+        if ($calendar instanceof Sabre\CalDAV\SharedCalendar
+            && $calendar->getShareAccess() !== Sabre\DAV\Sharing\Plugin::ACCESS_SHAREDOWNER
+            && $owner = $names->owner((int) substr($calendar->getShareResourceUri(), strlen('/ns/share/')))) {
+            return 'principals/' . $owner[0];
+        }
+        return $calendar->getOwner();
+    }
+
+    // Sabre's, scheduling as the calendar's owner
+    public function calendarObjectChange(RequestInterface $request, ResponseInterface $response, Sabre\VObject\Component\VCalendar $vCal,
+        $calendarPath, &$modified, $isNew)
+    {
+        if (!$this->scheduleReply($this->server->httpRequest)) {
+            return;
+        }
+        $addresses = $this->getAddressesForPrincipal(self::owner($this->server->tree->getNodeForPath($calendarPath), $this->names));
+        $old = $isNew ? null : Sabre\VObject\Reader::read($this->server->tree->getNodeForPath($request->getPath())->get());
+        $this->processICalendarChange($old, $vCal, $addresses, [], $modified);
+        $old?->destroy();
+    }
+
+    // Sabre's (a deleted meeting is cancelled, a deleted invitation declined), as the calendar's owner
+    public function beforeUnbind($path)
+    {
+        if ($this->server->httpRequest->getMethod() === 'MOVE') {
+            return;
+        }
+        $node = $this->server->tree->getNodeForPath($path);
+        if (!$node instanceof Sabre\CalDAV\ICalendarObject || $node instanceof Sabre\CalDAV\Schedule\ISchedulingObject
+            || !$this->scheduleReply($this->server->httpRequest)) {
+            return;
+        }
+        $calendar = $this->server->tree->getNodeForPath(Sabre\Uri\split($path)[0]);
+        $addresses = $this->getAddressesForPrincipal(self::owner($calendar, $this->names));
+        foreach ($this->createITipBroker()->parseEvent(null, $addresses, $node->get()) as $message) {
+            $this->deliver($message);
+        }
+    }
+
+    // a meeting saved in the owner's calendar with the user as its organizer: the owner's, sent by the user
+    public function organizer(RequestInterface $request, ResponseInterface $response, Sabre\VObject\Component\VCalendar $vCal,
+        $calendarPath, &$modified, $isNew): void
+    {
+        $calendar = $this->server->tree->getNodeForPath($calendarPath);
+        $owner = substr(self::owner($calendar, $this->names), strlen('principals/'));
+        $user = substr((string) $calendar->getOwner(), strlen('principals/'));
+        if ($owner === $user) {
+            return;
+        }
+        $changed = false;
+        // who made a meeting there for the owner is kept when a program leaves it out of a change
+        $sent = [];
+        if (!$isNew) {
+            $old = Sabre\VObject\Reader::read($this->server->tree->getNodeForPath($request->getPath())->get());
+            foreach ($old->select('VEVENT') as $event) {
+                if (isset($event->ORGANIZER['SENT-BY'])) {
+                    $sent[strtolower(trim((string) $event->ORGANIZER))] = (string) $event->ORGANIZER['SENT-BY'];
+                }
+            }
+            $old->destroy();
+        }
+        foreach ($vCal->select('VEVENT') as $event) {
+            $organizer = isset($event->ORGANIZER) ? strtolower(preg_replace('/^mailto:/i', '', trim((string) $event->ORGANIZER))) : '';
+            if ($organizer !== '' && !isset($event->ORGANIZER['SENT-BY']) && isset($sent[strtolower(trim((string) $event->ORGANIZER))])) {
+                $event->ORGANIZER['SENT-BY'] = $sent[strtolower(trim((string) $event->ORGANIZER))];
+                $modified = true;
+            }
+            if ($organizer === $user) {
+                $event->ORGANIZER = 'mailto:' . $owner;
+                $event->ORGANIZER['CN'] = $this->names->person($owner);
+                $event->ORGANIZER['SENT-BY'] = 'mailto:' . $user;
+                $changed = true;
+                // the organizer's own entry among the attendees (phones add one) is the owner's too
+                $listed = array_map(fn($a) => strtolower(preg_replace('/^mailto:/i', '', trim((string) $a))), $event->select('ATTENDEE'));
+                if (!in_array($owner, $listed, true)) {
+                    foreach ($event->select('ATTENDEE') as $attendee) {
+                        if (strtolower(preg_replace('/^mailto:/i', '', trim((string) $attendee))) === $user) {
+                            $attendee->setValue('mailto:' . $owner);
+                            $attendee['CN'] = $this->names->person($owner);
+                        }
+                    }
+                }
+            } elseif ($organizer === $owner) {
+                // (the webmail writes the owner without a name)
+                if (!isset($event->ORGANIZER['CN'])) {
+                    $event->ORGANIZER['CN'] = $this->names->person($owner);
+                    $modified = true;
+                }
+                // a new meeting the user made there for the owner (an iPad writes the owner, without SENT-BY)
+                if ($isNew && !isset($event->ORGANIZER['SENT-BY'])) {
+                    $event->ORGANIZER['SENT-BY'] = 'mailto:' . $user;
+                    $changed = true;
+                }
+            }
+        }
+        if ($changed) {
+            $modified = true;
+            $summary = preg_replace('/[^\x20-\x7e]/', '?', substr((string) ($vCal->VEVENT->SUMMARY ?? ''), 0, 60));
+            @file_put_contents(__DIR__ . '/logs/meetings.log', sprintf("%s %s by %s: organizer %s (sent by %s)\n",
+                date('Y-m-d H:i:s'), $summary, $user, $owner, $user), FILE_APPEND | LOCK_EX);
+        }
+    }
+}
+
 class FlashlightNames
 {
     private static array $people = [];
@@ -1002,12 +1144,13 @@ $server->addPlugin(new Sabre\CalDAV\Plugin());
 // meetings (RFC 6638): when the organizer saves a meeting, the server puts it in the calendars of the people of its
 // domain it invites (waiting for their answer), and their answers, changes and cancellations go back and forth by
 // themselves; people outside get the webmail's invitation letters
-$server->addPlugin(new Sabre\CalDAV\Schedule\Plugin());
+$server->addPlugin(new FlashlightSchedule($names));
 // people the server couldn't deliver to get a letter (FlashlightImip)
+FlashlightImip::$pdo = $pdo;
 $server->on('schedule', [FlashlightImip::class, 'schedule'], 120);
 // the organizer's changes in programs that don't keep up with the answers (FlashlightMeetings): after the sign-in
 // and the access check (10, 20), and before Sabre sends a change (100) or delivers an answer (100)
-$meetings = new FlashlightMeetings($pdo, $server);
+$meetings = new FlashlightMeetings($pdo, $server, $names);
 $server->on('beforeMethod:PUT', [$meetings, 'before_put']);
 $server->on('calendarObjectChange', [$meetings, 'change'], 90);
 $server->on('schedule', [$meetings, 'answer_before'], 90);

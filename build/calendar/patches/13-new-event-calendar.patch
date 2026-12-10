@@ -1,0 +1,75 @@
+diff --git a/plugins/calendar/calendar_ui.js b/plugins/calendar/calendar_ui.js
+index 97483270..cf6331d0 100644
+--- a/plugins/calendar/calendar_ui.js
++++ b/plugins/calendar/calendar_ui.js
+@@ -2886,6 +2886,43 @@ function rcube_calendar_ui(settings)
+         }), true, true);
+     };
+ 
++    // the calendar a new event goes to (Flashlight), of the switched-on ones the user may add events to: the one shown
++    // alone ("eye"); else the only one; else the selected one; else the user's own; else the first in the list. If
++    // there is none, the user's own calendar.
++    this.default_calendar = function()
++    {
++      var on = [], own = [], i, cal, selected = String(this.selected_calendar), mine = String(settings.default_calendar);
++
++      for (i = 0; i < this.quickview_sources.length; i++) {
++        cal = this.calendars[this.quickview_sources[i].id];
++        if (cal && cal.editable)
++          return cal.id;
++      }
++
++      $.each(this.calendars, function(id, cal) {
++        if (cal.active && cal.editable) {
++          on.push(String(id));
++          if (cal.group == 'personal')
++            own.push(String(id));
++        }
++      });
++
++      if (on.length == 1)
++        return on[0];
++      if ($.inArray(selected, on) >= 0)
++        return selected;
++      if (own.length)
++        return $.inArray(mine, own) >= 0 ? mine : own[0];
++      if (on.length)
++        return on[0];
++      if (this.calendars[mine] && this.calendars[mine].editable)
++        return mine;
++      for (i in this.calendars)
++        if (this.calendars[i].group == 'personal' && this.calendars[i].editable)
++          return i;
++      return this.selected_calendar;
++    };
++
+     // public method to bring up the new event dialog
+     this.add_event = function(templ) {
+       if (this.selected_calendar) {
+@@ -2895,7 +2932,7 @@ function rcube_calendar_ui(settings)
+         date.setMinutes(0);
+         var end = new Date(date.getTime());
+         end.setHours(date.getHours()+1);
+-        event_edit_dialog('new', $.extend({ start:date, end:end, allDay:false, calendar:this.selected_calendar }, templ || {}));
++        event_edit_dialog('new', $.extend({ start:date, end:end, allDay:false, calendar:this.default_calendar() }, templ || {}));
+       }
+     };
+ 
+@@ -3752,7 +3789,7 @@ function rcube_calendar_ui(settings)
+       select: function(start, end, e, view) {
+         var range_select = (start.hasTime() || start != end)
+         if (dialog_check(e) && range_select)
+-          event_edit_dialog('new', { start:start, end:end, allDay:!start.hasTime(), calendar:me.selected_calendar });
++          event_edit_dialog('new', { start:start, end:end, allDay:!start.hasTime(), calendar:me.default_calendar() });
+         if (range_select || ignore_click)
+           view.calendar.unselect();
+       },
+@@ -3763,7 +3800,7 @@ function rcube_calendar_ui(settings)
+           var enddate = new Date();
+           if (date.hasTime())
+             enddate.setTime(date.toDate().getTime() + DAY_MS - 60000);
+-          return event_edit_dialog('new', { start:date, end:enddate, allDay:!date.hasTime(), calendar:me.selected_calendar });
++          return event_edit_dialog('new', { start:date, end:enddate, allDay:!date.hasTime(), calendar:me.default_calendar() });
+         }
+ 
+         if (!ignore_click) {
