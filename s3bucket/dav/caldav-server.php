@@ -15,6 +15,9 @@
 //   "sharing" mode, draft-pot-webdav-resource-sharing); people are found only in the user's own domain. A shared
 //   calendar is reported with its owner and gets the owner's color of a palette; mail programs see the owner in
 //   its name ("Name (address)", or "Calendar name, Name (address)"), the webmail shows it by itself.
+// - In a shared calendar, events marked private are shown to the others as "Busy" (only their time), and so are
+//   confidential ones to those who may only read it; such an event can't be changed by them, and a program's
+//   "Busy" copy never goes over the real event.
 // - Meetings are scheduled by the server (RFC 6638): invited people of the domain find a meeting in their calendar
 //   at once, waiting for their answer; the answers update the organizer's meeting. A mailbox that never signed in
 //   gets its calendar when it is first invited. Copies in the users' scheduling inboxes go after 30 days.
@@ -569,9 +572,25 @@ class FlashlightCalendars extends Sabre\CalDAV\Backend\PDO
         $sharees = array_values(array_filter($sharees, fn($s) =>
             $s->access !== Sabre\DAV\Sharing\Plugin::ACCESS_SHAREDOWNER && $s->principal !== $owner['principaluri']));
         if ($sharees) {
+            $access = $this->pdo->prepare('SELECT id, access FROM calendarinstances WHERE calendarid = ? AND access IN (2, 3)');
+            $access->execute([$calendarId[0]]);
+            $before = $access->fetchAll(PDO::FETCH_KEY_PAIR);
             parent::updateInvites($calendarId, $sharees);
             $this->pdo->prepare('UPDATE calendarinstances SET displayname = NULL
                 WHERE calendarid = ? AND access IN (2, 3) AND displayname <=> ?')->execute([$calendarId[0], $owner['displayname']]);
+            $access->execute([$calendarId[0]]);
+            $after = $access->fetchAll(PDO::FETCH_KEY_PAIR);
+            // a person who may now change the calendar, or only read it, sees its confidential events otherwise:
+            // their programs learn it from the calendar's changes (they download only what changed)
+            if (array_diff_assoc(array_intersect_key($after, $before), $before)) {
+                $marked = $this->pdo->prepare("SELECT uri, calendardata FROM calendarobjects WHERE calendarid = ? AND calendardata LIKE '%CONFIDENTIAL%'");
+                $marked->execute([$calendarId[0]]);
+                foreach ($marked->fetchAll(PDO::FETCH_KEY_PAIR) as $uri => $data) {
+                    if (preg_match('/^CLASS(?:;[^:\r\n]*)?:\s*CONFIDENTIAL\s*$/mi', (string) $data)) {
+                        $this->addChange($calendarId[0], $uri, 2);
+                    }
+                }
+            }
         }
     }
 
@@ -598,6 +617,192 @@ class FlashlightCalendars extends Sabre\CalDAV\Backend\PDO
             }
         }
         parent::updateCalendar($calendarId, $propPatch);
+    }
+
+    // Events marked private or confidential (CLASS) in a shared calendar: the people it is shared with see only
+    // their time, as "Busy" - private ones always, confidential ones if they may only read the calendar (those who
+    // may change it see confidential events in full, to keep the owner's schedule). A class a program made up counts
+    // as private (RFC 5545). FlashlightPrivate keeps these events from being changed by those who see them as "Busy".
+    private array $access = [];
+    // the calendar searched by calendarQuery (its filters test what the user sees)
+    private ?array $query = null;
+
+    // the user's access to a calendar ([calendar id, instance id]): 1 own, 2 read, 3 read-write
+    private function access(array $calendarId): int
+    {
+        if (!isset($this->access[$calendarId[1]])) {
+            $access = $this->pdo->prepare('SELECT access FROM calendarinstances WHERE id = ?');
+            $access->execute([$calendarId[1]]);
+            $this->access[$calendarId[1]] = (int) $access->fetchColumn();
+        }
+        return $this->access[$calendarId[1]];
+    }
+
+    public static function hidden(string $data, int $access): bool
+    {
+        if ($access === Sabre\DAV\Sharing\Plugin::ACCESS_SHAREDOWNER
+            || !preg_match_all('/^CLASS(?:;[^:\r\n]*)?:([^\r\n]*)/mi', $data, $classes)) {
+            return false;
+        }
+        foreach ($classes[1] as $class) {
+            $class = strtoupper(trim($class));
+            if ($class !== 'PUBLIC' && ($class !== 'CONFIDENTIAL' || $access !== Sabre\DAV\Sharing\Plugin::ACCESS_READWRITE)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // what the user sees of an event: null if all of it, else the "Busy" copy (its time, repetition and status),
+    // marked X-FLASHLIGHT-BUSY (programs keep it when they write the event back: FlashlightPrivate)
+    private function busy(array $calendarId, $data): ?string
+    {
+        $data = is_resource($data) ? stream_get_contents($data) : (string) $data;
+        if (!self::hidden($data, $this->access($calendarId))) {
+            return null;
+        }
+        $calendar = Sabre\VObject\Reader::read($data);
+        $keep = ['UID', 'DTSTAMP', 'DTSTART', 'DTEND', 'DURATION', 'DUE', 'RRULE', 'RDATE', 'EXDATE', 'RECURRENCE-ID',
+            'TRANSP', 'STATUS', 'CLASS'];
+        foreach ($calendar->children() as $child) {
+            if ($child instanceof Sabre\VObject\Property) {
+                if (!in_array($child->name, ['VERSION', 'PRODID', 'CALSCALE'], true)) {
+                    $calendar->remove($child);
+                }
+            } elseif ($child->name !== 'VTIMEZONE') {
+                foreach ($child->children() as $part) {
+                    if (!$part instanceof Sabre\VObject\Property || !in_array($part->name, $keep, true)) {
+                        $child->remove($part);
+                    }
+                }
+                $child->add('SUMMARY', 'Busy');
+                $child->add('X-FLASHLIGHT-BUSY', 'TRUE');
+            }
+        }
+        $busy = $calendar->serialize();
+        $calendar->destroy();
+        return $busy;
+    }
+
+    private function shown(array $calendarId, array $object): array
+    {
+        if (isset($object['calendardata']) && ($busy = $this->busy($calendarId, $object['calendardata'])) !== null) {
+            $object['calendardata'] = $busy;
+            $object['etag'] = '"' . md5($busy) . '"';
+            $object['size'] = strlen($busy);
+        }
+        return $object;
+    }
+
+    // the list of a calendar's events gives the "Busy" copies' etags and sizes
+    public function getCalendarObjects($calendarId)
+    {
+        $objects = parent::getCalendarObjects($calendarId);
+        if ($this->access($calendarId) === Sabre\DAV\Sharing\Plugin::ACCESS_SHAREDOWNER) {
+            return $objects;
+        }
+        $marked = $this->pdo->prepare("SELECT uri, calendardata FROM calendarobjects WHERE calendarid = ? AND calendardata LIKE '%CLASS%'");
+        $marked->execute([$calendarId[0]]);
+        $busy = [];
+        foreach ($marked->fetchAll(PDO::FETCH_KEY_PAIR) as $uri => $data) {
+            if (($copy = $this->busy($calendarId, $data)) !== null) {
+                $busy[$uri] = $copy;
+            }
+        }
+        foreach ($objects as &$object) {
+            if (isset($busy[$object['uri']])) {
+                $object['etag'] = '"' . md5($busy[$object['uri']]) . '"';
+                $object['size'] = strlen($busy[$object['uri']]);
+            }
+        }
+        return $objects;
+    }
+
+    public function getCalendarObject($calendarId, $objectUri)
+    {
+        $object = parent::getCalendarObject($calendarId, $objectUri);
+        return $object ? $this->shown($calendarId, $object) : null;
+    }
+
+    public function getMultipleCalendarObjects($calendarId, array $uris)
+    {
+        return array_map(fn($object) => $this->shown($calendarId, $object), parent::getMultipleCalendarObjects($calendarId, $uris));
+    }
+
+    public function calendarQuery($calendarId, array $filters)
+    {
+        $this->query = $calendarId;
+        try {
+            return parent::calendarQuery($calendarId, $filters);
+        } finally {
+            $this->query = null;
+        }
+    }
+
+    protected function validateFilterForObject(array $object, array $filters)
+    {
+        if ($this->query && isset($object['calendardata'])) {
+            $object = $this->shown($this->query, $object);
+        }
+        return parent::validateFilterForObject($object, $filters);
+    }
+}
+
+// An event a person sees as "Busy" (FlashlightCalendars) can't be changed, deleted, moved or written over by them: a
+// calendar they may change doesn't tell their program which events are closed, so the server refuses it as a missing
+// right ({DAV:}need-privileges, which programs take as "read-only").
+// A "Busy" copy (X-FLASHLIGHT-BUSY) never goes over the real event: a program still has it after the person got the
+// right to see the event in full (the iPad's calendar may skip that change, and its "move to another calendar" moves
+// the real event, then writes its own copy over it). The server answers that the program's copy is out of date
+// (412), and the program downloads the real event.
+class FlashlightPrivate
+{
+    private const BUSY = '/^X-FLASHLIGHT-BUSY[;:]/mi';
+
+    public function __construct(private PDO $pdo, private Sabre\DAV\Server $server)
+    {
+    }
+
+    public function guard(RequestInterface $request, ResponseInterface $response): void
+    {
+        $method = $request->getMethod();
+        $path = $request->getPath();
+        $this->check($path, $method === 'PUT' ? '{DAV:}write-content' : '{DAV:}unbind');
+        if (in_array($method, ['MOVE', 'COPY'], true) && $request->getHeader('Destination')) {
+            $this->check($this->server->calculateUri($request->getHeader('Destination')), '{DAV:}write-content');
+        }
+        if ($method === 'PUT') {
+            $body = $request->getBodyAsString();
+            $request->setBody($body);
+            if (preg_match(self::BUSY, $body) && ($stored = $this->stored($path)) && !preg_match(self::BUSY, $stored[1])) {
+                throw new Sabre\DAV\Exception\PreconditionFailed('The event changed: download it again', 'If-Match');
+            }
+        }
+    }
+
+    private function check(string $path, string $privilege): void
+    {
+        if (($stored = $this->stored($path)) && $stored[0] !== Sabre\DAV\Sharing\Plugin::ACCESS_SHAREDOWNER
+            && FlashlightCalendars::hidden($stored[1], $stored[0])) {
+            throw new Sabre\DAVACL\Exception\NeedPrivileges($path, [$privilege]);
+        }
+    }
+
+    // an event as it is stored, with the user's access to its calendar: [access, data], or null
+    private function stored(string $path): ?array
+    {
+        if (!$this->server->tree->nodeExists($path)) {
+            return null;
+        }
+        [$parentPath, $name] = Sabre\Uri\split($path);
+        $calendar = $this->server->tree->getNodeForPath($parentPath);
+        if (!$calendar instanceof Sabre\CalDAV\SharedCalendar) {
+            return null;
+        }
+        $data = $this->pdo->prepare('SELECT calendardata FROM calendarobjects WHERE calendarid = ? AND uri = ?');
+        $data->execute([(int) substr($calendar->getShareResourceUri(), strlen('/ns/share/')), $name]);
+        $data = $data->fetchColumn();
+        return $data === false ? null : [$calendar->getShareAccess(), is_resource($data) ? stream_get_contents($data) : (string) $data];
     }
 }
 
@@ -848,6 +1053,11 @@ $server->on('beforeMethod:PUT', [$meetings, 'before_put']);
 $server->on('calendarObjectChange', [$meetings, 'change'], 90);
 $server->on('schedule', [$meetings, 'answer_before'], 90);
 $server->on('schedule', [$meetings, 'answer_after'], 115);
+// events others see as "Busy" (FlashlightPrivate): after the sign-in and the access check (10, 20)
+$private = new FlashlightPrivate($pdo, $server);
+foreach (['PUT', 'DELETE', 'MOVE', 'COPY'] as $method) {
+    $server->on('beforeMethod:' . $method, [$private, 'guard'], 30);
+}
 $server->addPlugin(new Sabre\DAV\Sync\Plugin());
 $server->addPlugin(new Sabre\DAV\Sharing\Plugin());
 $server->addPlugin(new Sabre\CalDAV\SharingPlugin());
