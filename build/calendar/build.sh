@@ -13,7 +13,7 @@ KOLAB_REPO=https://git.kolab.org/diffusion/RPK/roundcubemail-plugins-kolab.git
 KOLAB_VERSION=3.6.1
 KOLAB_COMMIT=ca804db0a37dec164595d26574bb38802ee725aa
 SABREDAV_VERSION=4.7.1
-BUILD=fl6
+BUILD=fl7
 # Roundcube's own Elastic sources, which the plugins' styles are compiled against (the release's package)
 RC_TAR=roundcubemail-1.7.7-complete.tar.gz
 RC_URL=https://flashlight-mail-server.s3.us-west-2.amazonaws.com/v1.4/packages/$RC_TAR

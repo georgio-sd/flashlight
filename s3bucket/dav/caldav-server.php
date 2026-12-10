@@ -49,34 +49,6 @@ class FlashlightPrincipals extends Sabre\DAVACL\PrincipalBackend\PDO
     public ?string $domain = null;
     public ?Sabre\CalDAV\Backend\PDO $calendars = null;
 
-    // A meeting the server delivers gets a file name of its own ("sabredav-<random>.ics"); the Kolab calendar
-    // takes an event's file name for its UID (kolab_storage_dav_cache: "we assume object's href is
-    // <calendar-href>/<uid>.ics") and would save the user's answer under that wrong UID, which the organizer's
-    // meeting doesn't know. So a delivered meeting is renamed to <UID>.ics in the user's own calendars, if the UID
-    // makes a plain file name and no other file has it (with its entry in the calendar's change log).
-    public function name_delivered(string $principalUri, ?string $uid = null): void
-    {
-        $sql = "SELECT o.id, o.calendarid, o.uri, o.uid FROM calendarobjects o
-            JOIN calendarinstances i ON i.calendarid = o.calendarid AND i.access = 1
-            WHERE i.principaluri = ? AND o.uri LIKE 'sabredav-%'";
-        $found = $this->pdo->prepare($uid === null ? $sql : $sql . ' AND o.uid = ?');
-        $found->execute($uid === null ? [$principalUri] : [$principalUri, $uid]);
-        $taken = $this->pdo->prepare('SELECT 1 FROM calendarobjects WHERE calendarid = ? AND uri = ?');
-        foreach ($found->fetchAll(PDO::FETCH_ASSOC) as $row) {
-            $name = $row['uid'] . '.ics';
-            if (!preg_match('/^[A-Za-z0-9@._-]{1,190}$/', (string) $row['uid'])) {
-                continue;
-            }
-            $taken->execute([$row['calendarid'], $name]);
-            if ($taken->fetchColumn()) {
-                continue;
-            }
-            $this->pdo->prepare('UPDATE calendarobjects SET uri = ? WHERE id = ?')->execute([$name, $row['id']]);
-            $this->pdo->prepare('UPDATE calendarchanges SET uri = ? WHERE calendarid = ? AND uri = ?')
-                ->execute([$name, $row['calendarid'], $row['uri']]);
-        }
-    }
-
     // the principal and first calendar of a mailbox, if they aren't there yet
     public function provision(string $email): void
     {
@@ -847,7 +819,6 @@ class FlashlightAuth extends Sabre\DAV\Auth\Backend\AbstractBasic
         }
         $uri = 'principals/' . $username;
         $this->principals->provision($username);
-        $this->principals->name_delivered($uri);
         $this->principals->domain = strtolower(strrchr($username, '@'));
         $this->shared_calendars($username, $uri);
         // the user's scheduling inbox keeps a copy of each meeting message delivered to them (the meeting itself is
@@ -1032,18 +1003,6 @@ $server->addPlugin(new Sabre\CalDAV\Plugin());
 // domain it invites (waiting for their answer), and their answers, changes and cancellations go back and forth by
 // themselves; people outside get the webmail's invitation letters
 $server->addPlugin(new Sabre\CalDAV\Schedule\Plugin());
-// right after Sabre delivered a meeting to a person of the domain (its listener runs at 100): the file name the
-// Kolab calendar needs (FlashlightPrincipals::name_delivered)
-$server->on('schedule', function (Sabre\VObject\ITip\Message $message) use ($pdo, $principals) {
-    if (stripos((string) $message->recipient, 'mailto:') !== 0 || !$message->uid) {
-        return;
-    }
-    $principal = $pdo->prepare('SELECT uri FROM principals WHERE email = ?');
-    $principal->execute([strtolower(substr($message->recipient, 7))]);
-    if ($uri = $principal->fetchColumn()) {
-        $principals->name_delivered($uri, $message->uid);
-    }
-}, 110);
 // people the server couldn't deliver to get a letter (FlashlightImip)
 $server->on('schedule', [FlashlightImip::class, 'schedule'], 120);
 // the organizer's changes in programs that don't keep up with the answers (FlashlightMeetings): after the sign-in

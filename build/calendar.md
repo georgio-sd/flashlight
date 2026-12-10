@@ -7,12 +7,12 @@ mail server. The build host only needs PHP, so use a temporary EC2 instance, or 
 the script writes only to the folder it is given (the build changes nothing else there, except git, which is
 installed for it and removed after).
 
-Current build `fl6`, built 2026-12-08 on AlmaLinux 10.3 with PHP 8.3.37 and Composer 2.11.3:
+Current build `fl7`, built 2026-12-09 on AlmaLinux 10.3 with PHP 8.3.37 and Composer 2.11.3:
 
 | Package | Contents | SHA-256 |
 |---|---|---|
-| `roundcube-kolab-calendar-3.6.1-fl6.tar.gz` | Kolab's plugins calendar, libcalendaring and libkolab at release 3.6.1 (commit `ca804db0`) with our patches; their libraries in `libkolab/vendor/`; the compiled Elastic styles | `bc2d1ee9b5e514aee0fe884d6e896a015b1130c73c66f33d23cbba7285734f15` |
-| `sabredav-4.7.1-fl6.tar.gz` | `vendor/` of the CalDAV server: SabreDAV 4.7.1 and its libraries | `630689d3ced3b578a07c56c3151ae0703f5438815f3f737757255af01689b5c8` |
+| `roundcube-kolab-calendar-3.6.1-fl7.tar.gz` | Kolab's plugins calendar, libcalendaring and libkolab at release 3.6.1 (commit `ca804db0`) with our patches; their libraries in `libkolab/vendor/`; the compiled Elastic styles | `262be302a05c27d7f7711054deb13a582a30d67acbc3b6411adacbd0769f2bee` |
+| `sabredav-4.7.1-fl7.tar.gz` | `vendor/` of the CalDAV server: SabreDAV 4.7.1 and its libraries | `630689d3ced3b578a07c56c3151ae0703f5438815f3f737757255af01689b5c8` |
 
 Published in `packages/` of the release folder (`s3://flashlight-mail-server/vX.Y/packages/`). A rebuild from the
 same files gives the same archives (fixed owners, order and times), so the checksums show that a package is the
@@ -50,6 +50,24 @@ one this folder describes.
     an answer letter: the plugins read fields an event or participant may not have. Now a missing field counts as
     empty, as before but without the warning; an answer request without its list of participants no longer stops
     with a fatal error.
+  - `09-dav-file-names.patch`: the plugins took an event's file name on the server for its UID (Kolab's own
+    comment: "for now we assume object's href is <calendar-href>/<uid>.ics") and wrote the file name into the
+    event as its UID when saving it. A meeting the server delivers (`sabredav-<random>.ics`), or an event moved on
+    an iPad (iOS encodes an "@" in the name twice), lost its UID that way, and the answers no longer reached the
+    organizer's meeting. Now the webmail's cache keeps each event's location (a column `href` in
+    `kolab_cache_dav_event`, `_task` and `_contact`), compares the server's list by location, keeps the event's own
+    UID, and saves, deletes and moves an event at its own location. The column is in `mysql.initial.sql` only:
+    1.4 is the first release with the calendar, so there is no database to bring up to date (a later change of
+    the schema needs a dated file in `SQL/mysql/`).
+  - `10-privacy-class.patch`: the plugins didn't read or write an event's privacy (`CLASS`), so saving an event in
+    the webmail dropped "private" or "confidential", and the event was shown in full to the people the calendar is
+    shared with. Now the privacy is read and written (a class a program made up counts as private, RFC 5545), and
+    an edit keeps it and the other programs' `X-` properties, which the edit dialog doesn't show. The webmail also
+    wrote the user as the organizer of every event it saved, of one in a shared calendar too: now only of a
+    meeting (an event with participants).
+  - `11-privacy-field.patch` (Elastic): a "Privacy" field (Public, Private, Confidential) in the event dialog,
+    and the privacy of a private or confidential event in its view. The labels are Kolab's own, in all its
+    languages.
 - `kolab/`: the plugins' libraries: sabre/vobject 4.5.9 and PEAR HTTP_Request2 2.7.0 (with their dependencies).
   Left out on purpose: caxy/php-htmldiff (GPL 2.0) and lolli42/finediff, which only the event history needs, and
   the CalDAV driver has no history.
@@ -91,6 +109,6 @@ Upload them to `s3://flashlight-mail-server/vX.Y/packages/` and update their nam
 - **Roundcube**: when the release takes a newer Roundcube package, set `RC_TAR`, `RC_URL` and `RC_SHA256` in
   `build.sh` and rebuild: the styles are compiled against Roundcube's own sources.
 
-Raise `BUILD` (`fl7`, ...) for a rebuild of the same versions with other patches or libraries. Test a fresh
+Raise `BUILD` (`fl8`, ...) for a rebuild of the same versions with other patches or libraries. Test a fresh
 install and an instance replacement with the new packages: webmail calendar, a phone or Thunderbird over CalDAV,
 an invitation, sharing a calendar.

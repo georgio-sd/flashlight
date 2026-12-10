@@ -1,0 +1,98 @@
+diff --git a/plugins/calendar/calendar_ui.js b/plugins/calendar/calendar_ui.js
+index 31351c23..d61ec80e 100644
+--- a/plugins/calendar/calendar_ui.js
++++ b/plugins/calendar/calendar_ui.js
+@@ -411,6 +411,10 @@ function rcube_calendar_ui(settings)
+         var priolabels = [ '', rcmail.gettext('highest'), rcmail.gettext('high'), '', '', rcmail.gettext('normal'), '', '', rcmail.gettext('low'), rcmail.gettext('lowest') ];
+         $('#event-priority').show().find('.event-text').text(event.priority+' '+priolabels[event.priority]);
+       }
++      if (event.sensitivity && event.sensitivity != 'public') {
++        var sensitivity_label = rcmail.gettext(event.sensitivity, 'calendar');
++        $('#event-sensitivity').show().find('.event-text').text(sensitivity_label.charAt(0).toUpperCase() + sensitivity_label.slice(1));
++      }
+ 
+       if (event.status) {
+         var status_lc = String(event.status).toLowerCase();
+@@ -669,6 +673,7 @@ function rcube_calendar_ui(settings)
+       var eventstatus = $('#edit-event-status').val(event.status);
+       var freebusy = $('#edit-free-busy').val(event.free_busy);
+       var priority = $('#edit-priority').val(event.priority);
++      var sensitivity = $('#edit-sensitivity').val(event.sensitivity || 'public');
+       var syncstart = $('#edit-recurrence-syncstart input');
+       var end = 'toDate' in event.end ? event.end : moment(event.end);
+       var start = 'toDate' in event.start ? event.start : moment(event.start);
+@@ -851,6 +856,7 @@ function rcube_calendar_ui(settings)
+             vurl: vurl.val(),
+             free_busy: freebusy.val(),
+             priority: priority.val(),
++            sensitivity: sensitivity.val(),
+             status: eventstatus.val(),
+             recurrence: me.serialize_recurrence(endtime.val()),
+             valarms: me.serialize_alarms('#edit-alarms'),
+diff --git a/plugins/calendar/lib/calendar_ui.php b/plugins/calendar/lib/calendar_ui.php
+index b6a35be2..0666e909 100644
+--- a/plugins/calendar/lib/calendar_ui.php
++++ b/plugins/calendar/lib/calendar_ui.php
+@@ -99,6 +99,7 @@ class calendar_ui
+         $this->cal->register_handler('plugin.status_select', [$this, 'status_select']);
+         $this->cal->register_handler('plugin.freebusy_select', [$this, 'freebusy_select']);
+         $this->cal->register_handler('plugin.priority_select', [$this, 'priority_select']);
++        $this->cal->register_handler('plugin.sensitivity_select', [$this, 'sensitivity_select']);
+         $this->cal->register_handler('plugin.alarm_select', [$this, 'alarm_select']);
+         $this->cal->register_handler('plugin.recurrence_form', [$this->cal->lib, 'recurrence_form']);
+         $this->cal->register_handler('plugin.attendees_list', [$this, 'attendees_list']);
+@@ -528,6 +529,22 @@ class calendar_ui
+         return $select->show(null);
+     }
+ 
++    /**
++     * Render a HTML select for the event's privacy (Flashlight)
++     */
++    public function sensitivity_select($attrib = [])
++    {
++        $attrib['name'] = 'sensitivity';
++
++        $select = new html_select($attrib);
++        foreach (['public', 'private', 'confidential'] as $value) {
++            $label = $this->cal->gettext($value);
++            $select->add(mb_strtoupper(mb_substr($label, 0, 1)) . mb_substr($label, 1), $value);
++        }
++
++        return $select->show(null);
++    }
++
+     /**
+      * Render a HTML select for event priorities
+      */
+diff --git a/plugins/calendar/skins/elastic/templates/calendar.html b/plugins/calendar/skins/elastic/templates/calendar.html
+index 066364aa..5b518f69 100644
+--- a/plugins/calendar/skins/elastic/templates/calendar.html
++++ b/plugins/calendar/skins/elastic/templates/calendar.html
+@@ -113,6 +113,10 @@
+ 		<label class="col-sm-4 col-form-label"><roundcube:label name="calendar.priority" /></label>
+ 		<span class="event-text col-sm-8 form-control-plaintext"></span>
+ 	</div>
++	<div id="event-sensitivity" class="form-group row">
++		<label class="col-sm-4 col-form-label"><roundcube:label name="calendar.sensitivity" /></label>
++		<span class="event-text col-sm-8 form-control-plaintext"></span>
++	</div>
+ 	<div id="event-rsvp-comment" class="form-group row">
+ 		<label class="col-sm-4 col-form-label"><roundcube:label name="calendar.rsvpcomment" /></label>
+ 		<span class="event-text col-sm-8 form-control-plaintext"></span>
+diff --git a/plugins/calendar/skins/elastic/templates/eventedit.html b/plugins/calendar/skins/elastic/templates/eventedit.html
+index 6abec042..28b96c9e 100644
+--- a/plugins/calendar/skins/elastic/templates/eventedit.html
++++ b/plugins/calendar/skins/elastic/templates/eventedit.html
+@@ -75,6 +75,12 @@
+ 					<roundcube:object name="plugin.priority_select" id="edit-priority" class="form-control" />
+ 				</div>
+ 			</div>
++			<div class="form-group row">
++				<label for="edit-sensitivity" class="col-sm-2 col-form-label"><roundcube:label name="calendar.sensitivity" /></label>
++				<div class="col-sm-10">
++					<roundcube:object name="plugin.sensitivity_select" id="edit-sensitivity" class="form-control" />
++				</div>
++			</div>
+ 			<div class="form-group row">
+ 				<label for="edit-url" class="col-sm-2 col-form-label"><roundcube:label name="calendar.url" /></label>
+ 				<div class="col-sm-10">

@@ -1,0 +1,266 @@
+diff --git a/plugins/libkolab/SQL/mysql.initial.sql b/plugins/libkolab/SQL/mysql.initial.sql
+index 57e27393..fa34fbde 100644
+--- a/plugins/libkolab/SQL/mysql.initial.sql
++++ b/plugins/libkolab/SQL/mysql.initial.sql
+@@ -175,6 +175,7 @@ CREATE TABLE `kolab_cache_dav_contact` (
+   `folder_id` BIGINT UNSIGNED NOT NULL,
+   `uid` VARCHAR(512) NOT NULL,
+   `etag` VARCHAR(128) DEFAULT NULL,
++  `href` VARCHAR(1024) DEFAULT NULL,
+   `created` DATETIME DEFAULT NULL,
+   `changed` DATETIME DEFAULT NULL,
+   `data` LONGTEXT NOT NULL,
+@@ -197,6 +198,7 @@ CREATE TABLE `kolab_cache_dav_event` (
+   `folder_id` BIGINT UNSIGNED NOT NULL,
+   `uid` VARCHAR(512) NOT NULL,
+   `etag` VARCHAR(128) DEFAULT NULL,
++  `href` VARCHAR(1024) DEFAULT NULL,
+   `created` DATETIME DEFAULT NULL,
+   `changed` DATETIME DEFAULT NULL,
+   `data` LONGTEXT NOT NULL,
+@@ -215,6 +217,7 @@ CREATE TABLE `kolab_cache_dav_task` (
+   `folder_id` BIGINT UNSIGNED NOT NULL,
+   `uid` VARCHAR(512) NOT NULL,
+   `etag` VARCHAR(128) DEFAULT NULL,
++  `href` VARCHAR(1024) DEFAULT NULL,
+   `created` DATETIME DEFAULT NULL,
+   `changed` DATETIME DEFAULT NULL,
+   `data` LONGTEXT NOT NULL,
+diff --git a/plugins/libkolab/lib/kolab_storage_dav_cache.php b/plugins/libkolab/lib/kolab_storage_dav_cache.php
+index b36476fd..e9c00881 100644
+--- a/plugins/libkolab/lib/kolab_storage_dav_cache.php
++++ b/plugins/libkolab/lib/kolab_storage_dav_cache.php
+@@ -127,35 +127,42 @@ class kolab_storage_dav_cache extends kolab_storage_cache
+             return false;
+         }
+ 
+-        // WARNING: For now we assume object's href is <calendar-href>/<uid>.ics,
+-        //          which would mean there are no duplicates (objects with the same uid).
+-        //          With DAV protocol we can't get UID without fetching the whole object.
+-        //          Also the folder_id + uid is a unique index in the database.
+-        //          In the future we maybe should store the href in database.
++        // Objects are matched by their location (href): a file's name needn't be the object's UID, and the
++        // object's own UID is kept (Flashlight). The folder_id + uid is a unique index in the database (the
++        // DAV server keeps UIDs unique in a calendar).
+ 
+         // Determine objects to fetch or delete
+         $new_index    = [];
+         $update_index = [];
+-        $old_index    = $this->folder_index(); // uid -> etag
++        $old_index    = $this->href_index(); // decoded href -> [uid, etag]
+         $chunk_size   = 20; // max numer of objects per DAV request
+ 
+         foreach ($dav_index as $object) {
+-            $uid = $object['uid'];
+-            if (isset($old_index[$uid])) {
+-                $old_etag = $old_index[$uid];
+-                $old_index[$uid] = null;
++            $key = rawurldecode($object['href']);
++            if (isset($old_index[$key])) {
++                [$uid, $old_etag] = $old_index[$key];
++                unset($old_index[$key]);
+ 
+                 if ($old_etag === $object['etag']) {
+                     // the object didn't change
+                     continue;
+                 }
+ 
+-                $update_index[$uid] = $object['href'];
++                $update_index[$key] = [$uid, $object['href']];
+             } else {
+-                $new_index[$uid] = $object['href'];
++                $new_index[] = $object['href'];
+             }
+         }
+ 
++        // Remove deleted objects first: an object the server renamed is new under its new location
++        if (!empty($old_index)) {
++            $quoted_uids = implode(',', array_map(function ($entry) { return $this->db->quote($entry[0]); }, $old_index));
++            $this->db->query(
++                "DELETE FROM `{$this->cache_table}` WHERE `folder_id` = ? AND `uid` IN ($quoted_uids)",
++                $this->folder_id
++            );
++        }
++
+         $i = 0;
+ 
+         // Fetch new objects and store in DB
+@@ -191,7 +198,7 @@ class kolab_storage_dav_cache extends kolab_storage_cache
+         // Fetch updated objects and store in DB
+         if (!empty($update_index)) {
+             foreach (array_chunk($update_index, $chunk_size, true) as $chunk) {
+-                $objects = $this->folder->dav->getData($this->folder->href, $this->folder->get_dav_type(), $chunk);
++                $objects = $this->folder->dav->getData($this->folder->href, $this->folder->get_dav_type(), array_column($chunk, 1));
+ 
+                 if (!is_array($objects)) {
+                     rcube::raise_error([
+@@ -204,7 +211,7 @@ class kolab_storage_dav_cache extends kolab_storage_cache
+                 foreach ($objects as $dav_object) {
+                     if ($object = $this->folder->from_dav($dav_object)) {
+                         $object['_raw'] = $dav_object['data'];
+-                        $this->save($object, $object['uid']);
++                        $this->save($object, $chunk[rawurldecode($dav_object['href'])][0] ?? $object['uid']);
+                         unset($object['_raw']);
+                     }
+                 }
+@@ -216,17 +223,52 @@ class kolab_storage_dav_cache extends kolab_storage_cache
+             }
+         }
+ 
+-        // Remove deleted objects
+-        $old_index = array_filter($old_index);
+-        if (!empty($old_index)) {
+-            $quoted_uids = implode(',', array_map([$this->db, 'quote'], $old_index));
+-            $this->db->query(
+-                "DELETE FROM `{$this->cache_table}` WHERE `folder_id` = ? AND `uid` IN ($quoted_uids)",
+-                $this->folder_id
+-            );
++        return true;
++    }
++
++    /**
++     * Return current folder index by location (decoded href -> [uid, etag])
++     */
++    protected function href_index()
++    {
++        $this->_read_folder_data();
++
++        $sql_result = $this->db->query(
++            "SELECT `uid`, `etag`, `href` FROM `{$this->cache_table}` WHERE `folder_id` = ?",
++            $this->folder_id
++        );
++
++        $index = [];
++
++        while ($sql_arr = $this->db->fetch_assoc($sql_result)) {
++            $index[rawurldecode((string) $sql_arr['href'])] = [$sql_arr['uid'], $sql_arr['etag']];
+         }
+ 
+-        return true;
++        return $index;
++    }
++
++    /**
++     * Return an object's location (href) on the server, NULL if it isn't in the cache
++     *
++     * @param string $uid Object UID
++     */
++    public function object_href($uid)
++    {
++        if (!$this->ready) {
++            return null;
++        }
++
++        $this->_read_folder_data();
++
++        $sql_result = $this->db->query(
++            "SELECT `href` FROM `{$this->cache_table}` WHERE `folder_id` = ? AND `uid` = ?",
++            $this->folder_id,
++            $uid
++        );
++
++        $sql_arr = $this->db->fetch_assoc($sql_result);
++
++        return !empty($sql_arr['href']) ? $sql_arr['href'] : null;
+     }
+ 
+     /**
+@@ -339,9 +381,10 @@ class kolab_storage_dav_cache extends kolab_storage_cache
+             $sql_data['folder_id'] = $this->folder_id;
+             $sql_data['uid']       = rcube_charset::clean($object['uid']);
+             $sql_data['etag']      = rcube_charset::clean($object['etag']);
++            $sql_data['href']      = $object['href'] ?? null;
+ 
+             $args = [];
+-            $cols = ['folder_id', 'uid', 'etag', 'changed', 'data', 'tags', 'words'];
++            $cols = ['folder_id', 'uid', 'etag', 'href', 'changed', 'data', 'tags', 'words'];
+             $cols = array_merge($cols, $this->extra_cols);
+ 
+             foreach ($cols as $idx => $col) {
+@@ -505,7 +548,7 @@ class kolab_storage_dav_cache extends kolab_storage_cache
+         static $buffer = '';
+ 
+         $line = '';
+-        $cols = ['folder_id', 'uid', 'etag', 'created', 'changed', 'data', 'tags', 'words'];
++        $cols = ['folder_id', 'uid', 'etag', 'href', 'created', 'changed', 'data', 'tags', 'words'];
+         if ($this->extra_cols) {
+             $cols = array_merge($cols, $this->extra_cols);
+         }
+@@ -520,6 +563,7 @@ class kolab_storage_dav_cache extends kolab_storage_cache
+                     $this->folder_id,
+                     rcube_charset::clean($object['uid']),
+                     rcube_charset::clean($object['etag']),
++                    $object['href'] ?? null,
+                     $sql_data['changed'],
+                     $sql_data['data'],
+                     $sql_data['tags'],
+@@ -536,7 +580,7 @@ class kolab_storage_dav_cache extends kolab_storage_cache
+ 
+                 $result = $this->db->query(
+                     "INSERT INTO `{$this->cache_table}` ($cols)"
+-                    . " VALUES (?, ?, ?, " . $this->db->now() . ", ?, ?, ?, ?$extra_args)",
++                    . " VALUES (?, ?, ?, ?, " . $this->db->now() . ", ?, ?, ?, ?$extra_args)",
+                     $params
+                 );
+ 
+@@ -553,6 +597,7 @@ class kolab_storage_dav_cache extends kolab_storage_cache
+                 $this->db->quote($this->folder_id),
+                 $this->db->quote(rcube_charset::clean($object['uid'])),
+                 $this->db->quote(rcube_charset::clean($object['etag'])),
++                $this->db->quote($object['href'] ?? null),
+                 !empty($sql_data['created']) ? $this->db->quote($sql_data['created']) : $this->db->now(),
+                 $this->db->quote($sql_data['changed']),
+                 $this->db->quote($sql_data['data']),
+@@ -650,6 +695,7 @@ class kolab_storage_dav_cache extends kolab_storage_cache
+             $object['_type'] = !empty($sql_arr['type']) ? $sql_arr['type'] : $this->folder->type;
+             $object['uid']   = $sql_arr['uid'];
+             $object['etag']  = $sql_arr['etag'];
++            $object['href']  = $sql_arr['href'] ?? null;
+         };
+ 
+         if (!empty($sql_arr['data']) && ($object = json_decode($sql_arr['data'], true))) {
+diff --git a/plugins/libkolab/lib/kolab_storage_dav_folder.php b/plugins/libkolab/lib/kolab_storage_dav_folder.php
+index cd511b73..29251508 100644
+--- a/plugins/libkolab/lib/kolab_storage_dav_folder.php
++++ b/plugins/libkolab/lib/kolab_storage_dav_folder.php
+@@ -547,12 +547,14 @@ class kolab_storage_dav_folder extends kolab_storage_folder
+         if ($content = $this->to_dav($object)) {
+             $method   = $uid ? 'update' : 'create';
+             $dav_type = $this->get_dav_type();
+-            $result   = $this->dav->{$method}($this->object_location($object['uid']), $content, $dav_type);
++            $href     = $this->object_location($uid ?: $object['uid']);
++            $result   = $this->dav->{$method}($href, $content, $dav_type);
+ 
+             // Note: $result can be NULL if the request was successful, but ETag wasn't returned
+             if ($result !== false) {
+                 // insert/update object in the cache
+                 $object['etag'] = $result;
++                $object['href'] = $href;
+                 $object['_raw'] = $content;
+                 $this->cache->save($object, $uid);
+                 $result = true;
+@@ -731,7 +733,11 @@ class kolab_storage_dav_folder extends kolab_storage_folder
+ 
+         $result['etag'] = $object['etag'];
+         $result['href'] = !empty($object['href']) ? $object['href'] : null;
+-        $result['uid']  = !empty($object['uid']) ? $object['uid'] : $result['uid'];
++        // the object's own UID: the file name only if the object has none (Flashlight: a file's name needn't be
++        // the object's UID)
++        if (empty($result['uid'])) {
++            $result['uid'] = $object['uid'] ?? null;
++        }
+ 
+         return $result;
+     }
+@@ -862,6 +868,11 @@ class kolab_storage_dav_folder extends kolab_storage_folder
+ 
+     public function object_location($uid)
+     {
++        // the object's own location, as the server gave it (Flashlight); <uid>.<ext> for a new object
++        if ($this->valid && $this->cache && ($href = $this->cache->object_href($uid))) {
++            return $href;
++        }
++
+         return unslashify($this->href) . '/' . urlencode($uid) . '.' . $this->get_dav_ext();
+     }
+ 
