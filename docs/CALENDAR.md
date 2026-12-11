@@ -77,8 +77,13 @@ How a meeting looks in the calendars:
 | pale, struck through | you declined |
 | grey, struck through | cancelled by the organizer (stays until you delete it) |
 
-**Answering an invitation:** open the meeting in your calendar and click **Accept**, **Maybe** or **Decline**
-(or **Delegate**, to send someone in your place). The organizer sees your answer next to your name.
+**Answering an invitation:** open the meeting in your calendar and click **Accept**, **Maybe** or **Decline**.
+The organizer sees your answer next to your name.
+
+**Sending someone in your place:** click **Delegate** and choose the person. The organizer sees at once that you
+delegated the meeting, and gets a letter. The person you chose gets an invitation letter, not the meeting in their
+calendar (the server puts into calendars only the organizer's own invitations): when they answer the letter, the
+meeting goes into their calendar, and the organizer sees them with their answer.
 
 **Moving or cancelling:** drag the meeting to the new time, or open it and click **Delete**. The webmail asks
 whether to notify the participants. A new time sets everyone's answer back to "waiting": they confirm the new
