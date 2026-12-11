@@ -1,8 +1,8 @@
 diff --git a/plugins/calendar/calendar_ui.js b/plugins/calendar/calendar_ui.js
-index 0249265f..b7dbd2de 100644
+index 03eb2398..b1985dc9 100644
 --- a/plugins/calendar/calendar_ui.js
 +++ b/plugins/calendar/calendar_ui.js
-@@ -3305,11 +3305,18 @@ function rcube_calendar_ui(settings)
+@@ -3320,11 +3320,18 @@ function rcube_calendar_ui(settings)
        // remove temp events
        fc.fullCalendar('removeEvents', function(e){ return e.temp; });
  

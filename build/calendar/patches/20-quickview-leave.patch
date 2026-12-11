@@ -1,5 +1,5 @@
 diff --git a/plugins/calendar/calendar_ui.js b/plugins/calendar/calendar_ui.js
-index 07336d92..7c7b1c11 100644
+index 5b3245d4..abf90c75 100644
 --- a/plugins/calendar/calendar_ui.js
 +++ b/plugins/calendar/calendar_ui.js
 @@ -2810,6 +2810,9 @@ function rcube_calendar_ui(settings)

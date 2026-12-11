@@ -1,75 +1,110 @@
 diff --git a/plugins/calendar/calendar_ui.js b/plugins/calendar/calendar_ui.js
-index 97483270..cf6331d0 100644
+index 97483270..661d43df 100644
 --- a/plugins/calendar/calendar_ui.js
 +++ b/plugins/calendar/calendar_ui.js
-@@ -2886,6 +2886,43 @@ function rcube_calendar_ui(settings)
+@@ -2886,16 +2886,68 @@ function rcube_calendar_ui(settings)
          }), true, true);
      };
  
-+    // the calendar a new event goes to (Flashlight), of the switched-on ones the user may add events to: the one shown
-+    // alone ("eye"); else the only one; else the selected one; else the user's own; else the first in the list. If
-+    // there is none, the user's own calendar.
++    // the calendar a new event goes to (Flashlight): one of the calendars on the screen (with an "eye" on, those;
++    // else the switched-on ones) the user may add events to. The only one; else the selected one; else the user's
++    // main calendar; else their first own one; else the first in the list. None: null, and new_event_calendar() tells
++    // the user why no event dialog opens.
 +    this.default_calendar = function()
 +    {
-+      var on = [], own = [], i, cal, selected = String(this.selected_calendar), mine = String(settings.default_calendar);
++      var shown = [], eye = {}, order = [], seen = {}, i, id, cal,
++        selected = String(this.selected_calendar), mine = String(settings.default_calendar);
 +
-+      for (i = 0; i < this.quickview_sources.length; i++) {
-+        cal = this.calendars[this.quickview_sources[i].id];
-+        if (cal && cal.editable)
-+          return cal.id;
-+      }
++      $.each(this.quickview_sources, function(i, src) { eye[String(src.id)] = true; });
 +
-+      $.each(this.calendars, function(id, cal) {
-+        if (cal.active && cal.editable) {
-+          on.push(String(id));
-+          if (cal.group == 'personal')
-+            own.push(String(id));
-+        }
++      // the order of the list at the left (the calendars object may be in another one)
++      if (calendars_list)
++        calendars_list.container.find('li[id^="rcmlical"]').each(function() {
++          id = this.id.replace(/^rcmlical/, '');
++          if (!seen[id]) { seen[id] = true; order.push(id); }
++        });
++      $.each(this.calendars, function(id) {
++        id = String(id);
++        if (!seen[id]) { seen[id] = true; order.push(id); }
 +      });
 +
-+      if (on.length == 1)
-+        return on[0];
-+      if ($.inArray(selected, on) >= 0)
++      for (i = 0; i < order.length; i++) {
++        cal = this.calendars[order[i]];
++        if (cal && cal.editable && (this.quickview_active ? eye[order[i]] : cal.active))
++          shown.push(order[i]);
++      }
++
++      if (!shown.length)
++        return null;
++      if (shown.length == 1)
++        return shown[0];
++      if ($.inArray(selected, shown) >= 0)
 +        return selected;
-+      if (own.length)
-+        return $.inArray(mine, own) >= 0 ? mine : own[0];
-+      if (on.length)
-+        return on[0];
-+      if (this.calendars[mine] && this.calendars[mine].editable)
++      if ($.inArray(mine, shown) >= 0)
 +        return mine;
-+      for (i in this.calendars)
-+        if (this.calendars[i].group == 'personal' && this.calendars[i].editable)
-+          return i;
-+      return this.selected_calendar;
++      for (i = 0; i < shown.length; i++)
++        if (this.calendars[shown[i]].group == 'personal')
++          return shown[i];
++      return shown[0];
++    };
++
++    // the calendar for a new event, or null with a warning: no calendar on the screen takes new events (Flashlight)
++    this.new_event_calendar = function()
++    {
++      var id = this.default_calendar();
++      if (id === null)
++        rcmail.display_message(rcmail.gettext('nocalendarshown', 'calendar'), 'warning');
++      return id;
 +    };
 +
      // public method to bring up the new event dialog
      this.add_event = function(templ) {
-       if (this.selected_calendar) {
-@@ -2895,7 +2932,7 @@ function rcube_calendar_ui(settings)
+-      if (this.selected_calendar) {
++      var calendar = this.new_event_calendar();
++      if (calendar !== null) {
+         var now = new Date();
+         var date = fc_current_date();
+         date.setHours(now.getHours()+1);
          date.setMinutes(0);
          var end = new Date(date.getTime());
          end.setHours(date.getHours()+1);
 -        event_edit_dialog('new', $.extend({ start:date, end:end, allDay:false, calendar:this.selected_calendar }, templ || {}));
-+        event_edit_dialog('new', $.extend({ start:date, end:end, allDay:false, calendar:this.default_calendar() }, templ || {}));
++        event_edit_dialog('new', $.extend({ start:date, end:end, allDay:false, calendar:calendar }, templ || {}));
        }
      };
  
-@@ -3752,7 +3789,7 @@ function rcube_calendar_ui(settings)
+@@ -3751,8 +3803,9 @@ function rcube_calendar_ui(settings)
+       // callback for date range selection
        select: function(start, end, e, view) {
          var range_select = (start.hasTime() || start != end)
-         if (dialog_check(e) && range_select)
+-        if (dialog_check(e) && range_select)
 -          event_edit_dialog('new', { start:start, end:end, allDay:!start.hasTime(), calendar:me.selected_calendar });
-+          event_edit_dialog('new', { start:start, end:end, allDay:!start.hasTime(), calendar:me.default_calendar() });
++        var calendar;
++        if (dialog_check(e) && range_select && (calendar = me.new_event_calendar()) !== null)
++          event_edit_dialog('new', { start:start, end:end, allDay:!start.hasTime(), calendar:calendar });
          if (range_select || ignore_click)
            view.calendar.unselect();
        },
-@@ -3763,7 +3800,7 @@ function rcube_calendar_ui(settings)
+@@ -3763,7 +3816,9 @@ function rcube_calendar_ui(settings)
            var enddate = new Date();
            if (date.hasTime())
              enddate.setTime(date.toDate().getTime() + DAY_MS - 60000);
 -          return event_edit_dialog('new', { start:date, end:enddate, allDay:!date.hasTime(), calendar:me.selected_calendar });
-+          return event_edit_dialog('new', { start:date, end:enddate, allDay:!date.hasTime(), calendar:me.default_calendar() });
++          var calendar = me.new_event_calendar();
++          return calendar === null ? false
++            : event_edit_dialog('new', { start:date, end:enddate, allDay:!date.hasTime(), calendar:calendar });
          }
  
          if (!ignore_click) {
+diff --git a/plugins/calendar/localization/en_US.inc b/plugins/calendar/localization/en_US.inc
+index 1a16b1e8..877f07d4 100644
+--- a/plugins/calendar/localization/en_US.inc
++++ b/plugins/calendar/localization/en_US.inc
+@@ -264,6 +264,7 @@ $labels['errorimportingevent'] = 'Failed to import the event';
+ $labels['importwarningexists'] = 'A copy of this event already exists in your calendar.';
+ $labels['newerversionexists'] = 'A newer version of this event already exists! Aborted.';
+ $labels['nowritecalendarfound'] = 'No calendar found to save the event';
++$labels['nocalendarshown'] = 'No calendar on the screen takes new events. Switch on a calendar you may add events to, or look at it with its eye.';
+ $labels['importedsuccessfully'] = 'The event was successfully added to \'$calendar\'';
+ $labels['updatedsuccessfully'] = 'The event was successfully updated in \'$calendar\'';
+ $labels['attendeupdateesuccess'] = 'Successfully updated the participant\'s status';

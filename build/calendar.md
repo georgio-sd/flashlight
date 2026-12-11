@@ -75,10 +75,11 @@ one this folder describes.
     user's own meetings (the plugins took it for someone else's meeting and sent nothing). The participants' list in
     the text of an invitation letter no longer names the organizer. With `calendar_allow_invite_shared` (set in
     Flashlight's calendar settings) the user may invite people there.
-  - `13-new-event-calendar.patch`: the calendar a new event goes to, of the switched-on ones the user may add events
-    to: the one shown alone (the "eye"); else the only one; else the selected one in the list; else the user's own;
-    else the first in the list; with none switched on, the user's own (the plugins took the selected one, often a
-    switched-off calendar whose new events the user then didn't see).
+  - `13-new-event-calendar.patch`: a new event goes to a calendar on the screen only: of those with an "eye" on
+    (else of the switched-on ones), the ones the user may add events to. The only one; else the one selected in the
+    list; else the user's main calendar; else their first own one; else the first in the list. With none, no event
+    dialog opens and a warning (`nocalendarshown`) tells the user to show a calendar they may add events to. The
+    plugins took the selected calendar, often one off the screen, whose new events the user then didn't see.
   - `14-answer-for-owner.patch`: in a calendar the user may change, the owner's invitations show the answer
     buttons, and the user answers for the owner (the answer letter names the owner, `SENT-BY` the user; Kolab's own
     way of answering for a resource).

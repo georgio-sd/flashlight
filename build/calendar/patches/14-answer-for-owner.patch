@@ -23,7 +23,7 @@ index 93e0537d..b5fb25a7 100644
                          $itip = $this->load_itip();
                          $itip->set_sender_email($reply_sender);
 diff --git a/plugins/calendar/calendar_ui.js b/plugins/calendar/calendar_ui.js
-index cf6331d0..8c48ab00 100644
+index 661d43df..2fe43a13 100644
 --- a/plugins/calendar/calendar_ui.js
 +++ b/plugins/calendar/calendar_ui.js
 @@ -2391,7 +2391,12 @@ function rcube_calendar_ui(settings)

@@ -1,5 +1,5 @@
 diff --git a/plugins/calendar/calendar_ui.js b/plugins/calendar/calendar_ui.js
-index b7dbd2de..299bc20d 100644
+index b1985dc9..7c211a72 100644
 --- a/plugins/calendar/calendar_ui.js
 +++ b/plugins/calendar/calendar_ui.js
 @@ -1920,6 +1920,9 @@ function rcube_calendar_ui(settings)
@@ -12,7 +12,7 @@ index b7dbd2de..299bc20d 100644
        dispname = '<span' + ((data.email && data.email != dispname) ? ' title="' + Q(data.email) + '"' : '') + '>' + dispname + '</span>';
  
        // role selection
-@@ -4014,7 +4017,7 @@ function rcube_calendar_ui(settings)
+@@ -4032,7 +4035,7 @@ function rcube_calendar_ui(settings)
                var owner_cal = me.calendars[$('#edit-calendar').val()],
                  owner = owner_cal && owner_cal.editable && owner_cal.owner ? String(owner_cal.owner).toLowerCase() : '';
                if (owner && owner.indexOf('@') > 0 && settings.identity.emails.indexOf(';' + owner) < 0)

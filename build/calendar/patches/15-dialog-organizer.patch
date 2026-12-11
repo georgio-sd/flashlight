@@ -1,8 +1,8 @@
 diff --git a/plugins/calendar/calendar_ui.js b/plugins/calendar/calendar_ui.js
-index 8c48ab00..0249265f 100644
+index 2fe43a13..03eb2398 100644
 --- a/plugins/calendar/calendar_ui.js
 +++ b/plugins/calendar/calendar_ui.js
-@@ -4001,9 +4001,15 @@ function rcube_calendar_ui(settings)
+@@ -4019,9 +4019,15 @@ function rcube_calendar_ui(settings)
              // update free-busy status if needed
              if (freebusy_ui.needsupdate && me.selected_event)
                update_freebusy_status(me.selected_event);

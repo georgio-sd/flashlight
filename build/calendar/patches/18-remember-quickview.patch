@@ -15,7 +15,7 @@ index b5fb25a7..11d94b87 100644
                  if (!$this->driver->subscribe_calendar($cal)) {
                      $this->rc->output->show_message($this->gettext('errorsaving'), 'error');
 diff --git a/plugins/calendar/calendar_ui.js b/plugins/calendar/calendar_ui.js
-index 299bc20d..07336d92 100644
+index 7c211a72..5b3245d4 100644
 --- a/plugins/calendar/calendar_ui.js
 +++ b/plugins/calendar/calendar_ui.js
 @@ -2770,7 +2770,7 @@ function rcube_calendar_ui(settings)
@@ -40,7 +40,7 @@ index 299bc20d..07336d92 100644
      };
  
      // disable quickview mode
-@@ -3905,6 +3911,13 @@ function rcube_calendar_ui(settings)
+@@ -3923,6 +3929,13 @@ function rcube_calendar_ui(settings)
        }
      }));
  

@@ -241,11 +241,18 @@ The webmail remembers both for your next visit.
 - **Show or hide** a calendar in your usual view: click its switch.
 - **Look at one calendar alone:** click its eye. To add one more calendar to the look, Ctrl-click its eye.
 - **Back to the usual view:** click the eye again (with several eyes on, Ctrl-click each of them).
-- **Choose where a new event goes:** the event dialog has a **Calendar** field. The webmail fills it in by itself:
-  1. the calendar shown alone with its eye;
-  2. else the only switched-on calendar you may add events to;
-  3. else the calendar selected in the list (click its name);
-  4. else your own calendar.
+- **Choose where a new event goes:** a new event goes to a calendar you see: one with an eye on, or, with no eye
+  on, a switched-on one, and one you may add events to. Of those, the webmail fills in the **Calendar** field of
+  the event dialog with:
+  1. the only one;
+  2. else the one selected in the list (click its name);
+  3. else your main calendar;
+  4. else another calendar of your own;
+  5. else the first in the list.
+
+  You can still choose another calendar in that field. If no calendar you see takes new events (say, you look
+  with the eye at a calendar shown to you to read only), no event dialog opens: the webmail asks you to show a
+  calendar you may add events to.
 
 ## Part 2. The address book: colleagues and groups
 
