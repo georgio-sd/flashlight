@@ -20,8 +20,27 @@ folder is frozen.
 | oletools (macro check in attachments) | 0.60.2 | 0.60.2 |
 | olefy (connects oletools to Rspamd) | 9c01c57 | 9c01c57 |
 | amazon-efs-utils (EFS client) | 4.0.0 | 4.0.0 |
+| Kolab calendar plugins (webmail calendar) | — | **3.6.1** |
+| SabreDAV (CalDAV/CardDAV server) | — | **4.7.1** |
+
+### Added
+
+- Calendars and contacts (BETA), guide: [docs/CALENDAR.md](docs/CALENDAR.md). A calendar in the webmail, and
+  CalDAV and CardDAV for phones and computers (iPhone, iPad, Android with DAVx5, Thunderbird, Mac):
+  - meetings with invitations and answers by mail, with colleagues and people outside;
+  - a calendar shown to colleagues to read, or to read and change: an assistant makes meetings in the manager's
+    calendar in the manager's name, and answers invitations for them;
+  - private and confidential events: others see "Busy" and the time only;
+  - invitations and answers from outside go into the calendar by themselves; by default an invitation only from
+    someone you wrote to or have in your contacts, settings in `/mnt/mailserver/etc/calendar/custom.ini`;
+  - the address book "Colleagues" with everyone of the mail domain, in the webmail and on phones.
+- Mail programs and phones set themselves up from a mail address: the DNS of each mail domain gets the records
+  that point them to the server for mail (IMAP, sending), calendars and contacts.
 
 ### Changed
+
+- Global Sieve scripts: the slots `sieve_before2` to `sieve_before10` are Flashlight's now; an administrator's own
+  scripts go from `sieve_before11`.
 
 - Quieter logs: scanners' requests for missing PHP files no longer reach PHP and no longer log "Primary script
   unknown", refused requests by IP address no longer log an error each, and sshd no longer logs
@@ -29,6 +48,12 @@ folder is frozen.
   instead of overridden).
 - Mail storage statistics page: the storage growth figures stand in even columns, so the row no longer shifts as the
   periods fill in, and the size stored now is set apart from them.
+
+### Fixed
+
+- One user's wrong password no longer slows down sign-in to the webmail for everyone: the mail server delayed
+  all sign-ins coming through the webmail after a few failures. fail2ban now sees the real address of each
+  webmail sign-in.
 
 ## [1.3] - 2026-12-02
 
