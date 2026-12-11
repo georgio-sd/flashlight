@@ -129,3 +129,9 @@ CREATE TABLE IF NOT EXISTS flashlight_auth_cache (
     mac BINARY(32) NOT NULL,
     expires INT UNSIGNED NOT NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- caldav-server.php: a failed sign-in (an HMAC of the address, name and password) is reported once in 10 minutes
+CREATE TABLE IF NOT EXISTS flashlight_auth_failures (
+    mac BINARY(32) NOT NULL PRIMARY KEY,
+    expires INT UNSIGNED NOT NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;

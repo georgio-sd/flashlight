@@ -899,13 +899,17 @@ dav_dir=/var/www/dav
 cd ~
 aws s3 cp s3://$BUCKET_CONFIG/$cal_tar .
 aws s3 cp s3://$BUCKET_CONFIG/$dav_tar .
-rm -rf $rc_plugins/calendar $rc_plugins/libcalendaring $rc_plugins/libkolab $rc_plugins/domain_directory
+rm -rf $rc_plugins/calendar $rc_plugins/libcalendaring $rc_plugins/libkolab $rc_plugins/domain_directory \
+  $rc_plugins/client_address
 # (--touch: the files get this boot's time; the package keeps a fixed one, and Roundcube puts the time into the
 # address of a script, so without it browsers would keep a rebuilt package's old scripts from their cache)
 tar xzf $cal_tar -C $rc_plugins --no-same-owner --touch
 mkdir $rc_plugins/domain_directory
 aws s3 cp s3://$BUCKET_CONFIG/domain_directory.php $rc_plugins/domain_directory/
 aws s3 cp s3://$BUCKET_CONFIG/domain_directory_book.php $rc_plugins/domain_directory/
+# tells Dovecot the address of the person signing in to the webmail (login_trusted_networks in dovecot.conf)
+mkdir $rc_plugins/client_address
+aws s3 cp s3://$BUCKET_CONFIG/client_address.php $rc_plugins/client_address/
 # the plugins' settings: their own defaults, then ours (which include the admin's custom.inc.php again at the end,
 # as a plugin's config is read after Roundcube's)
 for p in calendar libkolab; do

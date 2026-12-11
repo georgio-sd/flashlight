@@ -1102,8 +1102,16 @@ class FlashlightAuth extends Sabre\DAV\Auth\Backend\AbstractBasic
 
     protected function validateUserPass($username, $password)
     {
-        if (!preg_match('/^[^\s@]+@[^\s@]+$/', $username) || $password === '' || !$this->password_ok($username, $password)) {
-            self::log_failure($username);
+        if (!preg_match('/^[^\s@]+@[^\s@]+$/', $username) || $password === '') {
+            $this->failed($username, $password, true);
+            return false;
+        }
+        $ok = $this->password_ok($username, $password);
+        if ($ok !== true) {
+            // (no answer from Dovecot isn't a wrong password: neither remembered nor reported)
+            if ($ok === false) {
+                $this->failed($username, $password, false);
+            }
             return false;
         }
         $uri = 'principals/' . $username;
@@ -1119,8 +1127,10 @@ class FlashlightAuth extends Sabre\DAV\Auth\Backend\AbstractBasic
         return true;
     }
 
-    // the sign-in cache keeps an HMAC of the address and password, never the password
-    private function password_ok(string $username, string $password): bool
+    // The sign-in cache keeps an HMAC of the address and password, never the password. A wrong password tried again
+    // within 10 minutes from the same address (failed() remembers it) is refused at once, without asking Dovecot.
+    // true: right, false: wrong, null: Dovecot gave no answer.
+    private function password_ok(string $username, string $password): ?bool
     {
         $mac = hash_hmac('sha256', $username . "\0" . $password, $this->cache_key, true);
         $cached = $this->pdo->prepare('SELECT mac FROM flashlight_auth_cache WHERE username = ? AND expires > ?');
@@ -1129,41 +1139,67 @@ class FlashlightAuth extends Sabre\DAV\Auth\Backend\AbstractBasic
         if ($known !== false && hash_equals($known, $mac)) {
             return true;
         }
-        if (!self::imap_login($username, $password)) {
+        $failed = $this->pdo->prepare('SELECT 1 FROM flashlight_auth_failures WHERE mac = ? AND expires > ?');
+        $failed->execute([$this->failure_mac($username, $password), time()]);
+        if ($failed->fetchColumn()) {
             return false;
         }
-        $this->pdo->prepare('REPLACE INTO flashlight_auth_cache (username, mac, expires) VALUES (?, ?, ?)')
-            ->execute([$username, $mac, time() + self::CACHE_SECONDS]);
-        $this->pdo->prepare('DELETE FROM flashlight_auth_cache WHERE expires < ?')->execute([time()]);
-        return true;
+        $ok = self::imap_login($username, $password);
+        if ($ok === true) {
+            $this->pdo->prepare('REPLACE INTO flashlight_auth_cache (username, mac, expires) VALUES (?, ?, ?)')
+                ->execute([$username, $mac, time() + self::CACHE_SECONDS]);
+            $this->pdo->prepare('DELETE FROM flashlight_auth_cache WHERE expires < ?')->execute([time()]);
+        }
+        return $ok;
     }
 
-    // one IMAP login to Dovecot (AUTHENTICATE PLAIN with the initial response)
-    private static function imap_login(string $user, string $password): bool
+    // One IMAP login to Dovecot (AUTHENTICATE PLAIN with the initial response), telling it the client's address first
+    // (IMAP ID, trusted from 127.0.0.1: login_trusted_networks in dovecot.conf): Dovecot slows down that address after
+    // failed logins, not every user of the calendar (all of whose checks come from 127.0.0.1).
+    private static function imap_login(string $user, string $password): ?bool
     {
         $s = @stream_socket_client('tcp://127.0.0.1:143', $errno, $error, 5);
         if (!$s) {
-            return false;
+            return null;
         }
         stream_set_timeout($s, 15);
         fgets($s);
-        fwrite($s, 'a AUTHENTICATE PLAIN ' . base64_encode("\0$user\0$password") . "\r\n");
-        $ok = false;
+        $client = $_SERVER['REMOTE_ADDR'] ?? '';
+        if (filter_var($client, FILTER_VALIDATE_IP)) {
+            fwrite($s, 'a ID ("x-originating-ip" "' . $client . '")' . "\r\n");
+            while (($line = fgets($s)) !== false && strncmp($line, 'a ', 2) !== 0) {
+            }
+        }
+        fwrite($s, 'b AUTHENTICATE PLAIN ' . base64_encode("\0$user\0$password") . "\r\n");
+        $ok = null;
         while (($line = fgets($s)) !== false) {
-            if (strncmp($line, 'a ', 2) === 0) {
-                $ok = strncmp($line, 'a OK', 4) === 0;
+            if (strncmp($line, 'b ', 2) === 0) {
+                $ok = strncmp($line, 'b OK', 4) === 0;
                 break;
             }
         }
-        fwrite($s, "b LOGOUT\r\n");
+        fwrite($s, "c LOGOUT\r\n");
         fclose($s);
         return $ok;
     }
 
-    // for fail2ban: the client's address comes before the name it tried, which is cut and cleaned (a name can't
-    // fake an address in the line)
-    private static function log_failure(string $username): void
+    private function failure_mac(string $username, string $password): string
     {
+        return hash_hmac('sha256', ($_SERVER['REMOTE_ADDR'] ?? '-') . "\0" . $username . "\0" . $password, $this->cache_key, true);
+    }
+
+    // A wrong password, remembered for 10 minutes (an HMAC of the address, name and password) and reported for
+    // fail2ban once: a program with an old or mistyped password retries it at every sync (DAVx5 several times at
+    // once), and that isn't guessing; every other password counts. The client's address comes before the name it
+    // tried, which is cut and cleaned (a name can't fake an address in the line).
+    private function failed(string $username, string $password, bool $always): void
+    {
+        $this->pdo->prepare('DELETE FROM flashlight_auth_failures WHERE expires < ?')->execute([time()]);
+        $new = $this->pdo->prepare('INSERT IGNORE INTO flashlight_auth_failures (mac, expires) VALUES (?, ?)');
+        $new->execute([$this->failure_mac($username, $password), time() + 600]);
+        if (!$new->rowCount() && !$always) {
+            return;
+        }
         $name = substr(preg_replace('/[^\x21-\x7e]/', '?', $username), 0, 100);
         @file_put_contents(__DIR__ . '/logs/auth.log', sprintf("%s DAV login failed from %s for user %s\n",
             date('Y-m-d H:i:s'), $_SERVER['REMOTE_ADDR'] ?? '-', $name), FILE_APPEND | LOCK_EX);

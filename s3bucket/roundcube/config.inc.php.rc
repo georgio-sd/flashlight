@@ -33,9 +33,11 @@ $config['cipher_method'] = 'AES-256-CBC';
 
 // (markasjunk, the "Spam" and "Not spam" buttons, with the spam filter: base.sh fills it in)
 // calendar: Kolab's calendar on Flashlight's CalDAV server; domain_directory: the "Colleagues" address book (the
-// mailboxes and aliases of the user's own domain). Without the calendar, in custom.inc.php:
+// mailboxes and aliases of the user's own domain); client_address: tells Dovecot the user's real address (its
+// slow-down after failed logins then hits that address alone). Without the calendar, in custom.inc.php:
 //   $config['plugins'] = array_values(array_diff($config['plugins'], ['calendar']));
-$config['plugins'] = ['acl', 'managesieve', 'userinfo'{AntispamPlugins}, 'calendar', 'domain_directory'];
+$config['plugins'] = ['acl', 'managesieve', 'userinfo'{AntispamPlugins}, 'calendar', 'domain_directory',
+    'client_address'];
 // the calendar's PHP libraries (they come with it, in the libkolab plugin's folder)
 if (is_file(__DIR__ . '/../plugins/libkolab/vendor/autoload.php')) {
     require_once __DIR__ . '/../plugins/libkolab/vendor/autoload.php';
