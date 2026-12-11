@@ -7,12 +7,12 @@ mail server. The build host only needs PHP, so use a temporary EC2 instance, or 
 the script writes only to the folder it is given (the build changes nothing else there, except git, which is
 installed for it and removed after).
 
-Current build `fl9`, built 2026-12-10 on AlmaLinux 10.3 with PHP 8.3.37 and Composer 2.11.3:
+Current build `fl10`, built 2026-12-11 on AlmaLinux 10.3 with PHP 8.3.37 and Composer 2.11.3:
 
 | Package | Contents | SHA-256 |
 |---|---|---|
-| `roundcube-kolab-calendar-3.6.1-fl9.tar.gz` | Kolab's plugins calendar, libcalendaring and libkolab at release 3.6.1 (commit `ca804db0`) with our patches; their libraries in `libkolab/vendor/`; the compiled Elastic styles | `7f363ed0a056f89d4dcbdfbd5905bceb107553eda3f2390dcb5c22f6a10d59a5` |
-| `sabredav-4.7.1-fl9.tar.gz` | `vendor/` of the CalDAV server: SabreDAV 4.7.1 and its libraries | `630689d3ced3b578a07c56c3151ae0703f5438815f3f737757255af01689b5c8` |
+| `roundcube-kolab-calendar-3.6.1-fl10.tar.gz` | Kolab's plugins calendar, libcalendaring and libkolab at release 3.6.1 (commit `ca804db0`) with our patches; their libraries in `libkolab/vendor/`; the compiled Elastic styles | `496b9c9733ae4035df84078ef5c1deb8c4375be207531f43c7db97592aac986c` |
+| `sabredav-4.7.1-fl10.tar.gz` | `vendor/` of the CalDAV server: SabreDAV 4.7.1 and its libraries | `630689d3ced3b578a07c56c3151ae0703f5438815f3f737757255af01689b5c8` |
 
 Published in `packages/` of the release folder (`s3://flashlight-mail-server/vX.Y/packages/`). A rebuild from the
 same files gives the same archives (fixed owners, order and times), so the checksums show that a package is the
@@ -93,6 +93,9 @@ one this folder describes.
     there names its organizer.
   - `18-remember-quickview.patch`: the calendars shown alone (the "eye") are remembered with the calendars' other
     settings of the user (as their switches are), and shown so again at the next visit.
+  - `19-utc-times-local.patch`: the time of an invitation or answer letter was shown in the event's own time zone,
+    and Gmail writes its times in UTC ("16:00 - 17:00 (UTC)" for an 11:00 meeting in New York). A time in UTC is
+    shown in the user's time zone now; an event with a time zone of its own is shown as before.
 - `kolab/`: the plugins' libraries: sabre/vobject 4.5.9 and PEAR HTTP_Request2 2.7.0 (with their dependencies).
   Left out on purpose: caxy/php-htmldiff (GPL 2.0) and lolli42/finediff, which only the event history needs, and
   the CalDAV driver has no history.
@@ -134,6 +137,6 @@ Upload them to `s3://flashlight-mail-server/vX.Y/packages/` and update their nam
 - **Roundcube**: when the release takes a newer Roundcube package, set `RC_TAR`, `RC_URL` and `RC_SHA256` in
   `build.sh` and rebuild: the styles are compiled against Roundcube's own sources.
 
-Raise `BUILD` (`fl10`, ...) for a rebuild of the same versions with other patches or libraries. Test a fresh
+Raise `BUILD` (`fl11`, ...) for a rebuild of the same versions with other patches or libraries. Test a fresh
 install and an instance replacement with the new packages: webmail calendar, a phone or Thunderbird over CalDAV,
 an invitation, sharing a calendar.

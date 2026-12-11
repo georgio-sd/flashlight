@@ -27,7 +27,11 @@
 //   meetings are the owner's (the owner is their organizer, the user SENT-BY), invitations, changes and answers go
 //   out as the owner, and the answers come back to the owner's meeting.
 // - Changes made in mail programs and phones reach people outside the domain by letter (iMIP), sent with the
-//   user's own sign-in on port 587 (logs/imip.log); the webmail sends its own letters.
+//   user's own sign-in on port 587 (logs/imip.log); the webmail sends its own letters. Their answers, and
+//   invitations of people outside, go into the calendar when such a letter is delivered (FlashlightLetters; the
+//   admin's switches in /mnt/mailserver/etc/calendar/custom.ini).
+// - Mail programs and phones get a read-only address book "Colleagues (<domain>)" (CardDAV): the people of the
+//   user's own mail domain, so a phone suggests them as attendees.
 // - /dav/freebusy/<address>.ifb gives a person's busy times, without titles, to users of the same domain (the
 //   CalConnect "Freebusy Read URL" the Kolab calendar asks for).
 
@@ -618,6 +622,149 @@ class FlashlightSchedule extends Sabre\CalDAV\Schedule\Plugin
     }
 }
 
+// The "Colleagues (<domain>)" address book of mail programs and phones (CardDAV): the active mailboxes of the user's
+// own mail domain with their names, as the webmail's "Colleagues" book but without its groups (a phone can't invite
+// a group's people). Read only: the book and its cards give their owner the read right alone, and every write is
+// refused. Its ID is the user's principal, so each card knows whose it is.
+class FlashlightColleagues extends Sabre\CardDAV\Backend\AbstractBackend
+{
+    private array $cards = [];
+
+    public function __construct(private PDO $pdo)
+    {
+    }
+
+    public function getAddressBooksForUser($principalUri)
+    {
+        if (($domain = self::domain($principalUri)) === null) {
+            return [];
+        }
+        return [[
+            'id' => $principalUri,
+            'uri' => 'colleagues',
+            'principaluri' => $principalUri,
+            '{DAV:}displayname' => 'Colleagues (' . $domain . ')',
+            '{' . Sabre\CardDAV\Plugin::NS_CARDDAV . '}addressbook-description' => 'People of ' . $domain,
+            '{http://calendarserver.org/ns/}getctag' => md5(implode(' ', array_column($this->cards($principalUri), 'etag'))),
+        ]];
+    }
+
+    public function getCards($addressBookId)
+    {
+        return array_values($this->cards($addressBookId));
+    }
+
+    public function getCard($addressBookId, $cardUri)
+    {
+        return $this->cards($addressBookId)[$cardUri] ?? false;
+    }
+
+    public function getMultipleCards($addressBookId, array $uris)
+    {
+        $cards = $this->cards($addressBookId);
+        return array_values(array_filter(array_map(fn($uri) => $cards[$uri] ?? null, $uris)));
+    }
+
+    public function updateAddressBook($addressBookId, Sabre\DAV\PropPatch $propPatch)
+    {
+    }
+
+    public function createAddressBook($principalUri, $url, array $properties)
+    {
+        throw new Sabre\DAV\Exception\Forbidden('There are no address books of your own here');
+    }
+
+    public function deleteAddressBook($addressBookId)
+    {
+        throw new Sabre\DAV\Exception\Forbidden('The colleagues\' address book is read only');
+    }
+
+    public function createCard($addressBookId, $cardUri, $cardData)
+    {
+        throw new Sabre\DAV\Exception\Forbidden('The colleagues\' address book is read only');
+    }
+
+    public function updateCard($addressBookId, $cardUri, $cardData)
+    {
+        throw new Sabre\DAV\Exception\Forbidden('The colleagues\' address book is read only');
+    }
+
+    public function deleteCard($addressBookId, $cardUri)
+    {
+        throw new Sabre\DAV\Exception\Forbidden('The colleagues\' address book is read only');
+    }
+
+    private static function domain(string $principalUri): ?string
+    {
+        return preg_match('#^principals/[^/@]+@([^/@]+)$#', $principalUri, $m) ? strtolower($m[1]) : null;
+    }
+
+    // the cards by file name (vCard 3.0: name, structured name with the last word as the family name, address)
+    private function cards(string $principalUri): array
+    {
+        if (isset($this->cards[$principalUri])) {
+            return $this->cards[$principalUri];
+        }
+        $cards = [];
+        if (($domain = self::domain($principalUri)) !== null) {
+            $people = $this->pdo->prepare('SELECT email, name FROM roundcube.directory_mailbox WHERE domain = ? ORDER BY email');
+            $people->execute([$domain]);
+            foreach ($people->fetchAll(PDO::FETCH_NUM) as [$email, $name]) {
+                $email = strtolower((string) $email);
+                $name = trim((string) $name);
+                $words = $name === '' ? [] : preg_split('/\s+/u', $name);
+                $family = count($words) > 1 ? array_pop($words) : '';
+                $uid = 'colleague-' . md5($email);
+                $card = new Sabre\VObject\Component\VCard(['VERSION' => '3.0', 'PRODID' => '-//Flashlight//Colleagues//EN',
+                    'UID' => $uid, 'FN' => $name !== '' ? $name : $email, 'N' => [$family, implode(' ', $words), '', '', '']]);
+                $card->add('EMAIL', $email, ['TYPE' => ['INTERNET', 'WORK']]);
+                $data = $card->serialize();
+                $card->destroy();
+                $cards[$uid . '.vcf'] = ['uri' => $uid . '.vcf', 'carddata' => $data, 'etag' => '"' . md5($data) . '"',
+                    'size' => strlen($data), 'lastmodified' => null,
+                    'acl' => [['privilege' => '{DAV:}read', 'principal' => $principalUri, 'protected' => true]]];
+            }
+        }
+        return $this->cards[$principalUri] = $cards;
+    }
+}
+
+// the address book nodes, giving their owner the read right alone (FlashlightColleagues)
+class FlashlightAddressBookRoot extends Sabre\CardDAV\AddressBookRoot
+{
+    public function getChildForPrincipal(array $principal)
+    {
+        return new FlashlightAddressBookHome($this->carddavBackend, $principal['uri']);
+    }
+}
+
+class FlashlightAddressBookHome extends Sabre\CardDAV\AddressBookHome
+{
+    public function getChildren()
+    {
+        return array_map(fn($book) => new FlashlightAddressBook($this->carddavBackend, $book),
+            $this->carddavBackend->getAddressBooksForUser($this->principalUri));
+    }
+
+    public function getACL()
+    {
+        return [['privilege' => '{DAV:}read', 'principal' => $this->principalUri, 'protected' => true]];
+    }
+}
+
+class FlashlightAddressBook extends Sabre\CardDAV\AddressBook
+{
+    public function getACL()
+    {
+        return [['privilege' => '{DAV:}read', 'principal' => $this->addressBookInfo['principaluri'], 'protected' => true]];
+    }
+
+    public function getChildACL()
+    {
+        return $this->getACL();
+    }
+}
+
 class FlashlightNames
 {
     private static array $people = [];
@@ -1052,50 +1199,99 @@ class FlashlightAuth extends Sabre\DAV\Auth\Backend\AbstractBasic
     }
 }
 
-// a person's busy times from their own calendars (events marked free and cancelled ones don't count); an active
-// mailbox of the domain without a calendar yet has no events, so it is free (unknown would look like a wrong address)
-// Answers of people outside to the user's meetings, by letter (iMIP REPLY): Dovecot hands each delivered letter with
-// one to http://127.0.0.1:8008/dav/imip-reply/<mailbox> (a Sieve script, with a key written by base.sh), and the
-// answer is taken into the meeting it belongs to. Only when the letter came from outside and is genuine, by the
-// Authentication-Results header our server wrote on taking it (Rspamd's dmarc=pass, or a DKIM signature of the
-// sender's domain, which OpenDKIM checks without the spam filter), from an attendee of the meeting answering for
-// themselves, to the meeting's organizer, and not to an older version of it. The letter stays in the mailbox
-// (logs/imip.log). Colleagues' answers don't need it: the server delivers them.
-class FlashlightReplies
+// Letters about meetings from people outside (iMIP): Dovecot hands each delivered letter with a calendar part to
+// http://127.0.0.1:8008/dav/imip/<mailbox> (a Sieve script, with a key written by base.sh), and the meeting goes
+// into the user's calendar, as the admin's settings let it (/mnt/mailserver/etc/calendar/custom.ini):
+// - an answer to the user's meeting (REPLY, answers_from_outside = yes) is taken into the meeting, from an attendee
+//   answering for themselves, not to an older version of it;
+// - an invitation (REQUEST, invitations_from_outside = all or known) goes into the user's first calendar, waiting
+//   for the user's answer, if the user is invited and, with "known", knows the organizer (wrote to them or has them
+//   in contacts, as Roundcube keeps them, or has a meeting with them); its changes and its cancellation (CANCEL)
+//   change the meeting. A change or cancellation of one occurrence of a series is left to the letter (Sabre would
+//   change the whole series).
+// Only a genuine letter from outside counts (see genuine()), from the organizer or the one sending for them for an
+// invitation. The letter stays in the mailbox (logs/imip.log). Colleagues' meetings don't need it: the server
+// delivers them.
+class FlashlightLetters
 {
-    public function __construct(private PDO $pdo, private Sabre\CalDAV\Backend\PDO $calendars)
+    public function __construct(private PDO $pdo, private Sabre\CalDAV\Backend\PDO $calendars,
+        private FlashlightPrincipals $principals)
     {
     }
 
-    public function take(string $mailbox, string $letter): string
+    // [method, what was done]
+    public function take(string $mailbox, string $letter): array
     {
         [$head, $body] = self::split($letter);
         $from = self::address(self::header($head, 'From')[0] ?? '');
-        if ($from === '' || !self::genuine($head, $from)) {
-            return 'not authenticated';
-        }
         $ics = self::calendar(self::header($head, 'Content-Type')[0] ?? '', self::header($head, 'Content-Transfer-Encoding')[0] ?? '', $body);
         try {
-            $reply = $ics !== null ? Sabre\VObject\Reader::read($ics) : null;
+            $vcal = $ics !== null ? Sabre\VObject\Reader::read($ics) : null;
         } catch (Throwable $e) {
-            $reply = null;
+            $vcal = null;
         }
-        if (!$reply || strtoupper((string) $reply->METHOD) !== 'REPLY' || !isset($reply->VEVENT)) {
-            return 'no answer in it';
+        if (!$vcal || !isset($vcal->VEVENT)) {
+            return ['-', 'no meeting in it'];
         }
+        $method = strtoupper((string) $vcal->METHOD);
+        if ($method === 'REPLY') {
+            if (self::setting('answers_from_outside', 'yes') === 'no') {
+                return [$method, 'switched off (answers_from_outside)'];
+            }
+        } elseif ($method === 'REQUEST' || $method === 'CANCEL') {
+            $mode = self::setting('invitations_from_outside', 'known');
+            if ($mode !== 'all' && $mode !== 'known') {
+                return [$method, 'switched off (invitations_from_outside)'];
+            }
+        } else {
+            return [$method ?: '-', 'not an invitation or answer'];
+        }
+        if ($from === '' || !self::genuine($head, $from)) {
+            return [$method, 'not authenticated'];
+        }
+        return [$method, $method === 'REPLY' ? $this->answer($mailbox, $from, $vcal) : $this->invitation($mailbox, $from, $vcal, $method, $mode)];
+    }
+
+    // the admin's settings, with their defaults
+    private static function setting(string $name, string $default): string
+    {
+        static $ini = null;
+        $ini ??= @parse_ini_file('/mnt/mailserver/etc/calendar/custom.ini', false, INI_SCANNER_RAW) ?: [];
+        return strtolower(trim((string) ($ini[$name] ?? $default), " \t\"'"));
+    }
+
+    // the user's own copy of a meeting: [row, its calendar data] or null
+    private function stored(string $mailbox, string $uid): ?array
+    {
+        $found = $this->pdo->prepare('SELECT o.id, o.uri, o.etag, o.calendardata, i.calendarid, i.id AS instance FROM calendarobjects o
+            JOIN calendarinstances i ON i.calendarid = o.calendarid AND i.access = 1
+            WHERE i.principaluri = ? AND o.uid = ? LIMIT 1');
+        $found->execute(['principals/' . $mailbox, $uid]);
+        $row = $found->fetch(PDO::FETCH_ASSOC);
+        return $row ? [$row, Sabre\VObject\Reader::read($row['calendardata'])] : null;
+    }
+
+    private static function master(Sabre\VObject\Component\VCalendar $vcal): ?Sabre\VObject\Component
+    {
+        foreach ($vcal->select('VEVENT') as $vevent) {
+            if (!isset($vevent->{'RECURRENCE-ID'})) {
+                return $vevent;
+            }
+        }
+        return null;
+    }
+
+    private function answer(string $mailbox, string $from, Sabre\VObject\Component\VCalendar $reply): string
+    {
         $event = $reply->VEVENT;
         $uid = (string) $event->UID;
         if (!isset($event->ATTENDEE) || self::address((string) $event->ATTENDEE) !== $from) {
             return 'not the sender\'s own answer';
         }
-        $found = $this->pdo->prepare('SELECT o.id, o.uri, o.etag, o.calendardata, i.calendarid, i.id AS instance FROM calendarobjects o
-            JOIN calendarinstances i ON i.calendarid = o.calendarid AND i.access = 1
-            WHERE i.principaluri = ? AND o.uid = ? LIMIT 1');
-        $found->execute(['principals/' . $mailbox, $uid]);
-        if (!$row = $found->fetch(PDO::FETCH_ASSOC)) {
+        if (!$stored = $this->stored($mailbox, $uid)) {
             return 'no such meeting';
         }
-        $meeting = Sabre\VObject\Reader::read($row['calendardata']);
+        [$row, $meeting] = $stored;
         $master = null;
         foreach ($meeting->select('VEVENT') as $vevent) {
             $master ??= $vevent;
@@ -1129,13 +1325,106 @@ class FlashlightReplies
         if (!$updated) {
             return 'not taken';
         }
-        $this->calendars->updateCalendarObject([(int) $row['calendarid'], (int) $row['instance']], $row['uri'], $updated->serialize());
-        // a phone's change made before it synced this answer is merged with it (FlashlightMeetings)
+        $this->save($row, $updated);
+        return 'taken: ' . strtolower((string) ($event->ATTENDEE['PARTSTAT'] ?? '?'));
+    }
+
+    private function invitation(string $mailbox, string $from, Sabre\VObject\Component\VCalendar $invitation, string $method,
+        string $mode): string
+    {
+        $event = $invitation->VEVENT;
+        $uid = (string) $event->UID;
+        $organizer = isset($event->ORGANIZER) ? self::address((string) $event->ORGANIZER) : '';
+        $sentBy = isset($event->ORGANIZER['SENT-BY']) ? self::address((string) $event->ORGANIZER['SENT-BY']) : '';
+        if ($uid === '' || $organizer === '' || ($from !== $organizer && $from !== $sentBy)) {
+            return 'not from the organizer';
+        }
+        $invited = false;
+        foreach ($invitation->select('VEVENT') as $vevent) {
+            foreach ($vevent->select('ATTENDEE') as $attendee) {
+                $invited = $invited || self::address((string) $attendee) === $mailbox;
+            }
+        }
+        if (!$invited) {
+            return 'the user isn\'t invited';
+        }
+        $stored = $this->stored($mailbox, $uid);
+        if (!self::master($invitation)) {
+            return 'one occurrence of a series: left to the letter';
+        }
+        if (!$stored) {
+            if ($method === 'CANCEL') {
+                return 'no such meeting';
+            }
+            if ($mode === 'known' && !$this->known($mailbox, $organizer)) {
+                return 'the organizer isn\'t known to the user';
+            }
+        } else {
+            $master = self::master($stored[1]);
+            if (!$master || !isset($master->ORGANIZER) || self::address((string) $master->ORGANIZER) !== $organizer) {
+                return 'a meeting of another organizer';
+            }
+            if (isset($event->SEQUENCE, $master->SEQUENCE) && (int) (string) $event->SEQUENCE < (int) (string) $master->SEQUENCE) {
+                return 'an older version';
+            }
+        }
+        $message = new Sabre\VObject\ITip\Message();
+        $message->method = $method;
+        $message->component = 'VEVENT';
+        $message->uid = $uid;
+        $message->sequence = (int) (string) ($event->SEQUENCE ?? 0);
+        $message->sender = 'mailto:' . $organizer;
+        $message->recipient = 'mailto:' . $mailbox;
+        $message->message = $invitation;
+        $meeting = (new Sabre\VObject\ITip\Broker())->processMessage($message, $stored[1] ?? null);
+        if (!$meeting) {
+            return 'not taken';
+        }
+        if ($stored) {
+            $this->save($stored[0], $meeting);
+            return $method === 'CANCEL' ? 'cancelled' : 'changed';
+        }
+        // a new meeting, in the user's first calendar (made if the user has none yet)
+        $this->principals->provision($mailbox);
+        $calendar = $this->pdo->prepare('SELECT calendarid, id FROM calendarinstances WHERE principaluri = ? AND access = 1 ORDER BY id LIMIT 1');
+        $calendar->execute(['principals/' . $mailbox]);
+        if (!$calendar = $calendar->fetch(PDO::FETCH_NUM)) {
+            return 'no calendar';
+        }
+        $name = preg_match('/^[A-Za-z0-9@._-]{1,190}$/', $uid) ? $uid . '.ics' : bin2hex(random_bytes(16)) . '.ics';
+        $taken = $this->pdo->prepare('SELECT 1 FROM calendarobjects WHERE calendarid = ? AND uri = ?');
+        $taken->execute([$calendar[0], $name]);
+        if ($taken->fetchColumn()) {
+            $name = bin2hex(random_bytes(16)) . '.ics';
+        }
+        $this->calendars->createCalendarObject([(int) $calendar[0], (int) $calendar[1]], $name, $meeting->serialize());
+        return 'added, waiting for the user\'s answer';
+    }
+
+    // the user wrote to the organizer or has them in contacts (as Roundcube keeps them), or has a meeting with them
+    private function known(string $mailbox, string $organizer): bool
+    {
+        $addresses = $this->pdo->prepare('SELECT email FROM roundcube.calendar_known_address WHERE LOWER(user) = ? AND email LIKE ?');
+        $addresses->execute([$mailbox, '%' . addcslashes($organizer, '%_\\') . '%']);
+        foreach ($addresses->fetchAll(PDO::FETCH_COLUMN) as $field) {
+            if (in_array($organizer, preg_split('/[\s,;]+/', strtolower((string) $field)), true)) {
+                return true;
+            }
+        }
+        $meeting = $this->pdo->prepare("SELECT 1 FROM calendarobjects o JOIN calendarinstances i ON i.calendarid = o.calendarid
+            AND i.access = 1 WHERE i.principaluri = ? AND LOWER(CONVERT(o.calendardata USING utf8mb4)) LIKE ? LIMIT 1");
+        $meeting->execute(['principals/' . $mailbox, '%mailto:' . addcslashes($organizer, '%_\\') . '%']);
+        return (bool) $meeting->fetchColumn();
+    }
+
+    // a changed meeting saved; a phone's change made before it synced this one is merged with it (FlashlightMeetings)
+    private function save(array $row, Sabre\VObject\Component\VCalendar $meeting): void
+    {
+        $this->calendars->updateCalendarObject([(int) $row['calendarid'], (int) $row['instance']], $row['uri'], $meeting->serialize());
         $etag = $this->pdo->prepare('SELECT etag FROM calendarobjects WHERE id = ?');
         $etag->execute([$row['id']]);
         $this->pdo->prepare('REPLACE INTO flashlight_answer_versions (object_id, etag_before, etag_after, created) VALUES (?, ?, ?, ?)')
             ->execute([$row['id'], $row['etag'], $etag->fetchColumn(), time()]);
-        return 'taken: ' . strtolower((string) ($event->ATTENDEE['PARTSTAT'] ?? '?'));
     }
 
     // Genuine: a letter from outside (our Postfix took it without a sign-in: ESMTP or ESMTPS, not ESMTPSA), with the
@@ -1229,6 +1518,8 @@ class FlashlightReplies
     }
 }
 
+// a person's busy times from their own calendars (events marked free and cancelled ones don't count); an active
+// mailbox of the domain without a calendar yet has no events, so it is free (unknown would look like a wrong address)
 function freebusy(string $email, FlashlightAuth $auth, Sabre\CalDAV\Backend\PDO $calendars, FlashlightPrincipals $principals): void
 {
     [$ok, $principal] = $auth->check(Sabre\HTTP\Sapi::getRequest(), new Sabre\HTTP\Response());
@@ -1272,8 +1563,8 @@ $calendars = new FlashlightCalendars($pdo);
 $principals->calendars = $calendars;
 $auth = new FlashlightAuth($pdo, $calendars, $principals, $cfg['cache_key']);
 
-// an answer by letter, from Dovecot on the server itself (FlashlightReplies)
-if (preg_match('#^/imip-reply/([^/@]+@[^/]+)$#', $_SERVER['PATH_INFO'] ?? '', $m)) {
+// a letter about a meeting, from Dovecot on the server itself (FlashlightLetters)
+if (preg_match('#^/imip/([^/@]+@[^/]+)$#', $_SERVER['PATH_INFO'] ?? '', $m)) {
     if (($_SERVER['SERVER_PORT'] ?? '') !== '8008' || ($_SERVER['REQUEST_METHOD'] ?? '') !== 'POST'
         || !isset($cfg['imip_key']) || !hash_equals($cfg['imip_key'], (string) ($_SERVER['HTTP_X_FLASHLIGHT_KEY'] ?? ''))) {
         http_response_code(403);
@@ -1281,11 +1572,12 @@ if (preg_match('#^/imip-reply/([^/@]+@[^/]+)$#', $_SERVER['PATH_INFO'] ?? '', $m
     }
     $mailbox = strtolower(rawurldecode($m[1]));
     $letter = (string) file_get_contents('php://input', false, null, 0, 10 * 1024 * 1024);
-    $result = (new FlashlightReplies($pdo, $calendars))->take($mailbox, $letter);
+    [$method, $result] = (new FlashlightLetters($pdo, $calendars, $principals))->take($mailbox, $letter);
     [$head] = preg_split('/\r?\n\r?\n/', $letter, 2);
     preg_match('/^From:[ \t]*(.*)$/mi', preg_replace('/\r?\n[ \t]+/', ' ', $head), $from);
-    @file_put_contents(__DIR__ . '/logs/imip.log', sprintf("%s REPLY letter from %s to %s: %s\n", date('Y-m-d H:i:s'),
-        substr(preg_replace('/[^\x20-\x7e]/', '?', trim($from[1] ?? '-')), 0, 100), $mailbox, $result), FILE_APPEND | LOCK_EX);
+    @file_put_contents(__DIR__ . '/logs/imip.log', sprintf("%s %s letter from %s to %s: %s\n", date('Y-m-d H:i:s'),
+        $method, substr(preg_replace('/[^\x20-\x7e]/', '?', trim($from[1] ?? '-')), 0, 100), $mailbox, $result),
+        FILE_APPEND | LOCK_EX);
     http_response_code(204);
     exit;
 }
@@ -1298,6 +1590,7 @@ if (preg_match('#^/freebusy/([^/]+)\.ifb$#', $_SERVER['PATH_INFO'] ?? '', $m)) {
 $server = new Sabre\DAV\Server([
     new FlashlightPrincipalCollection($principals),
     new Sabre\CalDAV\CalendarRoot($principals, $calendars),
+    new FlashlightAddressBookRoot($principals, new FlashlightColleagues($pdo)),
 ]);
 $server->setBaseUri('/dav/');
 $names = new FlashlightNames($pdo);
@@ -1332,8 +1625,14 @@ $server->on('propFind', function (Sabre\DAV\PropFind $propFind, Sabre\DAV\INode 
     }
 }, 125);
 $server->addPlugin(new Sabre\DAV\Auth\Plugin($auth));
-$server->addPlugin(new Sabre\DAVACL\Plugin());
+// a listing shows only what the user may read (Sabre lists the names of the others too: of someone else's events
+// and cards, a card's name telling whose address it is)
+$acl = new Sabre\DAVACL\Plugin();
+$acl->hideNodesFromListings = true;
+$server->addPlugin($acl);
 $server->addPlugin(new Sabre\CalDAV\Plugin());
+// the colleagues' address book (FlashlightColleagues)
+$server->addPlugin(new Sabre\CardDAV\Plugin());
 // meetings (RFC 6638): when the organizer saves a meeting, the server puts it in the calendars of the people of its
 // domain it invites (waiting for their answer), and their answers, changes and cancellations go back and forth by
 // themselves; people outside get the webmail's invitation letters

@@ -716,27 +716,28 @@ EOF
 # compiled now: Dovecot delivers as vmail, which can't write the compiled script next to it. An empty config:
 # compiling needs no users or mail folders (with ours, sievec looks up root in the not yet configured userdb)
 sievec -c /dev/null /etc/dovecot/sieve/spam-to-junk.sieve
-# A letter with an answer of someone outside to a meeting (iMIP REPLY) is handed to the CalDAV server, which takes
-# the answer into the organizer's meeting if the letter is genuine (FlashlightReplies in caldav-server.php). The
-# letter is delivered as always, also if the hand-over fails. The key is written with the CalDAV server's config.
+# A letter about a meeting from someone outside (iMIP: an invitation, its change or cancellation, an answer) is handed
+# to the CalDAV server, which puts it into the calendar if the letter is genuine and the admin's settings let it
+# (FlashlightLetters in caldav-server.php). The letter is delivered as always, also if the hand-over fails. The
+# key is written with the CalDAV server's config.
 mkdir /etc/dovecot/sieve/bin
-cat > /etc/dovecot/sieve/imip-reply.sieve <<'EOF'
+cat > /etc/dovecot/sieve/imip.sieve <<'EOF'
 require ["mime", "copy", "vnd.dovecot.pipe"];
-if header :mime :anychild :contains "Content-Type" "method=REPLY" {
-  pipe :copy :try "imip-reply";
+if header :mime :anychild :contains "Content-Type" "text/calendar" {
+  pipe :copy :try "imip";
 }
 EOF
-cat > /etc/dovecot/sieve/bin/imip-reply <<'EOF'
+cat > /etc/dovecot/sieve/bin/imip <<'EOF'
 #!/bin/sh
-# Flashlight: hands a delivered letter with an answer to a meeting to the CalDAV server ($USER: the mailbox)
+# Flashlight: hands a delivered letter about a meeting to the CalDAV server ($USER: the mailbox)
 curl -s -o /dev/null -m 20 -H "X-Flashlight-Key: $(cat /etc/dovecot/sieve/imip.key)" -H 'Content-Type: message/rfc822' \
-  --data-binary @- "http://127.0.0.1:8008/dav/imip-reply/$USER"
+  --data-binary @- "http://127.0.0.1:8008/dav/imip/$USER"
 exit 0
 EOF
-chmod 755 /etc/dovecot/sieve/bin/imip-reply
+chmod 755 /etc/dovecot/sieve/bin/imip
 printf '%s\n' 'plugin {' '  sieve_plugins = sieve_extprograms' '  sieve_global_extensions = +vnd.dovecot.pipe' '}' \
   > /root/sievec.conf
-sievec -c /root/sievec.conf /etc/dovecot/sieve/imip-reply.sieve
+sievec -c /root/sievec.conf /etc/dovecot/sieve/imip.sieve
 rm /root/sievec.conf
 # the places dovecot.conf reserves for Flashlight's future scripts (sieve_before3-10): a script that does nothing
 echo '# Flashlight: holds a reserved place in the order of the global scripts (dovecot.conf)' \
@@ -891,8 +892,8 @@ EOF
 # address book of the user's domain (domain_directory). Their files hold no user data and come from the release at
 # every boot. Events and calendars live in the caldav database, the plugins' own tables in Roundcube's; the
 # schemas are brought up to date at every boot (what is there stays).
-cal_tar=roundcube-kolab-calendar-3.6.1-fl9.tar.gz
-dav_tar=sabredav-4.7.1-fl9.tar.gz
+cal_tar=roundcube-kolab-calendar-3.6.1-fl10.tar.gz
+dav_tar=sabredav-4.7.1-fl10.tar.gz
 rc_plugins=/var/www/webmail/plugins
 dav_dir=/var/www/dav
 cd ~
@@ -934,7 +935,7 @@ mysql -u root -e "CREATE DATABASE IF NOT EXISTS caldav CHARACTER SET utf8mb4 COL
   CREATE USER IF NOT EXISTS 'caldav'@'localhost' IDENTIFIED BY '$caldav_db_password';
   ALTER USER 'caldav'@'localhost' IDENTIFIED BY '$caldav_db_password';
   GRANT SELECT, INSERT, UPDATE, DELETE ON caldav.* TO 'caldav'@'localhost';"
-# the key of Dovecot's hand-over of answer letters (imip-reply above), new at every boot
+# the key of Dovecot's hand-over of letters about meetings (imip above), new at every boot
 imip_key=$(pwgen 32 1)
 printf '<?php\nreturn [%s];\n' \
   "'db_pass' => '$caldav_db_password', 'cache_key' => '$caldav_cache_key', 'imip_key' => '$imip_key'" > $dav_dir/config.php
@@ -945,6 +946,15 @@ set -x
 # the config holds the database password: readable by the CalDAV server's pool only
 chown root:dav $dav_dir/config.php
 chmod 640 $dav_dir/config.php
+# the admin's calendar settings: created once, read by the CalDAV server (dav) at every delivery, written by root
+custom_file /mnt/mailserver/etc/calendar/custom.ini \
+  "; Flashlight calendar settings. Remove \";\" to change a value; a missing or commented-out" \
+  "; setting keeps its default (shown). Read at every delivery; upgrades never change this file." "" \
+  "; invitations of people outside into the calendar: all, known (people the user wrote to" \
+  "; or has in contacts), no" ";invitations_from_outside = known" "" \
+  "; answers of people outside into the meeting: yes, no" ";answers_from_outside = yes"
+chown root:dav /mnt/mailserver/etc/calendar/custom.ini
+chmod 640 /mnt/mailserver/etc/calendar/custom.ini
 aws s3 cp s3://$BUCKET_CONFIG/caldav.sql ~/caldav.sql
 mysql -u root caldav < ~/caldav.sql
 rm ~/caldav.sql
@@ -966,8 +976,10 @@ chown -R webmail: /var/www/webmail/temp /var/www/webmail/logs
 aws s3 cp s3://$BUCKET_CONFIG/directory-views.sql ~/directory-views.sql
 mysql -u root roundcube < ~/directory-views.sql
 rm ~/directory-views.sql
-# the CalDAV server names calendars after their owners: the mailboxes' addresses and names, nothing else
-mysql -u root -e "GRANT SELECT ON roundcube.directory_mailbox TO 'caldav'@'localhost';"
+# the CalDAV server names calendars after their owners (the mailboxes' addresses and names) and asks whether a
+# user knows the organizer of an invitation from outside (the addresses the user wrote to or has in contacts)
+mysql -u root -e "GRANT SELECT ON roundcube.directory_mailbox TO 'caldav'@'localhost';
+  GRANT SELECT ON roundcube.calendar_known_address TO 'caldav'@'localhost';"
 cat > /etc/logrotate.d/flashlight-dav <<'EOF'
 # Flashlight: the CalDAV server's logs on EFS. DON'T EDIT: rewritten at every boot from the Flashlight release.
 /mnt/mailserver/www/dav/logs/*.log {
