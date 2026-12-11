@@ -2,7 +2,7 @@
 # How the Flashlight server works
 
 This document describes how a Flashlight mail server is built and how it behaves: what the stacks create, how an
-instance installs itself, where the data are, how mail flows through the server, and what protects it. It is
+instance installs itself, where the data are, how mail flows through the server, how calendars work, and what protects it. It is
 for administrators who want to understand the server in depth, and for developers of Flashlight. The day-to-day
 tasks are in the [installation guide](INSTALL.md).
 
@@ -26,7 +26,7 @@ is "a new instance installs itself over the existing data".
 | Elastic IP | The server's permanent address |
 | S3 config bucket | The installer files of the release; `install-logs/` (logs of failed installs, 90 days); `upload/` (the admin's folder) |
 | Lambda DownloadBundles | Copies the release's installer files from the public Flashlight bucket into the config bucket. Runs on every stack create and update. On the rollback of a failed first creation it empties the bucket, so CloudFormation can delete it (it tells such a rollback by the stack's status); a normal delete leaves the bucket to the admin |
-| Lambda DnsPreset | Finds the newest Flashlight image (AMI) and copies it into the account's region if needed, waiting until the copy can be used; creates the A records of `mail.` and `admin.` in the main zone and an MX record in every mail zone; sets reverse DNS of the Elastic IP to `mail.<main domain>`. On deletion, or when a domain leaves the list, it removes Flashlight's values from these records and from DKIM, SPF and DMARC, leaving other values of the same records alone. On the rollback of a failed first creation (its own failure, or the stack's status `ROLLBACK_IN_PROGRESS`) it removes only the A records with the stack's address, which is released next; the MX, DKIM, SPF and DMARC records stay, as the domain may have had them before the install |
+| Lambda DnsPreset | Finds the newest Flashlight image (AMI) and copies it into the account's region if needed, waiting until the copy can be used; creates the A records of `mail.` and `admin.` in the main zone, and an MX record and the records that let mail programs and phones set themselves up (SRV, TXT) in every mail zone; sets reverse DNS of the Elastic IP to `mail.<main domain>`. On deletion, or when a domain leaves the list, it removes Flashlight's values from these records and from DKIM, SPF and DMARC, leaving other values of the same records alone. On the rollback of a failed first creation (its own failure, or the stack's status `ROLLBACK_IN_PROGRESS`) it removes only the A records with the stack's address, which is released next; the MX, DKIM, SPF and DMARC records stay, as the domain may have had them before the install |
 | Server image (AMI), not a stack resource | DnsPreset's copy of the Flashlight image in the account's region, with its snapshot; stage 2's instances start from it. One copy serves every Flashlight stack in the region. CloudFormation doesn't know about it: it stays when the stack is deleted, and an older copy stays when a newer image comes, until you deregister it (see [Old server images](INSTALL.md#old-server-images)). Its tags: see [Tags](#tags) |
 | Log groups | The logs of the two functions |
 
@@ -248,6 +248,7 @@ The file isn't rotated: a server in normal use adds about 30 KB a month.
 | `etc/<program>/` | The admin's own settings files |
 | `www/admin/` | PostfixAdmin and phpMyAdmin (updated only when a release brings a newer version; their configs are rewritten at every install), the admin site's password file (`.htpasswd`, made at the first install), its start page (`index.html`), the Mail storage statistics page (`storage_stats/index.php`) and the site's icon (`favicon.svg`), the last three rewritten at every install from `apache/` |
 | `www/webmail/` | Roundcube: the application (updated like the admin applications), its config (rewritten at every install), `temp/` and `logs/` (rotated weekly, kept 13 weeks) |
+| `www/dav/` | The CalDAV and CardDAV server (`/var/www/dav`): its program and config, rewritten at every install, and `logs/` (rotated weekly, kept 13 weeks). The events are in the `caldav` database |
 | `rspamd/` | The spam filter's web interface settings, statistics, graphs, whitelist |
 | `valkey/` | What the spam filter has learned |
 | `clamav/` | The antivirus signatures (only while Antivirus is enabled) |
@@ -284,12 +285,13 @@ Flashlight. Each program reads them after Flashlight's, so they win:
 | Program | The admin's file | How it is applied |
 |---|---|---|
 | Postfix | `etc/postfix/main.local.cf` | Each setting applied with `postconf -e` at boot; a rejected one is reported and skipped |
-| Dovecot | `etc/dovecot/custom.conf` | Included at the end of `dovecot.conf` |
+| Dovecot | `etc/dovecot/custom.conf` | Included at the end of `dovecot.conf`; global Sieve scripts of the admin's own from `sieve_before11` (`sieve_before` to `sieve_before10` are Flashlight's) |
 | Apache | `etc/httpd/custom.conf`, `custom-mail.conf`, `custom-admin.conf` | Global, inside the webmail site, inside the admin site |
 | MariaDB | `etc/mariadb/custom.cnf` | Read after `flashlight.cnf` |
 | Rspamd | `etc/rspamd/override.d/` | Linked as `/etc/rspamd/override.d`; a file replaces the whole section of that name |
 | Rspamd (Junk to forwarding addresses) | `etc/rspamd/forwarding.conf` | Addresses `forwarding-list` leaves off its list (`exclude = PATTERN`) |
 | fail2ban | `etc/fail2ban/custom.local` | Read after `jail.local`; starts as commented examples from the release |
+| Calendar | `etc/calendar/custom.ini` | Invitations and answers of people outside taken into the calendar (see [Calendars and contacts](#calendars-and-contacts)), read at every delivery |
 | Mail storage statistics | `etc/storage-stats/custom.ini` | The thresholds of the page's amber marks, read at every visit |
 | Roundcube, PostfixAdmin, phpMyAdmin | `etc/roundcube/custom.inc.php`, `etc/postfixadmin/custom.php`, `etc/phpmyadmin/custom.php` | Included at the end of Flashlight's config |
 | nftables (webmail's network access) | `etc/nftables/webmail.nft` | Checked and copied to the instance by `webmail-firewall` on every new instance (nftables loads at boot, before EFS), included before the rule's final reject |
@@ -307,8 +309,8 @@ every install; lines outside belong to the admin.
 | Postfix | SMTP: receives and sends mail | 25 (other servers), 587 and 465 (users) |
 | Dovecot | IMAP, login checks for Postfix, delivery (LMTP, a Unix socket for Postfix only), the quota check before Postfix takes a message (a full mailbox is refused at once, not bounced later), ManageSieve | 143, 993; 4190 (closed from outside) |
 | OpenDKIM | Signs outgoing mail | 127.0.0.1:8891 |
-| MariaDB | The PostfixAdmin, Roundcube and phpMyAdmin databases, and `flashlight` (the storage statistics) | 127.0.0.1:3306 (Flashlight's clients use the unix socket) |
-| Apache + PHP-FPM | Webmail (its own pool, the `webmail` user), the admin site (the `apache` user); only PHP files that exist go to PHP-FPM, and requests by IP address or for unknown names are refused without an error log line | 80 (redirects), 443 |
+| MariaDB | The PostfixAdmin, Roundcube and phpMyAdmin databases, `flashlight` (the storage statistics) and `caldav` (calendars and contacts) | 127.0.0.1:3306 (Flashlight's clients use the unix socket) |
+| Apache + PHP-FPM | Webmail (its own pool, the `webmail` user), the CalDAV and CardDAV server (its own pool, the `dav` user), the admin site (the `apache` user); only PHP files that exist go to PHP-FPM, and requests by IP address or for unknown names are refused without an error log line | 80 (redirects), 443; 127.0.0.1:8008 (the CalDAV server for the webmail) |
 | Rspamd | The spam filter (milter, workers, web interface) | 127.0.0.1:11332-11334 |
 | Valkey | Rspamd's learned data | 127.0.0.1:6379 |
 | Unbound | Rspamd's DNS resolver | 127.0.0.1:53 |
@@ -348,8 +350,8 @@ MariaDB is the last process the kernel stops when memory runs out (`OOMScoreAdju
 and mail lookups fail, while Rspamd and the PHP workers come back by themselves. A swap file of half the memory
 (at most 4 GB) absorbs short peaks, such as ClamAV holding two copies of its database while it loads new
 signatures. The template's rules make the disk big enough for it; only if it is still short of space (a much
-bigger operating system image, for example) the swap file is made smaller, or not at all, with a `WARN` line. PHP-FPM's webmail pool is sized by memory, about 10 processes per 2 GB; the admin site's pool
-has 3. Processes start on demand and exit when idle, so neither pool reserves memory.
+bigger operating system image, for example) the swap file is made smaller, or not at all, with a `WARN` line. PHP-FPM's webmail pool and the CalDAV server's are sized by memory, about 10 processes per 2 GB each; the
+admin site's pool has 3. Processes start on demand and exit when idle, so no pool reserves memory.
 
 MariaDB logs with `log_warnings = 1` instead of its default 2: Postfix's lookups go through proxymap, which ends
 its database connections without a goodbye when it exits (after 100 clients, like every Postfix process), and
@@ -403,6 +405,10 @@ flowchart LR
    bounce goes out later to a forged sender address. Trash and Junk keep a message for 30 days from when it got
    there (`autoexpunge`, also on their other names: Deleted Messages, Deleted Items, Spam, Junk E-mail, Junk Email); Dovecot deletes older
    ones when a session of the user ends.
+5. A letter about a meeting (with a `text/calendar` part) that isn't spam is also handed to the CalDAV server
+   (`sieve_before2`), which may put it into the user's calendar (see
+   [Calendars and contacts](#calendars-and-contacts)). The letter is delivered as always, whatever the server does
+   with it.
 
 If a milter is down, mail still flows, unchecked or unsigned (`milter_default_action = accept`).
 
@@ -484,6 +490,58 @@ spam, a virus or a blocked attachment (fewer are usually the user's own mistake)
 with an `ALERT` line in the event log. The limits can be changed by the admin
 ([how](INSTALL.md#limits-on-outgoing-mail)).
 
+## Calendars and contacts
+
+Calendars and contacts are always on (BETA). How people use them: [CALENDAR](CALENDAR.md).
+
+```mermaid
+flowchart LR
+    phone["Mail programs<br/>and phones"] -- "HTTPS, /dav/" --> dav["CalDAV and CardDAV server<br/>(SabreDAV, the dav user)"]
+    webmail["Webmail calendar<br/>(Kolab plugins)"] -- "127.0.0.1:8008" --> dav
+    dav --> db[("caldav database")]
+    dav -- "sign-in check (IMAP)" --> dovecot["Dovecot"]
+    dav -- "letters to people outside<br/>(587, the user's sign-in)" --> postfix["Postfix"]
+    dovecot -- "letters about meetings<br/>(Sieve, /dav/imip)" --> dav
+```
+
+- **Two parts.** The calendar in the webmail is Kolab's calendar plugins for Roundcube (3.6.1, with Flashlight's
+  patches: [build/calendar.md](../build/calendar.md)), with their CalDAV driver. They keep their events on
+  Flashlight's own CalDAV and CardDAV server, built on SabreDAV 4.7.1 (`/var/www/dav/caldav-server.php`), as mail
+  programs and phones do: everyone sees the same calendars. Programs reach the server at
+  `https://mail.<main domain>/dav/` (also from `/.well-known/caldav` and `carddav`, and from the DNS records of
+  [DNS and certificates](#dns-and-certificates)); the webmail reaches it on the server itself, at
+  `http://127.0.0.1:8008/dav`. The server runs in its own PHP-FPM pool as the `dav` user.
+- **Data.** Calendars, events and sharing are in the `caldav` database; the plugins' own tables (their cache of
+  the events, for example) in Roundcube's. The programs come from the release at every install and hold no user
+  data. A user's calendar is made at their first sign-in, or when they are first invited or shown a calendar.
+- **Sign-in.** The mail address and mail password, checked by Dovecot (an IMAP login on 127.0.0.1, with the
+  client's real address, see [Security](#security)). A good check is remembered for 10 minutes (as an HMAC, never
+  the password), so phones that sync often don't log in to Dovecot every time. A failed one is written to
+  `logs/auth.log` for fail2ban (jail `dav-auth`), once in 10 minutes for the same address, user and password: a
+  phone that keeps trying one wrong password counts once, not at every sync.
+- **Who sees what.** A calendar is shown to people of the same mail domain, to read or to read and change; the
+  server checks it on every request, and calendars and events someone may not see aren't even listed to them.
+  Events marked private, or confidential to those who may only read, are given to the others as a copy that
+  says "Busy" with the time only, so their programs never receive the details; a program's "Busy" copy can't go
+  over the real event, and an event someone sees as "Busy" can't be changed or deleted by them.
+- **Meetings.** The server schedules them (RFC 6638): colleagues find a meeting in their calendar at once, and
+  their answers update the organizer's meeting. Work in a calendar someone may change is done for its owner (an
+  assistant's work): the owner is the organizer, the user is `SENT-BY`, and the answers come back to the owner.
+  People outside get letters (iMIP): the webmail sends its own, and the server sends those of changes made in
+  programs and phones, through port 587 with the user's own sign-in, as any letter of the user
+  (`logs/imip.log`).
+- **Letters from outside.** Dovecot hands every letter about a meeting that isn't spam to the server (a global
+  Sieve script, `sieve_before2`, with a key made at every boot). The server takes it into the calendar only if
+  it is genuine: received by this server's Postfix from another server (not sent by a user of the server), with
+  Rspamd's (or, without the spam filter, OpenDKIM's) DMARC or DKIM check passed for the sender's domain. What
+  it takes is the admin's choice (`etc/calendar/custom.ini`): answers to the user's meetings (`answers_from_outside`,
+  `yes` by default) and invitations (`invitations_from_outside`: `all`, `known` by default, or `no`; `known` is
+  from people the user wrote to, has in contacts or has a meeting with). The letter is always delivered too.
+- **Colleagues.** The webmail's address book "Colleagues" and the programs' read-only CardDAV book
+  "Colleagues (*domain*)" list the active mailboxes of the user's own domain, with the names from PostfixAdmin.
+- **Logs** in `/var/www/dav/logs/`: `auth.log` (failed sign-ins), `imip.log` (letters sent and taken),
+  `meetings.log` (meetings the server corrected), `errors.log` (PHP errors).
+
 ## DNS and certificates
 
 The domains' DNS records are in their hosted zones in Amazon Route 53, which the stack is given (their zone
@@ -498,6 +556,7 @@ refuses requests to other names) and the DKIM keys (once, kept on EFS).
 | A of `mail.` and `admin.` (in the main domain's zone) | Stage 1 Lambda | Stack create; updates that change the domain list or the release, or switch Updater; removed when the stack is deleted |
 | MX of every domain (`10 mail.<main domain>`) | Stage 1 Lambda | The same |
 | Reverse DNS of the Elastic IP (`mail.<main domain>`) | Stage 1 Lambda | The same |
+| Automatic setup of mail programs and phones (RFC 6186, 6764) in every domain: SRV `_imaps._tcp` (993), `_submission._tcp` (587), `_submissions._tcp` (465), `_caldavs._tcp` and `_carddavs._tcp` (443), all to `mail.<main domain>`, and TXT `path=/dav/` of the last two | Stage 1 Lambda | The same |
 | SPF of every domain (`v=spf1 ip4:<EIP> -all`) | `dnsupd.py` on the server | On every new instance, unless the record already allows the address |
 | SPF of `mail.<main domain>` (checked for bounces, which have an empty sender) | `dnsupd.py` on the server | The same |
 | DKIM (`mail._domainkey`, RSA 2048; the key is made once and kept on EFS) | `dnsupd.py` on the server | On every new instance: the record is brought to the key |
@@ -508,6 +567,10 @@ own records: an SPF record that already allows the server's address (with an `in
 say) and any existing DMARC record. A name may have only one SPF record (with two, every SPF check fails), so
 next to the one that allows the server's address `dnsupd.py` deletes any other, with a WARN line in
 instance.log that shows it. A domain removed from the stack loses its DKIM key and Flashlight's records.
+
+The records of stage 1 (A, MX, SRV and their TXT) have a TTL of 3 hours (10800 seconds): they change only when
+the stack does. SPF, DKIM and DMARC have 1 hour (3600), so a change of them, by the server or the admin, is
+seen sooner.
 
 The certificate (Let's Encrypt, RSA) covers `mail.<main domain>` and `admin.<main domain>`; it is used by
 Postfix, Dovecot and Apache. Certbot validates through DNS (`_acme-challenge` TXT records in Route 53), so no
@@ -583,7 +646,14 @@ password), loads nothing from outside, and sends a strict Content-Security-Polic
   on the server itself: not to port 25, nor to the Rspamd controller or Valkey, which have no password from there,
   nor to the internet. The admin's exceptions are in
   `etc/nftables/webmail.nft`. Postfix's `sendmail` command, which queues mail without the network, refuses the
-  `webmail` user (`authorized_submit_users`).
+  `webmail` user (`authorized_submit_users`). The CalDAV server runs apart the same way, in its own pool as the
+  `dav` user, which may connect only to IMAP (143, the sign-in checks) and sending (587, letters about meetings)
+  on the server itself (nftables, `flashlight_dav`); the webmail may also reach the CalDAV server's port 8008.
+- **The real address of each sign-in.** The webmail and the CalDAV server log in to Dovecot from 127.0.0.1 for
+  everyone. Dovecot slows down an address after failed logins, which would slow down everyone's sign-in after
+  one user's wrong password. So both tell Dovecot the person's own address (IMAP ID `x-originating-ip`, the
+  Roundcube plugin `client_address`), which Dovecot takes only from the server itself
+  (`login_trusted_networks = 127.0.0.1/8`): it slows down that address alone, and logs it.
 - **Network.** Only the mail, web and SSH ports are open; everything else listens on 127.0.0.1 only (MariaDB,
   Rspamd, Valkey, Unbound, OpenDKIM, ClamAV, olefy, ManageSieve). EFS accepts connections from the instance's
   security group only. IPv6 is off. SSH accepts keys only (password logins are off in the image).
@@ -601,7 +671,8 @@ password), loads nothing from outside, and sends a strict Content-Security-Polic
   admin tools are behind the admin site's password (basic auth over HTTPS) and their own logins. Mailbox
   passwords set in PostfixAdmin need at least 12 characters, with a digit, an upper case and a lower case letter;
   a new mailbox can get a random one (PostfixAdmin's password generator, `config.local.php`).
-- **fail2ban** bans addresses after repeated failed logins to SSH, mail, webmail and the admin site (nftables).
+- **fail2ban** bans addresses after repeated failed logins to SSH, mail, webmail, calendars (`dav-auth`) and the
+  admin site (nftables).
 - **SELinux is off**, for ease of developing the server; a later release may turn it on.
 - **The server's reputation.** No open relay, not even for the server itself: port 25 takes mail for its own
   domains only, also from the server (PostfixAdmin's welcome mail); mail out needs a login on 587 or 465, or the
@@ -617,6 +688,7 @@ password), loads nothing from outside, and sends a strict Content-Security-Polic
 | `/mnt/mailserver/log/install/` | Install logs of all instances | 90 days |
 | `install-logs/` in the config bucket | Logs of failed installs, also after a stack rollback | 90 days |
 | `/mnt/mailserver/www/webmail/logs/` | Roundcube, also the PHP errors of the webmail | Weekly, 13 weeks |
+| `/mnt/mailserver/www/dav/logs/` | The CalDAV server (see [Calendars and contacts](#calendars-and-contacts)) | Weekly, 13 weeks |
 | `/var/log/flashlight-install.log` | This instance's install (root only) | Written once |
 | `/var/log/maillog` | Postfix and Dovecot | Weekly, 4 weeks |
 | `/var/log/rspamd/rspamd.log` | Rspamd, one line per checked message | Daily, 10 days |
@@ -634,7 +706,7 @@ themselves and are rarely needed.
 ## Backups
 
 - **Databases:** dumped every night at 22:55 to `backup/` on EFS (root only): MariaDB's users and the postfix,
-  roundcube, phpmyadmin and flashlight databases, as consistent snapshots taken without locking, so mail keeps
+  roundcube, phpmyadmin, flashlight and caldav databases, as consistent snapshots taken without locking, so mail keeps
   flowing. Kept 28 days; old dumps are deleted only after a good run, so a run of failures never eats the last
   good copies. Each night writes a `BACKUP` line to the event log: the size, or which dumps failed.
 - **Mail and everything else:** only with MailStorageBackupPolicy. AWS then backs up the whole EFS once a day
@@ -674,6 +746,8 @@ whenever the release brings a newer one. How to upgrade: [UPGRADING](UPGRADING.m
 | Apache, PHP-FPM | 2.4, PHP 8.3 | AlmaLinux |
 | Roundcube, its skin Larry | 1.7, 03ccd35 | The release (pinned) |
 | PostfixAdmin | 4.0 | The release (pinned) |
+| Kolab calendar plugins | 3.6.1 | The release: Flashlight's build with its patches (`build/calendar.md`) |
+| SabreDAV (the CalDAV and CardDAV server) | 4.7.1 | The release (pinned, with `build/calendar.md`) |
 | phpMyAdmin | 5.2 | The release (pinned) |
 | Mail storage statistics (`storage-stats` and the admin page) | Flashlight's own | The release: its version is Flashlight's |
 | Certbot with the Route 53 plugin | 5 | EPEL |
