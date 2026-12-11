@@ -228,14 +228,19 @@ calendar's owner only".
 
 **What it gives:** your own calendar and the calendars shown to you, together or one at a time.
 
-**How it works:** each calendar in the list at the left has a switch, which shows or hides its events, and an
-**eye**, which shows that calendar alone. The webmail remembers both for your next visit.
+**How it works:** each calendar in the list at the left has two controls.
+
+- The **switch** sets your usual view: the calendars you want to see every day.
+- The **eye** is a quick look: it shows only the calendars with an eye on and leaves the switches as they are. It
+  can show a switched-off calendar too. Take the eyes off, and your usual view comes back.
+
+The webmail remembers both for your next visit.
 
 **Steps:**
 
-- **Show or hide** a calendar: click its switch.
-- **Show one calendar alone:** click its eye; click it again to see all switched-on calendars. Ctrl-click a second
-  eye to show two calendars alone.
+- **Show or hide** a calendar in your usual view: click its switch.
+- **Look at one calendar alone:** click its eye. To add one more calendar to the look, Ctrl-click its eye.
+- **Back to the usual view:** click the eye again (with several eyes on, Ctrl-click each of them).
 - **Choose where a new event goes:** the event dialog has a **Calendar** field. The webmail fills it in by itself:
   1. the calendar shown alone with its eye;
   2. else the only switched-on calendar you may add events to;

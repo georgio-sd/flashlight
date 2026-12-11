@@ -1,0 +1,14 @@
+diff --git a/plugins/calendar/calendar_ui.js b/plugins/calendar/calendar_ui.js
+index 07336d92..7c7b1c11 100644
+--- a/plugins/calendar/calendar_ui.js
++++ b/plugins/calendar/calendar_ui.js
+@@ -2810,6 +2810,9 @@ function rcube_calendar_ui(settings)
+ 
+       // disable quickview
+       if (this.quickview_active && !this.quickview_sources.length) {
++        // remove the quickview event sources (the last one, taken away with Ctrl, was still shown: Flashlight)
++        fc.fullCalendar('removeEventSources');
++
+         // register regular calendar event sources
+         $.each(this.calendars, function(k, cal) {
+           if (cal.active)

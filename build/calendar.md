@@ -96,6 +96,9 @@ one this folder describes.
   - `19-utc-times-local.patch`: the time of an invitation or answer letter was shown in the event's own time zone,
     and Gmail writes its times in UTC ("16:00 - 17:00 (UTC)" for an 11:00 meeting in New York). A time in UTC is
     shown in the user's time zone now; an event with a time zone of its own is shown as before.
+  - `20-quickview-leave.patch`: with two calendars shown alone (the "eye", one added with Ctrl), taking both eyes
+    off one by one brought the switched-on calendars back but left the last one of the eye on the screen, even
+    with all switches off. Its events are taken away now.
 - `kolab/`: the plugins' libraries: sabre/vobject 4.5.9 and PEAR HTTP_Request2 2.7.0 (with their dependencies).
   Left out on purpose: caxy/php-htmldiff (GPL 2.0) and lolli42/finediff, which only the event history needs, and
   the CalDAV driver has no history.
