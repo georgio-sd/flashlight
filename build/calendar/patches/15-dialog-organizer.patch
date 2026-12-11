@@ -1,0 +1,38 @@
+diff --git a/plugins/calendar/calendar_ui.js b/plugins/calendar/calendar_ui.js
+index 8c48ab00..0249265f 100644
+--- a/plugins/calendar/calendar_ui.js
++++ b/plugins/calendar/calendar_ui.js
+@@ -4001,9 +4001,15 @@ function rcube_calendar_ui(settings)
+             // update free-busy status if needed
+             if (freebusy_ui.needsupdate && me.selected_event)
+               update_freebusy_status(me.selected_event);
+-            // add current user as organizer if non added yet
++            // add current user as organizer if non added yet (in a calendar of someone else that the user works in
++            // for them, its owner: Flashlight)
+             if (tab == 'attendee' && !has_real_attendee(event_attendees)) {
+-              add_attendee($.extend({ role:'ORGANIZER' }, settings.identity));
++              var owner_cal = me.calendars[$('#edit-calendar').val()],
++                owner = owner_cal && owner_cal.editable && owner_cal.owner ? String(owner_cal.owner).toLowerCase() : '';
++              if (owner && owner.indexOf('@') > 0 && settings.identity.emails.indexOf(';' + owner) < 0)
++                add_attendee({ role:'ORGANIZER', email:owner, name:'' }, true);
++              else
++                add_attendee($.extend({ role:'ORGANIZER' }, settings.identity));
+               $('#edit-attendees-form .attendees-invitebox').show();
+             }
+           }
+diff --git a/plugins/calendar/drivers/caldav/caldav_calendar.php b/plugins/calendar/drivers/caldav/caldav_calendar.php
+index 29ee9255..54a615c1 100644
+--- a/plugins/calendar/drivers/caldav/caldav_calendar.php
++++ b/plugins/calendar/drivers/caldav/caldav_calendar.php
+@@ -793,6 +793,11 @@ class caldav_calendar extends kolab_storage_dav_folder
+                 foreach ($event['attendees'] as $i => $attendee) {
+                     if (($attendee['role'] ?? null) == 'ORGANIZER' && in_array(strtolower($attendee['email'] ?? ''), $mine)) {
+                         $event['attendees'][$i] = $organizer;
++                    } elseif (($attendee['role'] ?? null) == 'ORGANIZER' && strtolower($attendee['email'] ?? '') == $owner
++                        && empty($old) && empty($attendee['sent-by'])
++                    ) {
++                        // a new meeting the event dialog made with the owner as organizer
++                        $event['attendees'][$i]['sent-by'] = 'mailto:' . $identity['email'];
+                     }
+                 }
+             }

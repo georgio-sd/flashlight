@@ -1,0 +1,89 @@
+diff --git a/plugins/calendar/calendar.php b/plugins/calendar/calendar.php
+index b5fb25a7..11d94b87 100644
+--- a/plugins/calendar/calendar.php
++++ b/plugins/calendar/calendar.php
+@@ -1001,6 +1001,11 @@ $("#rcmfd_new_category").keypress(function(event) {
+                 }
+                 break;
+ 
++            case "quickview":
++                // the calendars shown alone ("eye"), remembered for the next visit (Flashlight)
++                $this->driver->subscribe_calendar(['id' => $cal['id'] ?? null, 'quickview' => (string) ($cal['quickview'] ?? '')]);
++                return;
++
+             case "subscribe":
+                 if (!$this->driver->subscribe_calendar($cal)) {
+                     $this->rc->output->show_message($this->gettext('errorsaving'), 'error');
+diff --git a/plugins/calendar/calendar_ui.js b/plugins/calendar/calendar_ui.js
+index 299bc20d..07336d92 100644
+--- a/plugins/calendar/calendar_ui.js
++++ b/plugins/calendar/calendar_ui.js
+@@ -2770,7 +2770,7 @@ function rcube_calendar_ui(settings)
+     };
+ 
+     // opens the given calendar in a popup dialog
+-    this.quickview = function(id, shift)
++    this.quickview = function(id, shift, nosave)
+     {
+       var src, in_quickview = false;
+       $.each(this.quickview_sources, function(i,cal) {
+@@ -2853,6 +2853,12 @@ function rcube_calendar_ui(settings)
+           [in_quickview ? 'removeClass' : 'addClass']('focusview')
+             .find('a.quickview').attr('aria-checked', in_quickview ? 'false' : 'true');
+       }
++
++      // remembered with the calendars' other settings, for the next visit (Flashlight)
++      if (!nosave) {
++        rcmail.http_post('calendar', { action:'quickview', c:{ id:id,
++          quickview:$.map(this.quickview_sources, function(src) { return src.id; }).join(',') } });
++      }
+     };
+ 
+     // disable quickview mode
+@@ -3905,6 +3911,13 @@ function rcube_calendar_ui(settings)
+       }
+     }));
+ 
++    // the calendars shown alone ("eye") when the user last left the calendar (Flashlight)
++    var shown_alone = 0;
++    $.each(me.calendars, function(id, cal) {
++      if (cal.quickview && calendars_list.get_item(id))
++        me.quickview(id, shown_alone++ > 0, true);
++    });
++
+     // if start date is changed, shift end date according to initial duration
+     var shift_enddate = function(dateText) {
+       var newstart = me.parse_datetime('0', dateText);
+diff --git a/plugins/calendar/drivers/caldav/caldav_driver.php b/plugins/calendar/drivers/caldav/caldav_driver.php
+index 287670e4..e922c28a 100644
+--- a/plugins/calendar/drivers/caldav/caldav_driver.php
++++ b/plugins/calendar/drivers/caldav/caldav_driver.php
+@@ -156,6 +156,7 @@ class caldav_driver extends kolab_driver
+             // the user's own calendars start switched on, calendars shared with the user switched off
+             'active'    => isset($prefs[$cal->id]['active']) ? !empty($prefs[$cal->id]['active'])
+                 : $cal->get_namespace() == 'personal',
++            'quickview' => !empty($prefs[$cal->id]['quickview']),
+             'owner'     => $cal->get_owner(),
+             // the owner's name, for a calendar of someone else (Flashlight)
+             'ownername' => $cal->get_namespace() == 'personal' ? null : $this->owner_name($cal->get_owner()),
+@@ -438,6 +439,20 @@ class caldav_driver extends kolab_driver
+             $this->rc->user->save_prefs($prefs);
+         }
+ 
++        // the calendars shown alone ("eye"), a list of IDs, empty for none (Flashlight)
++        if (isset($prop['quickview'])) {
++            $shown = array_filter(explode(',', $prop['quickview']), 'strlen');
++            $prefs['kolab_calendars'] = $this->rc->config->get('kolab_calendars', []);
++            foreach ($prefs['kolab_calendars'] as $id => $calendar_prefs) {
++                unset($prefs['kolab_calendars'][$id]['quickview']);
++            }
++            foreach ($shown as $id) {
++                $prefs['kolab_calendars'][$id]['quickview'] = true;
++            }
++
++            $this->rc->user->save_prefs($prefs);
++        }
++
+         return true;
+     }
+ 

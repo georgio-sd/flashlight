@@ -1054,6 +1054,181 @@ class FlashlightAuth extends Sabre\DAV\Auth\Backend\AbstractBasic
 
 // a person's busy times from their own calendars (events marked free and cancelled ones don't count); an active
 // mailbox of the domain without a calendar yet has no events, so it is free (unknown would look like a wrong address)
+// Answers of people outside to the user's meetings, by letter (iMIP REPLY): Dovecot hands each delivered letter with
+// one to http://127.0.0.1:8008/dav/imip-reply/<mailbox> (a Sieve script, with a key written by base.sh), and the
+// answer is taken into the meeting it belongs to. Only when the letter came from outside and is genuine, by the
+// Authentication-Results header our server wrote on taking it (Rspamd's dmarc=pass, or a DKIM signature of the
+// sender's domain, which OpenDKIM checks without the spam filter), from an attendee of the meeting answering for
+// themselves, to the meeting's organizer, and not to an older version of it. The letter stays in the mailbox
+// (logs/imip.log). Colleagues' answers don't need it: the server delivers them.
+class FlashlightReplies
+{
+    public function __construct(private PDO $pdo, private Sabre\CalDAV\Backend\PDO $calendars)
+    {
+    }
+
+    public function take(string $mailbox, string $letter): string
+    {
+        [$head, $body] = self::split($letter);
+        $from = self::address(self::header($head, 'From')[0] ?? '');
+        if ($from === '' || !self::genuine($head, $from)) {
+            return 'not authenticated';
+        }
+        $ics = self::calendar(self::header($head, 'Content-Type')[0] ?? '', self::header($head, 'Content-Transfer-Encoding')[0] ?? '', $body);
+        try {
+            $reply = $ics !== null ? Sabre\VObject\Reader::read($ics) : null;
+        } catch (Throwable $e) {
+            $reply = null;
+        }
+        if (!$reply || strtoupper((string) $reply->METHOD) !== 'REPLY' || !isset($reply->VEVENT)) {
+            return 'no answer in it';
+        }
+        $event = $reply->VEVENT;
+        $uid = (string) $event->UID;
+        if (!isset($event->ATTENDEE) || self::address((string) $event->ATTENDEE) !== $from) {
+            return 'not the sender\'s own answer';
+        }
+        $found = $this->pdo->prepare('SELECT o.id, o.uri, o.etag, o.calendardata, i.calendarid, i.id AS instance FROM calendarobjects o
+            JOIN calendarinstances i ON i.calendarid = o.calendarid AND i.access = 1
+            WHERE i.principaluri = ? AND o.uid = ? LIMIT 1');
+        $found->execute(['principals/' . $mailbox, $uid]);
+        if (!$row = $found->fetch(PDO::FETCH_ASSOC)) {
+            return 'no such meeting';
+        }
+        $meeting = Sabre\VObject\Reader::read($row['calendardata']);
+        $master = null;
+        foreach ($meeting->select('VEVENT') as $vevent) {
+            $master ??= $vevent;
+        }
+        if (!$master || !isset($master->ORGANIZER) || self::address((string) $master->ORGANIZER) !== $mailbox) {
+            return 'not the organizer\'s meeting';
+        }
+        // the attendee as the meeting writes them (Sabre adds an unknown sender as a new attendee)
+        $sender = null;
+        foreach ($meeting->select('VEVENT') as $vevent) {
+            foreach ($vevent->select('ATTENDEE') as $attendee) {
+                if (self::address((string) $attendee) === $from) {
+                    $sender = (string) $attendee;
+                }
+            }
+        }
+        if ($sender === null) {
+            return 'not an attendee';
+        }
+        if (isset($event->SEQUENCE, $master->SEQUENCE) && (int) (string) $event->SEQUENCE < (int) (string) $master->SEQUENCE) {
+            return 'an answer to an older version';
+        }
+        $message = new Sabre\VObject\ITip\Message();
+        $message->method = 'REPLY';
+        $message->component = 'VEVENT';
+        $message->uid = $uid;
+        $message->sender = $sender;
+        $message->recipient = 'mailto:' . $mailbox;
+        $message->message = $reply;
+        $updated = (new Sabre\VObject\ITip\Broker())->processMessage($message, $meeting);
+        if (!$updated) {
+            return 'not taken';
+        }
+        $this->calendars->updateCalendarObject([(int) $row['calendarid'], (int) $row['instance']], $row['uri'], $updated->serialize());
+        // a phone's change made before it synced this answer is merged with it (FlashlightMeetings)
+        $etag = $this->pdo->prepare('SELECT etag FROM calendarobjects WHERE id = ?');
+        $etag->execute([$row['id']]);
+        $this->pdo->prepare('REPLACE INTO flashlight_answer_versions (object_id, etag_before, etag_after, created) VALUES (?, ?, ?, ?)')
+            ->execute([$row['id'], $row['etag'], $etag->fetchColumn(), time()]);
+        return 'taken: ' . strtolower((string) ($event->ATTENDEE['PARTSTAT'] ?? '?'));
+    }
+
+    // Genuine: a letter from outside (our Postfix took it without a sign-in: ESMTP or ESMTPS, not ESMTPSA), with the
+    // Authentication-Results header our server wrote on taking it (right below Postfix's Received header, above the
+    // sender's own headers, so a sender can't write one there) saying dmarc=pass for the sender's domain, or
+    // dkim=pass for a signature of the sender's domain or its parent (OpenDKIM's check without the spam filter)
+    private static function genuine(string $head, string $from): bool
+    {
+        preg_match_all('/^([A-Za-z0-9-]+):[ \t]*(.*)$/m', $head, $m, PREG_SET_ORDER);
+        $host = preg_quote(gethostname(), '/');
+        $results = null;
+        $taken = false;
+        foreach ($m as [, $name, $value]) {
+            $name = strtolower($name);
+            if (!$taken) {
+                if ($name === 'received' && preg_match('/\bby ' . $host . ' \(Postfix\) with (\S+)/i', $value, $proto)) {
+                    if (!preg_match('/^E?SMTPS?$/i', $proto[1])) {
+                        return false;
+                    }
+                    $taken = true;
+                }
+            } elseif ($name === 'received') {
+                break;
+            } elseif ($name === 'authentication-results') {
+                $results = $value;
+                break;
+            }
+        }
+        $parts = array_map('trim', explode(';', (string) $results));
+        if ($results === null || strcasecmp(array_shift($parts), gethostname()) !== 0) {
+            return false;
+        }
+        $domain = substr(strrchr($from, '@'), 1);
+        foreach ($parts as $part) {
+            if (preg_match('/^dmarc=pass\b.*\bheader\.from=([^\s;]+)/i', $part, $r) && strcasecmp($r[1], $domain) === 0) {
+                return true;
+            }
+            if (preg_match('/^dkim=pass\b.*\bheader\.d=([^\s;]+)/i', $part, $r)) {
+                $signer = strtolower($r[1]);
+                if ($signer === $domain || str_ends_with($domain, '.' . $signer)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static function split(string $part): array
+    {
+        $at = preg_match('/\r?\n\r?\n/', $part, $m, PREG_OFFSET_CAPTURE) ? $m[0][1] : strlen($part);
+        return [preg_replace('/\r?\n[ \t]+/', ' ', substr($part, 0, $at)), (string) substr($part, $at + strlen($m[0][0] ?? ''))];
+    }
+
+    private static function header(string $head, string $name): array
+    {
+        preg_match_all('/^' . preg_quote($name, '/') . ':[ \t]*(.*)$/mi', $head, $m);
+        return array_map('trim', $m[1]);
+    }
+
+    private static function address(string $value): string
+    {
+        $value = preg_replace('/^mailto:/i', '', trim($value));
+        if (preg_match('/<([^<>\s]+@[^<>\s]+)>/', $value, $m)) {
+            $value = $m[1];
+        }
+        return preg_match('/^[^\s<>@]+@[^\s<>@]+$/', $value) ? strtolower($value) : '';
+    }
+
+    // the text/calendar part of a letter (in nested multiparts too), decoded
+    private static function calendar(string $type, string $encoding, string $body, int $depth = 0): ?string
+    {
+        if (stripos($type, 'text/calendar') === 0) {
+            return match (strtolower(trim($encoding))) {
+                'base64' => base64_decode($body),
+                'quoted-printable' => quoted_printable_decode($body),
+                default => $body,
+            };
+        }
+        if ($depth > 5 || stripos($type, 'multipart/') !== 0 || !preg_match('/boundary="?([^";]+)"?/i', $type, $m)) {
+            return null;
+        }
+        foreach (explode('--' . $m[1], $body) as $part) {
+            [$head, $content] = self::split(ltrim($part, "\r\n"));
+            $found = self::calendar(self::header($head, 'Content-Type')[0] ?? '',
+                self::header($head, 'Content-Transfer-Encoding')[0] ?? '', $content, $depth + 1);
+            if ($found !== null) {
+                return $found;
+            }
+        }
+        return null;
+    }
+}
+
 function freebusy(string $email, FlashlightAuth $auth, Sabre\CalDAV\Backend\PDO $calendars, FlashlightPrincipals $principals): void
 {
     [$ok, $principal] = $auth->check(Sabre\HTTP\Sapi::getRequest(), new Sabre\HTTP\Response());
@@ -1096,6 +1271,24 @@ $principals = new FlashlightPrincipals($pdo);
 $calendars = new FlashlightCalendars($pdo);
 $principals->calendars = $calendars;
 $auth = new FlashlightAuth($pdo, $calendars, $principals, $cfg['cache_key']);
+
+// an answer by letter, from Dovecot on the server itself (FlashlightReplies)
+if (preg_match('#^/imip-reply/([^/@]+@[^/]+)$#', $_SERVER['PATH_INFO'] ?? '', $m)) {
+    if (($_SERVER['SERVER_PORT'] ?? '') !== '8008' || ($_SERVER['REQUEST_METHOD'] ?? '') !== 'POST'
+        || !isset($cfg['imip_key']) || !hash_equals($cfg['imip_key'], (string) ($_SERVER['HTTP_X_FLASHLIGHT_KEY'] ?? ''))) {
+        http_response_code(403);
+        exit;
+    }
+    $mailbox = strtolower(rawurldecode($m[1]));
+    $letter = (string) file_get_contents('php://input', false, null, 0, 10 * 1024 * 1024);
+    $result = (new FlashlightReplies($pdo, $calendars))->take($mailbox, $letter);
+    [$head] = preg_split('/\r?\n\r?\n/', $letter, 2);
+    preg_match('/^From:[ \t]*(.*)$/mi', preg_replace('/\r?\n[ \t]+/', ' ', $head), $from);
+    @file_put_contents(__DIR__ . '/logs/imip.log', sprintf("%s REPLY letter from %s to %s: %s\n", date('Y-m-d H:i:s'),
+        substr(preg_replace('/[^\x20-\x7e]/', '?', trim($from[1] ?? '-')), 0, 100), $mailbox, $result), FILE_APPEND | LOCK_EX);
+    http_response_code(204);
+    exit;
+}
 
 if (preg_match('#^/freebusy/([^/]+)\.ifb$#', $_SERVER['PATH_INFO'] ?? '', $m)) {
     freebusy($m[1], $auth, $calendars, $principals);

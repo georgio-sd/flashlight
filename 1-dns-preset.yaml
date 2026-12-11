@@ -293,8 +293,8 @@ Resources:
       - 'packages/phpMyAdmin-5.2.3-all-languages.tar.gz'
       - 'packages/roundcubemail-1.7.7-complete.tar.gz'
       - 'packages/roundcube-larry-03ccd35.tar.gz'
-      - 'packages/roundcube-kolab-calendar-3.6.1-fl8.tar.gz'
-      - 'packages/sabredav-4.7.1-fl8.tar.gz'
+      - 'packages/roundcube-kolab-calendar-3.6.1-fl9.tar.gz'
+      - 'packages/sabredav-4.7.1-fl9.tar.gz'
       - 'packages/rspamd-4.3.1-1.el10.x86_64.rpm'
       - 'rspamd/rspamd.asc'
   DownloadBundlesLambdaFunction:

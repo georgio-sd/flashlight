@@ -1,0 +1,79 @@
+diff --git a/plugins/calendar/calendar_ui.js b/plugins/calendar/calendar_ui.js
+index b7dbd2de..299bc20d 100644
+--- a/plugins/calendar/calendar_ui.js
++++ b/plugins/calendar/calendar_ui.js
+@@ -1920,6 +1920,9 @@ function rcube_calendar_ui(settings)
+       var calendar = me.selected_event && me.calendars[me.selected_event.calendar] ? me.calendars[me.selected_event.calendar] : me.calendars[me.selected_calendar];
+ 
+       var dispname = Q(data.name || data.email);
++      // the organizer as "Name <address>", as the user's own addresses are offered there (Flashlight)
++      if (data.role == 'ORGANIZER' && data.name && data.email)
++        dispname = Q(data.name + ' <' + data.email + '>');
+       dispname = '<span' + ((data.email && data.email != dispname) ? ' title="' + Q(data.email) + '"' : '') + '>' + dispname + '</span>';
+ 
+       // role selection
+@@ -4014,7 +4017,7 @@ function rcube_calendar_ui(settings)
+               var owner_cal = me.calendars[$('#edit-calendar').val()],
+                 owner = owner_cal && owner_cal.editable && owner_cal.owner ? String(owner_cal.owner).toLowerCase() : '';
+               if (owner && owner.indexOf('@') > 0 && settings.identity.emails.indexOf(';' + owner) < 0)
+-                add_attendee({ role:'ORGANIZER', email:owner, name:'' }, true);
++                add_attendee({ role:'ORGANIZER', email:owner, name:owner_cal.ownername || '' }, true);
+               else
+                 add_attendee($.extend({ role:'ORGANIZER' }, settings.identity));
+               $('#edit-attendees-form .attendees-invitebox').show();
+diff --git a/plugins/calendar/drivers/caldav/caldav_calendar.php b/plugins/calendar/drivers/caldav/caldav_calendar.php
+index 54a615c1..624083cb 100644
+--- a/plugins/calendar/drivers/caldav/caldav_calendar.php
++++ b/plugins/calendar/drivers/caldav/caldav_calendar.php
+@@ -789,7 +789,8 @@ class caldav_calendar extends kolab_storage_dav_folder
+             $mine = array_map('strtolower', (array) $this->cal->get_user_emails());
+             $organizer = ['role' => 'ORGANIZER', 'name' => $identity['name'], 'email' => $identity['email']];
+             if ($owner && strpos($owner, '@') && !in_array($owner, $mine)) {
+-                $organizer = ['role' => 'ORGANIZER', 'email' => $owner, 'sent-by' => 'mailto:' . $identity['email']];
++                $organizer = ['role' => 'ORGANIZER', 'email' => $owner, 'sent-by' => 'mailto:' . $identity['email'],
++                    'name' => (string) $this->cal->driver->owner_name($owner)];
+                 foreach ($event['attendees'] as $i => $attendee) {
+                     if (($attendee['role'] ?? null) == 'ORGANIZER' && in_array(strtolower($attendee['email'] ?? ''), $mine)) {
+                         $event['attendees'][$i] = $organizer;
+diff --git a/plugins/calendar/drivers/caldav/caldav_driver.php b/plugins/calendar/drivers/caldav/caldav_driver.php
+index 1b57a254..287670e4 100644
+--- a/plugins/calendar/drivers/caldav/caldav_driver.php
++++ b/plugins/calendar/drivers/caldav/caldav_driver.php
+@@ -118,6 +118,28 @@ class caldav_driver extends kolab_driver
+         return $calendar;
+     }
+ 
++    /**
++     * The name of a person of the user's mail domain, from Flashlight's view of the mailboxes (Flashlight)
++     *
++     * @param string $email Mail address
++     *
++     * @return string|null The person's name, null if unknown
++     */
++    public function owner_name($email)
++    {
++        static $names = [];
++
++        $email = strtolower((string) $email);
++        if (!array_key_exists($email, $names)) {
++            $db = $this->rc->get_dbh();
++            $result = $db->query('SELECT name FROM directory_mailbox WHERE email = ?', $email);
++            $row = $result && !$db->is_error($result) ? $db->fetch_assoc($result) : null;
++            $names[$email] = !empty($row['name']) ? $row['name'] : null;
++        }
++
++        return $names[$email];
++    }
++
+     protected function _to_calendar_props($cal, $prefs = [])
+     {
+         $is_user = false; // ($cal instanceof caldav_user_calendar);
+@@ -135,6 +157,8 @@ class caldav_driver extends kolab_driver
+             'active'    => isset($prefs[$cal->id]['active']) ? !empty($prefs[$cal->id]['active'])
+                 : $cal->get_namespace() == 'personal',
+             'owner'     => $cal->get_owner(),
++            // the owner's name, for a calendar of someone else (Flashlight)
++            'ownername' => $cal->get_namespace() == 'personal' ? null : $this->owner_name($cal->get_owner()),
+             'removable' => !$cal->default,
+             // extras to hide some elements in the UI
+             'subscriptions' => $cal->subscriptions,

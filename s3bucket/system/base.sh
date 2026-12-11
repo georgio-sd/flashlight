@@ -716,6 +716,32 @@ EOF
 # compiled now: Dovecot delivers as vmail, which can't write the compiled script next to it. An empty config:
 # compiling needs no users or mail folders (with ours, sievec looks up root in the not yet configured userdb)
 sievec -c /dev/null /etc/dovecot/sieve/spam-to-junk.sieve
+# A letter with an answer of someone outside to a meeting (iMIP REPLY) is handed to the CalDAV server, which takes
+# the answer into the organizer's meeting if the letter is genuine (FlashlightReplies in caldav-server.php). The
+# letter is delivered as always, also if the hand-over fails. The key is written with the CalDAV server's config.
+mkdir /etc/dovecot/sieve/bin
+cat > /etc/dovecot/sieve/imip-reply.sieve <<'EOF'
+require ["mime", "copy", "vnd.dovecot.pipe"];
+if header :mime :anychild :contains "Content-Type" "method=REPLY" {
+  pipe :copy :try "imip-reply";
+}
+EOF
+cat > /etc/dovecot/sieve/bin/imip-reply <<'EOF'
+#!/bin/sh
+# Flashlight: hands a delivered letter with an answer to a meeting to the CalDAV server ($USER: the mailbox)
+curl -s -o /dev/null -m 20 -H "X-Flashlight-Key: $(cat /etc/dovecot/sieve/imip.key)" -H 'Content-Type: message/rfc822' \
+  --data-binary @- "http://127.0.0.1:8008/dav/imip-reply/$USER"
+exit 0
+EOF
+chmod 755 /etc/dovecot/sieve/bin/imip-reply
+printf '%s\n' 'plugin {' '  sieve_plugins = sieve_extprograms' '  sieve_global_extensions = +vnd.dovecot.pipe' '}' \
+  > /root/sievec.conf
+sievec -c /root/sievec.conf /etc/dovecot/sieve/imip-reply.sieve
+rm /root/sievec.conf
+# the places dovecot.conf reserves for Flashlight's future scripts (sieve_before3-10): a script that does nothing
+echo '# Flashlight: holds a reserved place in the order of the global scripts (dovecot.conf)' \
+  > /etc/dovecot/sieve/reserved.sieve
+sievec -c /dev/null /etc/dovecot/sieve/reserved.sieve
 aws s3 cp s3://$BUCKET_CONFIG/dovecot-mysql.conf /etc/dovecot
 imap_sieve=""
 [ "$ANTISPAM" = 'ENABLED' ] && imap_sieve=" imap_sieve"
@@ -865,8 +891,8 @@ EOF
 # address book of the user's domain (domain_directory). Their files hold no user data and come from the release at
 # every boot. Events and calendars live in the caldav database, the plugins' own tables in Roundcube's; the
 # schemas are brought up to date at every boot (what is there stays).
-cal_tar=roundcube-kolab-calendar-3.6.1-fl8.tar.gz
-dav_tar=sabredav-4.7.1-fl8.tar.gz
+cal_tar=roundcube-kolab-calendar-3.6.1-fl9.tar.gz
+dav_tar=sabredav-4.7.1-fl9.tar.gz
 rc_plugins=/var/www/webmail/plugins
 dav_dir=/var/www/dav
 cd ~
@@ -908,8 +934,13 @@ mysql -u root -e "CREATE DATABASE IF NOT EXISTS caldav CHARACTER SET utf8mb4 COL
   CREATE USER IF NOT EXISTS 'caldav'@'localhost' IDENTIFIED BY '$caldav_db_password';
   ALTER USER 'caldav'@'localhost' IDENTIFIED BY '$caldav_db_password';
   GRANT SELECT, INSERT, UPDATE, DELETE ON caldav.* TO 'caldav'@'localhost';"
-printf '<?php\nreturn [%s];\n' "'db_pass' => '$caldav_db_password', 'cache_key' => '$caldav_cache_key'" \
-  > $dav_dir/config.php
+# the key of Dovecot's hand-over of answer letters (imip-reply above), new at every boot
+imip_key=$(pwgen 32 1)
+printf '<?php\nreturn [%s];\n' \
+  "'db_pass' => '$caldav_db_password', 'cache_key' => '$caldav_cache_key', 'imip_key' => '$imip_key'" > $dav_dir/config.php
+printf '%s' "$imip_key" > /etc/dovecot/sieve/imip.key
+chown root:vmail /etc/dovecot/sieve/imip.key
+chmod 640 /etc/dovecot/sieve/imip.key
 set -x
 # the config holds the database password: readable by the CalDAV server's pool only
 chown root:dav $dav_dir/config.php
@@ -1452,9 +1483,8 @@ EOF
   cat > /etc/dovecot/flashlight-antispam.conf <<'EOF'
 # Flashlight: learning of the spam filter (included by dovecot.conf). DON'T EDIT: rewritten at every boot.
 plugin {
+  # (dovecot.conf sets the programs' extensions and folder)
   sieve_plugins = sieve_imapsieve sieve_extprograms
-  sieve_global_extensions = +vnd.dovecot.pipe +vnd.dovecot.environment
-  sieve_pipe_bin_dir = /etc/dovecot/sieve/bin
   # into a spam folder (Junk, or the name another mail program uses: Spam, Junk E-mail, Outlook's Junk Email): spam
   imapsieve_mailbox1_name = Junk
   imapsieve_mailbox1_causes = COPY APPEND

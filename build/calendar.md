@@ -7,12 +7,12 @@ mail server. The build host only needs PHP, so use a temporary EC2 instance, or 
 the script writes only to the folder it is given (the build changes nothing else there, except git, which is
 installed for it and removed after).
 
-Current build `fl8`, built 2026-12-10 on AlmaLinux 10.3 with PHP 8.3.37 and Composer 2.11.3:
+Current build `fl9`, built 2026-12-10 on AlmaLinux 10.3 with PHP 8.3.37 and Composer 2.11.3:
 
 | Package | Contents | SHA-256 |
 |---|---|---|
-| `roundcube-kolab-calendar-3.6.1-fl8.tar.gz` | Kolab's plugins calendar, libcalendaring and libkolab at release 3.6.1 (commit `ca804db0`) with our patches; their libraries in `libkolab/vendor/`; the compiled Elastic styles | `e713440933f5dbf333363322e99f9969518c461965a70260dafb0e41b9cf34cb` |
-| `sabredav-4.7.1-fl8.tar.gz` | `vendor/` of the CalDAV server: SabreDAV 4.7.1 and its libraries | `630689d3ced3b578a07c56c3151ae0703f5438815f3f737757255af01689b5c8` |
+| `roundcube-kolab-calendar-3.6.1-fl9.tar.gz` | Kolab's plugins calendar, libcalendaring and libkolab at release 3.6.1 (commit `ca804db0`) with our patches; their libraries in `libkolab/vendor/`; the compiled Elastic styles | `7f363ed0a056f89d4dcbdfbd5905bceb107553eda3f2390dcb5c22f6a10d59a5` |
+| `sabredav-4.7.1-fl9.tar.gz` | `vendor/` of the CalDAV server: SabreDAV 4.7.1 and its libraries | `630689d3ced3b578a07c56c3151ae0703f5438815f3f737757255af01689b5c8` |
 
 Published in `packages/` of the release folder (`s3://flashlight-mail-server/vX.Y/packages/`). A rebuild from the
 same files gives the same archives (fixed owners, order and times), so the checksums show that a package is the
@@ -82,6 +82,17 @@ one this folder describes.
   - `14-answer-for-owner.patch`: in a calendar the user may change, the owner's invitations show the answer
     buttons, and the user answers for the owner (the answer letter names the owner, `SENT-BY` the user; Kolab's own
     way of answering for a resource).
+  - `15-dialog-organizer.patch`: the event dialog showed the user as the organizer of a new meeting in a calendar
+    of someone else (the meeting was saved with the owner, patch 12); now it shows the owner, and a new meeting
+    there gets `SENT-BY` the user in the webmail's own letters too.
+  - `16-quickview-refresh.patch`: while calendars are shown alone (the "eye"), the browser's check for changes
+    drew changed events of the other switched-on calendars into the view. Now they wait until those calendars are
+    shown. Kolab's matching of the shown calendars in that code had its arguments the wrong way round.
+  - `17-owner-name.patch`: the name of the owner of a calendar of someone else, from Flashlight's view of the
+    mailboxes (`directory_mailbox`): the event dialog shows the organizer as "Name <address>", and a meeting made
+    there names its organizer.
+  - `18-remember-quickview.patch`: the calendars shown alone (the "eye") are remembered with the calendars' other
+    settings of the user (as their switches are), and shown so again at the next visit.
 - `kolab/`: the plugins' libraries: sabre/vobject 4.5.9 and PEAR HTTP_Request2 2.7.0 (with their dependencies).
   Left out on purpose: caxy/php-htmldiff (GPL 2.0) and lolli42/finediff, which only the event history needs, and
   the CalDAV driver has no history.
@@ -123,6 +134,6 @@ Upload them to `s3://flashlight-mail-server/vX.Y/packages/` and update their nam
 - **Roundcube**: when the release takes a newer Roundcube package, set `RC_TAR`, `RC_URL` and `RC_SHA256` in
   `build.sh` and rebuild: the styles are compiled against Roundcube's own sources.
 
-Raise `BUILD` (`fl9`, ...) for a rebuild of the same versions with other patches or libraries. Test a fresh
+Raise `BUILD` (`fl10`, ...) for a rebuild of the same versions with other patches or libraries. Test a fresh
 install and an instance replacement with the new packages: webmail calendar, a phone or Thunderbird over CalDAV,
 an invitation, sharing a calendar.
