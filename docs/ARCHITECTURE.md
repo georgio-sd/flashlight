@@ -498,7 +498,7 @@ Calendars and contacts are always on (BETA). How people use them: [CALENDAR](CAL
 flowchart LR
     phone["Mail programs<br/>and phones"] -- "HTTPS, /dav/" --> dav["CalDAV and CardDAV server<br/>(SabreDAV, the dav user)"]
     webmail["Webmail calendar<br/>(Kolab plugins)"] -- "127.0.0.1:8008" --> dav
-    dav --> db[("caldav database")]
+    db[("caldav database")] <-- "events, sharing" --> dav
     dav -- "sign-in check (IMAP)" --> dovecot["Dovecot"]
     dav -- "letters to people outside<br/>(587, the user's sign-in)" --> postfix["Postfix"]
     dovecot -- "letters about meetings<br/>(Sieve, /dav/imip)" --> dav
