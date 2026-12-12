@@ -382,6 +382,12 @@ your password manager.
 All your mail domains are already in PostfixAdmin, each with the `abuse@` and `postmaster@` aliases. Create
 the mailboxes in PostfixAdmin (**Virtual List**, **Add Mailbox**), and set their quotas there.
 
+**Fill in the Name of every mailbox** (first and last name, "John Smith"). The address book "Colleagues" of
+webmail, phones and computers takes the names from there, and so do the calendars: people then find each other by
+name when they write a letter or invite someone to a meeting, and a calendar shown to a colleague is named after
+its owner. A mailbox without a name shows only its address (see
+[Calendars and contacts](CALENDAR.md#fill-in-the-names-of-the-mailboxes)).
+
 **Mailbox passwords.**
 
 - **Requirements.** At least 12 characters, with at least one digit, one upper case and one lower case letter.
