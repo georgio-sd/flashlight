@@ -504,9 +504,9 @@ flowchart LR
     dovecot -- "letters about meetings<br/>(Sieve, /dav/imip)" --> dav
 ```
 
-- **Two parts.** The calendar in the webmail is Kolab's calendar plugins for Roundcube (3.6.1, with Flashlight's
+- **Two parts.** The calendar in the webmail is Kolab's calendar plugins for Roundcube (with Flashlight's
   patches: [build/calendar.md](../build/calendar.md)), with their CalDAV driver. They keep their events on
-  Flashlight's own CalDAV and CardDAV server, built on SabreDAV 4.7.1 (`/var/www/dav/caldav-server.php`), as mail
+  Flashlight's own CalDAV and CardDAV server, built on SabreDAV (`/var/www/dav/caldav-server.php`), as mail
   programs and phones do: everyone sees the same calendars. Programs reach the server at
   `https://mail.<main domain>/dav/` (also from `/.well-known/caldav` and `carddav`, and from the DNS records of
   [DNS and certificates](#dns-and-certificates)); the webmail reaches it on the server itself, at
