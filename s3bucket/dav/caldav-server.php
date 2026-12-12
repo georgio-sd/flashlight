@@ -31,7 +31,7 @@
 //   invitations of people outside, go into the calendar when such a letter is delivered (FlashlightLetters; the
 //   admin's switches in /mnt/mailserver/etc/calendar/custom.ini).
 // - Mail programs and phones get a read-only address book "Colleagues (<domain>)" (CardDAV): the people of the
-//   user's own mail domain, so a phone suggests them as attendees.
+//   user's own mail domain with the phone numbers they gave in the webmail, so a phone suggests them as attendees.
 // - /dav/freebusy/<address>.ifb gives a person's busy times, without titles, to users of the same domain (the
 //   CalConnect "Freebusy Read URL" the Kolab calendar asks for).
 
@@ -623,7 +623,7 @@ class FlashlightSchedule extends Sabre\CalDAV\Schedule\Plugin
 }
 
 // The "Colleagues (<domain>)" address book of mail programs and phones (CardDAV): the active mailboxes of the user's
-// own mail domain with their names, as the webmail's "Colleagues" book but without its groups (a phone can't invite
+// own mail domain with their names and phones, as the webmail's "Colleagues" book but without its groups (a phone can't invite
 // a group's people). Read only: the book and its cards give their owner the read right alone, and every write is
 // refused. Its ID is the user's principal, so each card knows whose it is.
 class FlashlightColleagues extends Sabre\CardDAV\Backend\AbstractBackend
@@ -699,7 +699,9 @@ class FlashlightColleagues extends Sabre\CardDAV\Backend\AbstractBackend
         return preg_match('#^principals/[^/@]+@([^/@]+)$#', $principalUri, $m) ? strtolower($m[1]) : null;
     }
 
-    // the cards by file name (vCard 3.0: name, structured name with the last word as the family name, address)
+    // the cards by file name (vCard 3.0: name, structured name with the last word as the family name, address,
+    // phones in the international form as the webmail keeps them: the phone shows them its own way; a work
+    // extension follows a pause ","; an internal number alone stays as it is)
     private function cards(string $principalUri): array
     {
         if (isset($this->cards[$principalUri])) {
@@ -707,9 +709,10 @@ class FlashlightColleagues extends Sabre\CardDAV\Backend\AbstractBackend
         }
         $cards = [];
         if (($domain = self::domain($principalUri)) !== null) {
-            $people = $this->pdo->prepare('SELECT email, name FROM roundcube.directory_mailbox WHERE domain = ? ORDER BY email');
+            $people = $this->pdo->prepare('SELECT email, name, phone_work, phone_ext, phone_mobile'
+                . ' FROM roundcube.directory_mailbox WHERE domain = ? ORDER BY email');
             $people->execute([$domain]);
-            foreach ($people->fetchAll(PDO::FETCH_NUM) as [$email, $name]) {
+            foreach ($people->fetchAll(PDO::FETCH_NUM) as [$email, $name, $work, $ext, $mobile]) {
                 $email = strtolower((string) $email);
                 $name = trim((string) $name);
                 $words = $name === '' ? [] : preg_split('/\s+/u', $name);
@@ -718,6 +721,13 @@ class FlashlightColleagues extends Sabre\CardDAV\Backend\AbstractBackend
                 $card = new Sabre\VObject\Component\VCard(['VERSION' => '3.0', 'PRODID' => '-//Flashlight//Colleagues//EN',
                     'UID' => $uid, 'FN' => $name !== '' ? $name : $email, 'N' => [$family, implode(' ', $words), '', '', '']]);
                 $card->add('EMAIL', $email, ['TYPE' => ['INTERNET', 'WORK']]);
+                if ((string) $mobile !== '') {
+                    $card->add('TEL', $mobile, ['TYPE' => ['CELL', 'VOICE']]);
+                }
+                if ((string) $work !== '' || (string) $ext !== '') {
+                    $card->add('TEL', (string) $work !== '' ? $work . ((string) $ext !== '' ? ',' . $ext : '') : $ext,
+                        ['TYPE' => ['WORK', 'VOICE']]);
+                }
                 $data = $card->serialize();
                 $card->destroy();
                 $cards[$uid . '.vcf'] = ['uri' => $uid . '.vcf', 'carddata' => $data, 'etag' => '"' . md5($data) . '"',

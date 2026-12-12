@@ -3,3 +3,4 @@
 *.zip
 tempfiles
 __pycache__/
+calendar-tests/

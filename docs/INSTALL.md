@@ -482,7 +482,8 @@ Also worth knowing:
   filter, when it is on; see [The spam filter](#the-spam-filter);
 - **Larry**, an older and more compact look: Settings → **Preferences** → **User Interface** → **Interface skin**;
 - **Calendar** and **Contacts** (BETA): meetings with colleagues and people outside, calendars shown to
-  colleagues, and the "Colleagues" address book of everyone in the domain, also on phones and computers. The
+  colleagues, and the "Colleagues" address book of everyone in the domain, with the phone numbers people add
+  themselves, also on phones and computers. The
   guide for users: [Calendars and contacts](CALENDAR.md).
 
 Roundcube's own help for users: https://docs.roundcube.net/doc/help/1.1/en_US/

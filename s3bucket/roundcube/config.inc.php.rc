@@ -43,6 +43,11 @@ if (is_file(__DIR__ . '/../plugins/libkolab/vendor/autoload.php')) {
     require_once __DIR__ . '/../plugins/libkolab/vendor/autoload.php';
 }
 
+// The country of phone numbers typed without "+" and a country code (the numbers users give for the "Colleagues"
+// address book in Settings > Preferences > Phone numbers); numbers of this country are shown in its national form.
+// Two letters (ISO 3166), such as 'US', 'CA', 'GB', 'DE'.
+$config['directory_phone_region'] = 'US';
+
 // Filters and vacation replies (Dovecot ManageSieve on localhost:4190)
 $config['managesieve_vacation'] = 1;
 

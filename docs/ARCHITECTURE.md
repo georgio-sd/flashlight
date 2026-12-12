@@ -538,7 +538,12 @@ flowchart LR
   `yes` by default) and invitations (`invitations_from_outside`: `all`, `known` by default, or `no`; `known` is
   from people the user wrote to, has in contacts or has a meeting with). The letter is always delivered too.
 - **Colleagues.** The webmail's address book "Colleagues" and the programs' read-only CardDAV book
-  "Colleagues (*domain*)" list the active mailboxes of the user's own domain, with the names from PostfixAdmin.
+  "Colleagues (*domain*)" list the active mailboxes of the user's own domain, with the names from PostfixAdmin
+  and the phone numbers users give themselves (webmail: Settings → Preferences → Phone numbers; table
+  `directory_phone` in Roundcube's database, its rows deleted with their Roundcube user). The webmail checks a
+  number with libphonenumber and keeps it in the international form (E.164), a work extension apart; it shows
+  numbers of the country `directory_phone_region` (`US` by default) in their national form. Phones get E.164, an
+  extension after a pause (`,`).
 - **Logs** in `/var/www/dav/logs/`: `auth.log` (failed sign-ins), `imip.log` (letters sent and taken),
   `meetings.log` (meetings the server corrected), `errors.log` (PHP errors).
 
@@ -748,6 +753,7 @@ whenever the release brings a newer one. How to upgrade: [UPGRADING](UPGRADING.m
 | PostfixAdmin | 4.0 | The release (pinned) |
 | Kolab calendar plugins | 3.6 | The release: Flashlight's build with its patches (`build/calendar.md`) |
 | SabreDAV (the CalDAV and CardDAV server) | 4.7 | The release (pinned, with `build/calendar.md`) |
+| libphonenumber (phone numbers of the Colleagues book) | 9.0 | The release (in the calendar package, `build/calendar.md`) |
 | phpMyAdmin | 5.2 | The release (pinned) |
 | Mail storage statistics (`storage-stats` and the admin page) | Flashlight's own | The release: its version is Flashlight's |
 | Certbot with the Route 53 plugin | 5 | EPEL |

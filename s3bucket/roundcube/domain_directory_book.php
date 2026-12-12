@@ -1,13 +1,15 @@
 <?php
 // Copyright 2020-2026 Samson (https://github.com/georgio-sd)
 // SPDX-License-Identifier: LicenseRef-PolyForm-Shield-1.0.0 (see LICENSE)
-// The address book of the domain_directory plugin: read-only, people and groups of one mail domain.
+// The address book of the domain_directory plugin: read-only, people and groups of one mail domain, with the
+// phone numbers people give for it themselves.
 class domain_directory_book extends rcube_addressbook
 {
     public $primary_key = 'ID';
     public $readonly = true;
     public $groups = true;
-    public $coltypes = ['name' => ['limit' => 1], 'email' => ['limit' => 1]];
+    public $coltypes = ['name' => ['limit' => 1], 'email' => ['limit' => 1, 'subtypes' => ['work']],
+        'phone' => ['limit' => 2, 'subtypes' => ['mobile', 'work']]];
 
     // standard role addresses aren't groups of people
     private const ROLES = ['postmaster', 'abuse', 'hostmaster', 'webmaster', 'mailer-daemon', 'noreply', 'no-reply'];
@@ -17,6 +19,7 @@ class domain_directory_book extends rcube_addressbook
     private $filter;
     private $result;
     private $people;
+    private $phones = [];
     private $aliases;
 
     public function __construct($db, string $user)
@@ -52,15 +55,19 @@ class domain_directory_book extends rcube_addressbook
         $this->group_id = $group_id ?: null;
     }
 
-    // address => name of the domain's active mailboxes
+    // address => name of the domain's active mailboxes (and address => phones of those who gave any)
     private function people(): array
     {
         if ($this->people === null) {
             $this->people = [];
-            $res = $this->db->query('SELECT email, name FROM directory_mailbox WHERE domain = ? ORDER BY name, email',
-                $this->domain);
+            $res = $this->db->query('SELECT email, name, phone_work, phone_ext, phone_mobile FROM directory_mailbox'
+                . ' WHERE domain = ? ORDER BY name, email', $this->domain);
             while ($res && ($row = $this->db->fetch_assoc($res))) {
-                $this->people[strtolower($row['email'])] = trim((string) $row['name']);
+                $email = strtolower($row['email']);
+                $this->people[$email] = trim((string) $row['name']);
+                if ($row['phone_work'] !== null || $row['phone_ext'] !== null || $row['phone_mobile'] !== null) {
+                    $this->phones[$email] = $row;
+                }
             }
         }
         return $this->people;
@@ -92,7 +99,20 @@ class domain_directory_book extends rcube_addressbook
     private function record(string $email): array
     {
         $name = $this->people()[$email] ?? '';
-        return ['ID' => bin2hex($email), 'name' => $name !== '' ? $name : $email, 'email' => $email];
+        $record = ['ID' => bin2hex($email), 'name' => $name !== '' ? $name : $email, 'email:work' => [$email]];
+        if (isset($this->phones[$email])) {
+            $row = $this->phones[$email];
+            $region = domain_directory_phone::region();
+            $work = domain_directory_phone::text($row['phone_work'], $row['phone_ext'], $region);
+            $mobile = domain_directory_phone::text($row['phone_mobile'], null, $region);
+            if ($mobile !== '') {
+                $record['phone:mobile'] = [$mobile];
+            }
+            if ($work !== '') {
+                $record['phone:work'] = [$work];
+            }
+        }
+        return $record;
     }
 
     // the addresses in view: the group's recipients or all people, narrowed by the search
@@ -216,5 +236,76 @@ class domain_directory_book extends rcube_addressbook
             }
         }
         return $groups;
+    }
+}
+
+// Phone numbers with Google's libphonenumber (in the calendar's libraries): a number is kept in its international
+// form (E.164, "+12125550123"), a work extension or internal number apart, and shown in the national form when it
+// is of the server's country (directory_phone_region in the Roundcube config), in the international one otherwise.
+class domain_directory_phone
+{
+    public static function available(): bool
+    {
+        return class_exists('libphonenumber\PhoneNumberUtil');
+    }
+
+    public static function region(): string
+    {
+        return strtoupper((string) rcmail::get_instance()->config->get('directory_phone_region', 'US'));
+    }
+
+    // [E.164 or null, extension or null] of what the user typed; an empty field gives [null, null]. With
+    // $internal (the work phone) an extension may follow the number, and 2-6 digits alone are an internal number.
+    // Throws InvalidArgumentException with the reason, for the user.
+    public static function parse(string $input, string $region, bool $internal): array
+    {
+        $input = trim(preg_replace('/\s+/u', ' ', $input));
+        if ($input === '') {
+            return [null, null];
+        }
+        if ($internal && preg_match('/^\d{2,6}$/', $input)) {
+            return [null, $input];
+        }
+        $util = libphonenumber\PhoneNumberUtil::getInstance();
+        try {
+            $number = $util->parse($input, $region);
+        } catch (libphonenumber\NumberParseException $e) {
+            throw new InvalidArgumentException('this is not a phone number');
+        }
+        if (!$util->isValidNumber($number)) {
+            throw new InvalidArgumentException('there is no such number; a number of another country needs "+" and its'
+                . ' country code');
+        }
+        $ext = (string) $number->getExtension();
+        if ($ext !== '' && !$internal) {
+            throw new InvalidArgumentException('an extension is only for the work phone');
+        }
+        if (strlen($ext) > 10) {
+            throw new InvalidArgumentException('the extension is too long');
+        }
+        return [$util->format($number, libphonenumber\PhoneNumberFormat::E164), $ext !== '' ? $ext : null];
+    }
+
+    // the number as people read it: "(212) 555-0123 ext. 205", "+44 7911 123456", "ext. 205" (internal)
+    public static function text(?string $e164, ?string $ext, string $region): string
+    {
+        $ext = (string) $ext;
+        if ((string) $e164 === '') {
+            return $ext !== '' ? 'ext. ' . $ext : '';
+        }
+        if (!self::available()) {
+            return $e164 . ($ext !== '' ? ' ext. ' . $ext : '');
+        }
+        $util = libphonenumber\PhoneNumberUtil::getInstance();
+        try {
+            $number = $util->parse($e164, $region);
+        } catch (libphonenumber\NumberParseException $e) {
+            return $e164 . ($ext !== '' ? ' ext. ' . $ext : '');
+        }
+        if ($ext !== '') {
+            $number->setExtension($ext);
+        }
+        return $util->format($number, $util->getRegionCodeForNumber($number) === $region
+            ? libphonenumber\PhoneNumberFormat::NATIONAL : libphonenumber\PhoneNumberFormat::INTERNATIONAL);
     }
 }

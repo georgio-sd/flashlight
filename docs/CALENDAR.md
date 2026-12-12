@@ -262,7 +262,13 @@ In the webmail it suggests people when you type an address, in letters and in me
 [Part 3](#part-3-phones-and-computers)): Android's calendar suggests attendees only from the phone's contacts.
 
 The names come from the mailboxes the administrator made. Your own name in the webmail's settings
-(**Settings → Identities**) only signs your letters. Phone numbers aren't in the address book.
+(**Settings → Identities**) only signs your letters.
+
+**Your phone numbers.** Add your mobile and work phone in the webmail: **Settings → Preferences → Phone
+numbers**. Your colleagues then see them in the Colleagues address book, in the webmail and on their phones.
+However you type a number, it is saved in one form: `212.555.0123` becomes `(212) 555-0123`. A work extension goes
+after the number with `ext` or `x`: `(212) 555-0123 ext 205`; an internal number alone (2-6 digits) works too. A
+number of another country needs `+` and its country code. To remove a number, empty its field and save.
 
 **Groups of the company.** A group is one address for several people, for example `accounting@yourdomain`. Mail
 to it goes to everyone in it, and in the webmail it is a group of the Colleagues address book: in a letter or a
@@ -416,6 +422,18 @@ Give it to your administrator. Administrators report errors of Flashlight at
 The Colleagues address book takes each person's name from the **Name** of the mailbox in PostfixAdmin. Without
 names it is a list of addresses, and invitations show addresses instead of people. Fill in every mailbox's name
 (PostfixAdmin → Virtual List → edit the mailbox).
+
+### The country of phone numbers
+
+Phone numbers typed without `+` and a country code count as US numbers. US numbers are shown in the national
+form, `(212) 555-0123`, others in the international one, `+44 7911 123456`. For a server in another country, in
+`/mnt/mailserver/etc/roundcube/custom.inc.php`:
+
+```php
+$config['directory_phone_region'] = 'GB';   // two letters (ISO 3166): CA, DE, FR ...
+```
+
+Numbers already saved stay right (they are kept with their country code); only their look changes.
 
 ### Making a group of the company
 

@@ -1,7 +1,8 @@
 {
     "require": {
         "sabre/vobject": "4.5.9",
-        "pear/http_request2": "2.7.0"
+        "pear/http_request2": "2.7.0",
+        "giggsey/libphonenumber-for-php-lite": "9.0.45"
     },
     "config": {
         "platform": {"php": "8.3.0"}
