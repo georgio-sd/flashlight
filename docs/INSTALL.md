@@ -466,7 +466,10 @@ Also worth knowing:
 
 - **Junk** in the toolbar above a message (**Not junk** in the Junk folder) moves it and teaches the spam
   filter, when it is on; see [The spam filter](#the-spam-filter);
-- **Larry**, an older and more compact look: Settings → **Preferences** → **User Interface** → **Interface skin**.
+- **Larry**, an older and more compact look: Settings → **Preferences** → **User Interface** → **Interface skin**;
+- **Calendar** and **Contacts** (BETA): meetings with colleagues and people outside, calendars shown to
+  colleagues, and the "Colleagues" address book of everyone in the domain, also on phones and computers. The
+  guide for users: [Calendars and contacts](CALENDAR.md).
 
 Roundcube's own help for users: https://docs.roundcube.net/doc/help/1.1/en_US/
 
@@ -489,15 +492,20 @@ server name yourself:
 | iPhone, iPad | Settings → Apps → Mail → Mail Accounts → Add Account → Other → Add Mail Account |
 | Android (Gmail app) | Settings → Add account → Other → Personal (IMAP) |
 
+Calendars and contacts are set up apart, as their own accounts: see
+[Phones and computers](CALENDAR.md#part-3-phones-and-computers).
+
 **One server, several domains.** One Flashlight server can hold mailboxes of several domains, for example
 `john@example.com` and `sam@domain.net`. The first domain of the server is its **main domain**, and the server
 has one name for all of them: `mail.<main domain>`. If `example.com` is the main domain here, both John and Sam
 enter `mail.example.com` as the server, never `mail.domain.net`:
 
 - the server's certificate is issued for `mail.<main domain>` only, so any other name gives a certificate warning;
-- a program that tries to find the settings itself guesses the server from the address: for `john@example.com` it
-  may find `mail.example.com` (Thunderbird does), for `sam@domain.net` it can't. Even when the automatic setup
-  works, check that the server name is `mail.<main domain>`.
+- a program that finds the settings itself reads them from the DNS of the address's domain: Flashlight writes
+  there, for every domain of the server, records that point to `mail.<main domain>` (SRV records for IMAP,
+  sending, calendars and contacts). Programs that don't read them guess the server from the address instead, and
+  for `sam@domain.net` guess wrong. Even when the automatic setup works, check that the server name is
+  `mail.<main domain>`.
 
 **Also supported:**
 
@@ -577,7 +585,8 @@ maintenance mode for a moment (about 15 minutes without mail service; other serv
 3. Update the stage 1 stack with the same `1-dns-preset.yaml`, adding the zone to **ZoneIDs** (or removing it).
 4. Update the stage 2 stack with `2-deployment.yaml`, keeping the parameters.
 
-The new server adds the domain to PostfixAdmin, creates its DKIM key and its MX, SPF, DKIM and DMARC records.
+Stage 1 creates the domain's MX record and the records that let mail programs and phones set themselves up; the
+new server adds the domain to PostfixAdmin, creates its DKIM key and its SPF, DKIM and DMARC records.
 A removed domain loses Flashlight's DNS records and its DKIM key, but stays in PostfixAdmin with its mailboxes:
 delete it there if you no longer need them. Deleting the domain in PostfixAdmin deletes its mailboxes and aliases
 too; their mail goes to `/mnt/mailserver/mail/.deleted/` within 10 minutes and is kept there for 30 days. A domain
@@ -635,10 +644,11 @@ upgrades and replacements keep it as it is.
 | Program | Your settings file |
 |---|---|
 | Postfix | `/mnt/mailserver/etc/postfix/main.local.cf` |
-| Dovecot | `/mnt/mailserver/etc/dovecot/custom.conf` |
+| Dovecot | `/mnt/mailserver/etc/dovecot/custom.conf` (global Sieve scripts of yours: from `sieve_before11`; the slots before it are Flashlight's) |
 | Apache | `/mnt/mailserver/etc/httpd/custom.conf`, `custom-mail.conf`, `custom-admin.conf` |
 | MariaDB | `/mnt/mailserver/etc/mariadb/custom.cnf` |
 | fail2ban | `/mnt/mailserver/etc/fail2ban/custom.local` |
+| Calendar | `/mnt/mailserver/etc/calendar/custom.ini` (letters about meetings from people outside, see [Calendars and contacts](CALENDAR.md#switching-letters-into-the-calendar-off)) |
 | Mail storage statistics (admin site) | `/mnt/mailserver/etc/storage-stats/custom.ini` (thresholds of the amber marks) |
 | Roundcube | `/mnt/mailserver/etc/roundcube/custom.inc.php` |
 | PostfixAdmin | `/mnt/mailserver/etc/postfixadmin/custom.php` |
@@ -654,8 +664,8 @@ Flashlight's settings included, so start from a copy of Flashlight's in `/etc/rs
 `webmail`, and can't reach the database of all mailboxes. Its `password` plugin with the `sql` driver would need
 that database's password and so undo the separation; mailbox passwords are changed in PostfixAdmin instead.
 
-Roundcube may connect only to IMAP (143), sending (587) and ManageSieve (4190) on the server itself, which is
-all it needs; everything else is refused, the internet included (a firewall rule for the `webmail` user). A plugin
+Roundcube may connect only to IMAP (143), sending (587), ManageSieve (4190) and the calendar server (8008) on the
+server itself, which is all it needs; everything else is refused, the internet included (a firewall rule for the `webmail` user). A plugin
 of yours that calls a web service or a local service needs an exception. Add a line per rule to
 `/mnt/mailserver/etc/nftables/webmail.nft`, with your ports and addresses:
 
@@ -802,8 +812,8 @@ instructions is `s3bucket/system/user-script.sh` in the repository.
 ### fail2ban
 
 fail2ban bans an address after repeated failed logins from it. The ban covers only the service where the
-logins failed: mail programs (IMAP), sending (ports 587 and 465), the web (webmail and the administration
-site) or SSH. Flashlight's limits:
+logins failed: mail programs (IMAP), sending (ports 587 and 465), the web (webmail, calendars and contacts of
+phones and programs, and the administration site) or SSH. Flashlight's limits:
 
 - 5 failed logins within 10 minutes: banned for 1 hour;
 - an address banned again before fail2ban forgets its previous ban (a day plus three times that ban's length)
@@ -811,7 +821,9 @@ site) or SSH. Flashlight's limits:
   SSH bans don't grow.
 
 When sending mail, some mail programs try a wrong password twice, by two login methods, so one mistake
-counts as two failures.
+counts as two failures. A phone that keeps trying one wrong password for its calendar or contacts counts once in
+10 minutes, not at every sync. Webmail and calendar sign-ins are counted for the person's own address, never for
+the server's, so one user's wrong password never slows down or bans the others.
 
 **Right after the install, add the addresses that must never be banned:**
 
@@ -845,7 +857,7 @@ sudo systemctl restart fail2ban
 Who is banned, and unbanning:
 
 ```
-sudo fail2ban-client status dovecot
+sudo fail2ban-client status dovecot          # jails: dovecot, postfix-sasl, roundcube-auth, dav-auth, apache-auth, sshd
 sudo fail2ban-client unban 203.0.113.5     # one address (several: separated by spaces)
 sudo fail2ban-client unban --all           # every banned address
 ```
