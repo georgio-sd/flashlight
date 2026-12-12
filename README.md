@@ -26,7 +26,7 @@ failures and upgrades. Running a mail server still takes some technical skill, t
 - Webmail in the browser (Roundcube), with mail filters and vacation replies
 - IMAP and SMTP for any mail program: Outlook, Thunderbird, Apple Mail, phone apps; programs and phones that
   can set themselves up find the server from the mail address alone
-- Calendars and contacts (BETA), in webmail and on phones and computers (CalDAV, CardDAV): meetings with
+- Calendars and contacts, in webmail and on phones and computers (CalDAV, CardDAV): meetings with
   colleagues and people outside, calendars shown to colleagues or managed by an assistant, private events, and an
   address book of all colleagues
 - An admin panel for mailboxes, aliases and quotas (PostfixAdmin)
