@@ -30,7 +30,7 @@ index 31351c23..d61ec80e 100644
              recurrence: me.serialize_recurrence(endtime.val()),
              valarms: me.serialize_alarms('#edit-alarms'),
 diff --git a/plugins/calendar/lib/calendar_ui.php b/plugins/calendar/lib/calendar_ui.php
-index b6a35be2..0666e909 100644
+index b6a35be2..739746ec 100644
 --- a/plugins/calendar/lib/calendar_ui.php
 +++ b/plugins/calendar/lib/calendar_ui.php
 @@ -99,6 +99,7 @@ class calendar_ui
@@ -41,7 +41,7 @@ index b6a35be2..0666e909 100644
          $this->cal->register_handler('plugin.alarm_select', [$this, 'alarm_select']);
          $this->cal->register_handler('plugin.recurrence_form', [$this->cal->lib, 'recurrence_form']);
          $this->cal->register_handler('plugin.attendees_list', [$this, 'attendees_list']);
-@@ -528,6 +529,22 @@ class calendar_ui
+@@ -528,6 +529,24 @@ class calendar_ui
          return $select->show(null);
      }
  
@@ -53,7 +53,9 @@ index b6a35be2..0666e909 100644
 +        $attrib['name'] = 'sensitivity';
 +
 +        $select = new html_select($attrib);
-+        foreach (['public', 'private', 'confidential'] as $value) {
++        // from the most open to the most hidden: confidential events stay readable for those who may change the
++        // calendar, private ones for the owner alone
++        foreach (['public', 'confidential', 'private'] as $value) {
 +            $label = $this->cal->gettext($value);
 +            $select->add(mb_strtoupper(mb_substr($label, 0, 1)) . mb_substr($label, 1), $value);
 +        }

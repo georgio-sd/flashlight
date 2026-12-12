@@ -7,12 +7,12 @@ mail server. The build host only needs PHP, so use a temporary EC2 instance, or 
 the script writes only to the folder it is given (the build changes nothing else there, except git, which is
 installed for it and removed after).
 
-Current build `fl13`, built 2026-12-12 on AlmaLinux 10.3 with PHP 8.3.37 and Composer 2.11.3:
+Current build `fl14`, built 2026-12-12 on AlmaLinux 10.3 with PHP 8.3.37 and Composer 2.11.3:
 
 | Package | Contents | SHA-256 |
 |---|---|---|
-| `roundcube-kolab-calendar-3.6.1-fl13.tar.gz` | Kolab's plugins calendar, libcalendaring and libkolab at release 3.6.1 (commit `ca804db0`) with our patches; their libraries in `libkolab/vendor/`, with libphonenumber for the phone numbers of the "Colleagues" address book (Roundcube loads them all); the compiled Elastic styles | `37b274c3492930b26008befe5e619294bc7bfb8ccf3a3ae748757e2926fd08ca` |
-| `sabredav-4.7.1-fl13.tar.gz` | `vendor/` of the CalDAV server: SabreDAV 4.7.1 and its libraries | `630689d3ced3b578a07c56c3151ae0703f5438815f3f737757255af01689b5c8` |
+| `roundcube-kolab-calendar-3.6.1-fl14.tar.gz` | Kolab's plugins calendar, libcalendaring and libkolab at release 3.6.1 (commit `ca804db0`) with our patches; their libraries in `libkolab/vendor/`, with libphonenumber for the phone numbers of the "Colleagues" address book (Roundcube loads them all); the compiled Elastic styles | `8e819bcdfc896d8a8a9ed4a552be2bbc69e9b39895201a1659b92f4d1bcd288c` |
+| `sabredav-4.7.1-fl14.tar.gz` | `vendor/` of the CalDAV server: SabreDAV 4.7.1 and its libraries | `630689d3ced3b578a07c56c3151ae0703f5438815f3f737757255af01689b5c8` |
 
 Published in `packages/` of the release folder (`s3://flashlight-mail-server/vX.Y/packages/`). A rebuild from the
 same files gives the same archives (fixed owners, order and times), so the checksums show that a package is the
@@ -65,9 +65,9 @@ one this folder describes.
     an edit keeps it and the other programs' `X-` properties, which the edit dialog doesn't show. The webmail also
     wrote the user as the organizer of every event it saved, of one in a shared calendar too: now only of a
     meeting (an event with participants).
-  - `11-privacy-field.patch` (Elastic): a "Privacy" field (Public, Private, Confidential) in the event dialog,
-    and the privacy of a private or confidential event in its view. The labels are Kolab's own, in all its
-    languages.
+  - `11-privacy-field.patch` (Elastic): a "Privacy" field (Public, Confidential, Private: ever more hidden) in the
+    event dialog, and the privacy of a private or confidential event in its view. The labels are Kolab's own, in
+    all its languages.
   - `12-work-for-owner.patch`: work in a calendar of someone else that the user may change is done for its owner
     (an assistant's work; Flashlight's CalDAV server schedules it as the owner's). A meeting made there has the
     owner as its organizer and the user as `SENT-BY` (the plugins wrote the user as the organizer, so the answers
@@ -167,7 +167,7 @@ Upload them to `s3://flashlight-mail-server/vX.Y/packages/` and update their nam
 - **Roundcube**: when the release takes a newer Roundcube package, set `RC_TAR`, `RC_URL` and `RC_SHA256` in
   `build.sh` and rebuild: the styles are compiled against Roundcube's own sources.
 
-Raise `BUILD` (`fl13`, ...) for a rebuild of the same versions with other patches or libraries. Test a fresh
+Raise `BUILD` (`fl14`, ...) for a rebuild of the same versions with other patches or libraries. Test a fresh
 install and an instance replacement with the new packages: webmail calendar, a phone or Thunderbird over CalDAV,
 an invitation, sharing a calendar, a phone number in Settings > Preferences > Phone numbers, a colleague's busy
 times (search, switch on, remove from list) and a calendar's "Count in my busy time".
