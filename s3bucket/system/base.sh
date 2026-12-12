@@ -589,8 +589,8 @@ fi
 #
 # Spot instances: on the interruption notice and on the weekly price check the instance stops its
 # services and asks the ASG to replace it (replace-instance); events go to /mnt/mailserver/log/instance.log
-for tool in replace-instance rebuild-check mailbox-cleanup db-backup outbound-alert valkey-check storage-stats \
-    forwarding-list; do
+for tool in replace-instance rebuild-check mailbox-cleanup calendar-cleanup db-backup outbound-alert valkey-check \
+    storage-stats forwarding-list; do
   aws s3 cp s3://$BUCKET_CONFIG/$tool /mnt/mailserver/automation/
   chmod 700 /mnt/mailserver/automation/$tool
 done

@@ -421,7 +421,9 @@ A mailbox can be turned off without deleting it: clear **Active** in its setting
 turn it on again and everything is back. **Active** of a domain does the same for all its mailboxes at once.
 
 A deleted mailbox's mail goes to `/mnt/mailserver/mail/.deleted/` within 10 minutes and is kept there for 30
-days. Before you create a mailbox with the same address again, wait for the move (a `MAILBOX` line in
+days. Its calendars are deleted at the same time, and other people lose their access to them; each calendar
+with events is kept in the same trash folder as an `.ics` file (`calendar/<calendar name>.ics`).
+Before you create a mailbox with the same address again, wait for the move (a `MAILBOX` line in
 `/mnt/mailserver/log/instance.log`): a mailbox created sooner gets the old one's mail.
 
 **Restoring a deleted mailbox** (within the 30 days):
@@ -438,11 +440,17 @@ days. Before you create a mailbox with the same address again, wait for the move
    mv .deleted/<trash folder> restore
    doveadm import -u <address> maildir:/mnt/mailserver/mail/restore/mail "" all
    [ -d restore/sieve ] && mkdir -p sieve/<domain>/<address> && cp -a restore/sieve/. sieve/<domain>/<address>/
+   [ -d restore/calendar ] && cp -r restore/calendar /home/ec2-user/calendar && chown -R ec2-user: /home/ec2-user/calendar
    rm -rf restore
    ```
+3. If the mailbox had calendars, download them to your computer (for example
+   `scp -r ec2-user@<server>:calendar .`), then delete the copy on the server (`rm -rf ~/calendar`). Log in to
+   webmail as the mailbox, open **Calendar**, click **Import** and import each file. Events of the main calendar
+   go into the mailbox's own calendar; for any other, first create a calendar with that name and import into it.
 
 Folders, read flags and filters come back, merged with any mail that arrived since. Webmail settings and
-contacts are not restored: they are only in the nightly database dumps in `/mnt/mailserver/backup/`.
+contacts are not restored: they are only in the nightly database dumps in `/mnt/mailserver/backup/`. Access to
+the calendars given to other people is not restored either: give it again.
 
 ### Webmail
 
@@ -595,7 +603,7 @@ Stage 1 creates the domain's MX record and the records that let mail programs an
 new server adds the domain to PostfixAdmin, creates its DKIM key and its SPF, DKIM and DMARC records.
 A removed domain loses Flashlight's DNS records and its DKIM key, but stays in PostfixAdmin with its mailboxes:
 delete it there if you no longer need them. Deleting the domain in PostfixAdmin deletes its mailboxes and aliases
-too; their mail goes to `/mnt/mailserver/mail/.deleted/` within 10 minutes and is kept there for 30 days. A domain
+too; their mail and calendars go to `/mnt/mailserver/mail/.deleted/` within 10 minutes and is kept there for 30 days. A domain
 deleted in PostfixAdmin but still in the stack's list comes back, empty, at the next instance install.
 
 ### Upgrades

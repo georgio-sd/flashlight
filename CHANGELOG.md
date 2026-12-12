@@ -33,7 +33,8 @@ folder is frozen.
   - private and confidential events: others see "Busy" and the time only;
   - invitations and answers from outside go into the calendar by themselves; by default an invitation only from
     someone you wrote to or have in your contacts, settings in `/mnt/mailserver/etc/calendar/custom.ini`;
-  - the address book "Colleagues" with everyone of the mail domain, in the webmail and on phones.
+  - the address book "Colleagues" with everyone of the mail domain, in the webmail and on phones;
+  - deleting a mailbox also deletes its calendars, keeping a copy in the trash (`.ics` files).
 - Mail programs and phones set themselves up from a mail address: the DNS of each mail domain gets the records
   that point them to the server for mail (IMAP, sending), calendars and contacts.
 

@@ -224,7 +224,7 @@ an upgrade of the data back before that; if it couldn't, this one doesn't take o
 | STOP, RESUME | The instance stops its services (before its own replacement, or for another instance that took over the EFS), or takes over again |
 | UPGRADE | Data upgrades between releases, and web application updates |
 | CERT | The switch from the test certificate to a trusted one (CertificateMode), or why it didn't work |
-| MAILBOX | Deleted mailboxes: mail moved to the trash, a Roundcube user removed, trash deleted for good after 30 days |
+| MAILBOX | Deleted mailboxes: mail moved to the trash, a Roundcube user removed, calendars deleted (a copy kept in the trash), trash deleted for good after 30 days |
 | BACKUP | The daily database dump |
 | ALERT | A mailbox that may be compromised |
 | CHECK, ERROR | The weekly Spot price check: its decision with the prices, or why it couldn't compare |
@@ -239,7 +239,7 @@ The file isn't rotated: a server in normal use adds about 30 KB a month.
 |---|---|
 | `mail/<domain>/<address>/` | Mailboxes (Maildir), owned by the `vmail` user (5000) |
 | `mail/sieve/`, `mail/shared-folders/` | Users' Sieve filters, shared folders |
-| `mail/.deleted/` | Mail of deleted mailboxes, kept 30 days |
+| `mail/.deleted/` | Mail of deleted mailboxes and their calendars as `.ics` files, kept 30 days |
 | `mysql/` | MariaDB data |
 | `spool/postfix/` | The Postfix queue |
 | `etc/letsencrypt/` | Certificates |
@@ -584,7 +584,7 @@ test CA; switching to `production` with a stack update replaces it on the next n
 | When | Job |
 |---|---|
 | At every boot | `cron-boot-runner`: one-time jobs after the final reboot of an install (the READY check of `install-finish`) |
-| Every 10 minutes | `mailbox-cleanup`: mail of mailboxes deleted in PostfixAdmin moves to `mail/.deleted/`, their Roundcube data are deleted; trash older than 30 days is deleted for good |
+| Every 10 minutes | `mailbox-cleanup`: mail of mailboxes deleted in PostfixAdmin moves to `mail/.deleted/`, their Roundcube data are deleted; `calendar-cleanup` deletes their calendars, other people's access to them and the webmail's cache of them, keeping each calendar with events as an `.ics` file in the same trash folder; trash older than 30 days is deleted for good |
 | Every 10 minutes | `outbound-alert` (spam filter): warns the admin about mailboxes that may have been taken over (see [Outgoing mail and compromised mailboxes](#outgoing-mail-and-compromised-mailboxes)) |
 | Daily 04:15 | `storage-stats`: the night's snapshot for the Mail storage statistics page (see [Mail storage statistics](#mail-storage-statistics)) |
 | Daily 05:40 | `valkey-check` (spam filter): a `WARN` line while Valkey is over 85% of its memory cap |
@@ -715,7 +715,7 @@ themselves and are rarely needed.
   one, whole or chosen folders. Without it, mail has no copy besides EFS's own redundancy across Availability
   Zones: messages are files on EFS, and the nightly dumps hold only the databases (mailboxes, aliases,
   settings), not the messages.
-- **Deleted mailboxes:** their mail is kept 30 days in `mail/.deleted/` and can be restored
+- **Deleted mailboxes:** their mail and calendars are kept 30 days in `mail/.deleted/` and can be restored
   ([how](INSTALL.md#mailboxes)).
 - **Upgrades:** before a data upgrade, the new instance backs up the databases and the `etc`, `www`, `root` and
   `automation` folders, and restores them if the upgrade or the rest of the install fails before READY

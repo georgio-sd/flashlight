@@ -7,6 +7,7 @@
 #   - moves its mail and Sieve filters to the trash: /mnt/mailserver/mail/.deleted/<date>-<address>/
 #     (so a new mailbox with the same name starts empty, and a mistake can be undone by moving them back)
 #   - deletes its Roundcube user (settings, contacts, identities are deleted with it)
+#   - deletes its calendars (calendar-cleanup), keeping a copy as .ics files in the same trash folder
 # Trash entries older than 30 days (counted from the move) are deleted for good.
 # Every action leaves a MAILBOX line in /mnt/mailserver/log/instance.log.
 #
@@ -25,6 +26,8 @@ flock -n 9 || exit 0
 mailboxes=$(mysql -N -B postfix -e "SELECT username FROM mailbox") || exit 1
 [ -n "$mailboxes" ] || exit 0
 has_mailbox() { grep -qixF -- "$1" <<< "$mailboxes"; }
+# the trash folder of each mailbox moved in this run, for its calendars
+declare -A moved
 
 # mail folders are <domain>/<address>; the other folders in $mail (sieve, shared-folders, .deleted) are not domains
 for dir in "$mail"/*/*@*/; do
@@ -37,6 +40,7 @@ for dir in "$mail"/*/*@*/; do
   dest=$trash/$(date +%Y%m%d-%H%M%S)-$address
   mkdir -p "$dest"
   mv "$dir" "$dest/mail"
+  moved[${address,,}]=$dest
   [ -d "$mail/sieve/$domain/$address" ] && mv "$mail/sieve/$domain/$address" "$dest/sieve"
   chmod 700 "$trash"
   instance-log MAILBOX "$address: deleted in PostfixAdmin, mail moved to ${dest#$mail/}"
@@ -49,6 +53,20 @@ for user in $(mysql -N -B roundcube -e "SELECT username FROM users"); do
   has_mailbox "$user" && continue
   mysql roundcube -e "DELETE FROM users WHERE username = '${user//\'/}'" &&
     instance-log MAILBOX "$user: Roundcube user deleted (no mailbox)"
+done
+
+# Calendars of people without a mailbox (the CalDAV server's principals/<address>)
+for address in $(mysql -N -B caldav -e \
+    "SELECT SUBSTRING(uri, 12) FROM principals WHERE uri LIKE 'principals/%@%' AND uri NOT LIKE 'principals/%/%'"); do
+  has_mailbox "$address" && continue
+  dest=${moved[${address,,}]:-$trash/$(date +%Y%m%d-%H%M%S)-$address}
+  if result=$(/mnt/mailserver/automation/calendar-cleanup "$address" "$dest/calendar" 2>&1); then
+    [ -d "$dest/calendar" ] && result="$result, copy in ${dest#$mail/}/calendar"
+    chmod 700 "$trash" 2> /dev/null
+    instance-log MAILBOX "$address: calendars deleted ($result)"
+  else
+    instance-log MAILBOX "$address: calendars NOT deleted, will retry: $result"
+  fi
 done
 
 # empty the trash after $keep_days days

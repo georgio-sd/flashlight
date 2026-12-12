@@ -233,6 +233,7 @@ Resources:
       - 'system/replace-instance'
       - 'system/rebuild-check'
       - 'system/mailbox-cleanup'
+      - 'system/calendar-cleanup'
       - 'system/outbound-alert'
       - 'system/install-finish'
       - 'system/imds'
