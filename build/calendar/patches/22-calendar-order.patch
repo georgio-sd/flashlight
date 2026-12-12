@@ -1,0 +1,19 @@
+diff --git a/plugins/libkolab/lib/kolab_storage_dav.php b/plugins/libkolab/lib/kolab_storage_dav.php
+index 698fee12..546cf478 100644
+--- a/plugins/libkolab/lib/kolab_storage_dav.php
++++ b/plugins/libkolab/lib/kolab_storage_dav.php
+@@ -67,8 +67,12 @@ class kolab_storage_dav
+             }
+ 
+ 
+-            usort($folders, function ($a, $b) {
+-                return strcoll($a->get_foldername(), $b->get_foldername());
++            // the user's main folder first, then their other ones, then other people's, each by name (Flashlight)
++            $rank = function ($folder) {
++                return $folder->default ? 0 : ($folder->get_namespace() == 'personal' ? 1 : 2);
++            };
++            usort($folders, function ($a, $b) use ($rank) {
++                return ($rank($a) <=> $rank($b)) ?: strcoll($a->get_foldername(), $b->get_foldername());
+             });
+         }
+ 

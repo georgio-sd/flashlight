@@ -7,12 +7,12 @@ mail server. The build host only needs PHP, so use a temporary EC2 instance, or 
 the script writes only to the folder it is given (the build changes nothing else there, except git, which is
 installed for it and removed after).
 
-Current build `fl12`, built 2026-12-12 on AlmaLinux 10.3 with PHP 8.3.37 and Composer 2.11.3:
+Current build `fl13`, built 2026-12-12 on AlmaLinux 10.3 with PHP 8.3.37 and Composer 2.11.3:
 
 | Package | Contents | SHA-256 |
 |---|---|---|
-| `roundcube-kolab-calendar-3.6.1-fl12.tar.gz` | Kolab's plugins calendar, libcalendaring and libkolab at release 3.6.1 (commit `ca804db0`) with our patches; their libraries in `libkolab/vendor/`, with libphonenumber for the phone numbers of the "Colleagues" address book (Roundcube loads them all); the compiled Elastic styles | `a6ebd5ff1e5840ac59eaee63a39628fd8ebf4de8a5ee52a24ece49ea275b86f1` |
-| `sabredav-4.7.1-fl12.tar.gz` | `vendor/` of the CalDAV server: SabreDAV 4.7.1 and its libraries | `630689d3ced3b578a07c56c3151ae0703f5438815f3f737757255af01689b5c8` |
+| `roundcube-kolab-calendar-3.6.1-fl13.tar.gz` | Kolab's plugins calendar, libcalendaring and libkolab at release 3.6.1 (commit `ca804db0`) with our patches; their libraries in `libkolab/vendor/`, with libphonenumber for the phone numbers of the "Colleagues" address book (Roundcube loads them all); the compiled Elastic styles | `37b274c3492930b26008befe5e619294bc7bfb8ccf3a3ae748757e2926fd08ca` |
+| `sabredav-4.7.1-fl13.tar.gz` | `vendor/` of the CalDAV server: SabreDAV 4.7.1 and its libraries | `630689d3ced3b578a07c56c3151ae0703f5438815f3f737757255af01689b5c8` |
 
 Published in `packages/` of the release folder (`s3://flashlight-mail-server/vX.Y/packages/`). A rebuild from the
 same files gives the same archives (fixed owners, order and times), so the checksums show that a package is the
@@ -90,7 +90,7 @@ one this folder describes.
     drew changed events of the other switched-on calendars into the view. Now they wait until those calendars are
     shown. Kolab's matching of the shown calendars in that code had its arguments the wrong way round.
   - `17-owner-name.patch`: the name of the owner of a calendar of someone else, from Flashlight's view of the
-    mailboxes (`directory_mailbox`): the event dialog shows the organizer as "Name <address>", and a meeting made
+    mailboxes (`directory_mailbox`): the event dialog shows the organizer as "Name (address)", and a meeting made
     there names its organizer.
   - `18-remember-quickview.patch`: the calendars shown alone (the "eye") are remembered with the calendars' other
     settings of the user (as their switches are), and shown so again at the next visit.
@@ -100,6 +100,29 @@ one this folder describes.
   - `20-quickview-leave.patch`: with two calendars shown alone (the "eye", one added with Ctrl), taking both eyes
     off one by one brought the switched-on calendars back but left the last one of the eye on the screen, even
     with all switches off. Its events are taken away now.
+  - `21-busy-time.patch`: "Count in my busy time", a switch in the properties of the user's own calendars (on by
+    default, as RFC 6638 and phones have it): the calendar's `schedule-calendar-transp` (`opaque` or
+    `transparent`), read and written by libkolab's DAV client. Flashlight's CalDAV server leaves the events of a
+    calendar with it off out of the person's free/busy (colleagues' busy times, the availability of attendees), and
+    Sabre does the same when it schedules. A calendar made on a phone gets the switch in the webmail too.
+  - `22-calendar-order.patch`: the calendar list starts with the user's main calendar, then their other ones, then
+    other people's (libkolab sorted all by name). The main calendar is the one of `kolab_dav_default_folder_regex`
+    (Flashlight's libkolab settings: `calendars/<address>/default`, which the server makes at the first sign-in).
+  - `23-colleague-busy-times.patch`: colleagues' busy times on the grid. The list's search (Enter) finds people of
+    the user's own mail domain in "Colleagues" (`directory_mailbox`); one switched on joins the list as "Name
+    (address)" and shows that person's busy times as "Busy" blocks without titles, from the server's free/busy
+    service (a new read-only calendar class, `caldav_user_calendar`, modelled on Kolab's own `kolab_user_calendar`,
+    which needs Kolab's LDAP; Kolab's CalDAV driver had it commented out). The added colleagues are kept in the
+    user's preferences (`calendar_colleagues`); "Remove from list" (shown for the CalDAV driver now, for these
+    calendars only) takes one out. A calendar shared with the user shows its owner first: "Name (address):
+    calendar", "Name (address)" for the owner's main calendar, the owner's calendars together (libkolab put the
+    owner's address before the calendar's name). Fixes found on the way: Kolab's `init_calendars()` cleared its
+    refresh flag after selecting a calendar, so removing the selected calendar set the later ones up again (shown
+    twice, a removed one back on the grid); a calendar removed while shown alone ("eye") left its events on the
+    grid; the eye wasn't marked in the search results in Elastic (a selector found them in Larry only) nor on a row
+    added while the list was filtered; switching a search result on while calendars were shown alone showed it
+    twice; a change of the calendars' switches is saved only when something changed (Roundcube saves all the
+    preferences as the request read them, so an unchanged repeat could undo another request's change).
 - `kolab/`: the plugins' libraries: sabre/vobject 4.5.9 and PEAR HTTP_Request2 2.7.0 (with their dependencies),
   and Flashlight's own: libphonenumber-for-php-lite 9.0.45 (Google's phone number rules, for the phone numbers
   users give for the "Colleagues" address book; with symfony/polyfill-mbstring).
@@ -144,6 +167,7 @@ Upload them to `s3://flashlight-mail-server/vX.Y/packages/` and update their nam
 - **Roundcube**: when the release takes a newer Roundcube package, set `RC_TAR`, `RC_URL` and `RC_SHA256` in
   `build.sh` and rebuild: the styles are compiled against Roundcube's own sources.
 
-Raise `BUILD` (`fl12`, ...) for a rebuild of the same versions with other patches or libraries. Test a fresh
+Raise `BUILD` (`fl13`, ...) for a rebuild of the same versions with other patches or libraries. Test a fresh
 install and an instance replacement with the new packages: webmail calendar, a phone or Thunderbird over CalDAV,
-an invitation, sharing a calendar, a phone number in Settings > Preferences > Phone numbers.
+an invitation, sharing a calendar, a phone number in Settings > Preferences > Phone numbers, a colleague's busy
+times (search, switch on, remove from list) and a calendar's "Count in my busy time".

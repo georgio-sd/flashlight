@@ -800,10 +800,12 @@ class FlashlightNames
         return $this->person($email) !== '' ? $this->person($email) : strstr($email, '@', true);
     }
 
-    // the owner as mail programs show it with a shared calendar: "Name (address)", or the address
+    // the owner as mail programs show it with a shared calendar, short for phones: "Name (user@)", or "user@" (the
+    // domain is the user's own: shared calendars stay within it)
     public function label(string $email): string
     {
-        return $this->person($email) !== '' ? $this->person($email) . ' (' . $email . ')' : $email;
+        $user = strstr($email, '@', true) . '@';
+        return $this->person($email) !== '' ? $this->person($email) . ' (' . $user . ')' : $user;
     }
 
     // [the owner's address, the calendar's name of its own or null] of a calendar
@@ -815,8 +817,9 @@ class FlashlightNames
         return $row ? [substr($row['principaluri'], strlen('principals/')), $row['displayname']] : null;
     }
 
-    // a shared calendar the user didn't rename: in the webmail its owner's name of it (the webmail puts the owner's
-    // address before it), in mail programs with the owner after it
+    // a shared calendar the user didn't rename, owner first: in mail programs "Name (user@): calendar" ("Name (user@)"
+    // for the owner's first calendar); the webmail gets the owner's name of it alone and puts "Name (address)" before
+    // it itself
     public function shared(int $calendarId, bool $webmail): ?string
     {
         if (!$owner = $this->owner($calendarId)) {
@@ -826,7 +829,7 @@ class FlashlightNames
         if ($webmail) {
             return $name ?? $this->own($email);
         }
-        return $name === null ? $this->label($email) : $name . ', ' . $this->label($email);
+        return $name === null ? $this->label($email) : $this->label($email) . ': ' . $name;
     }
 }
 
@@ -1566,8 +1569,10 @@ class FlashlightLetters
     }
 }
 
-// a person's busy times from their own calendars (events marked free and cancelled ones don't count); an active
-// mailbox of the domain without a calendar yet has no events, so it is free (unknown would look like a wrong address)
+// a person's busy times from their own calendars (events marked free and cancelled ones don't count, nor calendars
+// the owner took out of their busy time: schedule-calendar-transp "transparent", RFC 6638, as Sabre's own scheduling
+// does); an active mailbox of the domain without a calendar yet has no events, so it is free (unknown would look like
+// a wrong address)
 function freebusy(string $email, FlashlightAuth $auth, Sabre\CalDAV\Backend\PDO $calendars, FlashlightPrincipals $principals): void
 {
     [$ok, $principal] = $auth->check(Sabre\HTTP\Sapi::getRequest(), new Sabre\HTTP\Response());
@@ -1595,7 +1600,11 @@ function freebusy(string $email, FlashlightAuth $auth, Sabre\CalDAV\Backend\PDO 
         'comp-filters' => [['name' => 'VEVENT', 'comp-filters' => [], 'prop-filters' => [], 'is-not-defined' => false,
             'time-range' => ['start' => $start, 'end' => $end]]]];
     $objects = [];
+    $transp = '{' . Sabre\CalDAV\Plugin::NS_CALDAV . '}schedule-calendar-transp';
     foreach ($own as $cal) {
+        if (isset($cal[$transp]) && $cal[$transp]->getValue() === 'transparent') {
+            continue;
+        }
         foreach ($calendars->getMultipleCalendarObjects($cal['id'], $calendars->calendarQuery($cal['id'], $filter)) as $o) {
             $objects[] = Sabre\VObject\Reader::read($o['calendardata']);
         }

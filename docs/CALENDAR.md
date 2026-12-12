@@ -29,6 +29,7 @@ the webmail; where a phone works differently, it says so. The administrator's pa
   7. [An assistant manages a manager's calendar](#7-an-assistant-manages-a-managers-calendar)
   8. [Private and confidential events](#8-private-and-confidential-events)
   9. [Several calendars on the screen](#9-several-calendars-on-the-screen)
+  10. [A colleague's busy times](#10-a-colleagues-busy-times)
 - [Part 2. The address book: colleagues and groups](#part-2-the-address-book-colleagues-and-groups)
 - [Part 3. Phones and computers](#part-3-phones-and-computers)
 - [Part 4. Reference](#part-4-reference)
@@ -159,8 +160,10 @@ confidential events stay closed (see [Part 1, 8](#8-private-and-confidential-eve
 2. Type the colleague's address, choose **Read** (or **Write**, to read and change) and add them.
 3. Click **Save**.
 
-Your colleague finds your calendar in their list, switched off at first: they switch it on to see your events.
-Their phone shows it after its next sync, read-only.
+Your colleague finds your calendar in their list as "Your Name (you@yourdomain)", or "Your Name
+(you@yourdomain): Calendar name" for another calendar of yours, switched off at first: they switch it on to see
+your events. Their phone shows it after its next sync, read-only; there the address is short: "Your Name (you@):
+Calendar name".
 
 To stop sharing, remove the person in the same tab.
 
@@ -253,6 +256,25 @@ The webmail remembers both for your next visit.
   You can still choose another calendar in that field. If no calendar you see takes new events (say, you look
   with the eye at a calendar shown to you to read only), no event dialog opens: the webmail asks you to show a
   calendar you may add events to.
+
+### 10. A colleague's busy times
+
+**What it gives:** you see when a colleague is busy, on your own calendar, without them showing you their
+calendar.
+
+**How it works:** their busy times show as grey **Busy** blocks, without titles or details. Which of their
+calendars count is their choice (see **Count in my busy time** in [Who sees what](#who-sees-what)).
+
+**Steps:**
+
+1. In the search field above the calendar list, type part of the colleague's name or address and press **Enter**.
+2. Under **Available Calendars**, switch the colleague on. They join your list as "Name (address)", with a person
+   icon, and stay there for your next visits.
+3. Their busy times show on the grid. The eye works as with any calendar: a look without switching them on.
+
+**To take a colleague off the list:** click their name, then the menu above the list (⋮) → **Remove from list**.
+
+This is in the webmail. On phones the colleagues' busy times show when you invite them.
 
 ## Part 2. The address book: colleagues and groups
 
@@ -366,8 +388,12 @@ Outlook for Windows has no CalDAV: use the webmail, or Thunderbird.
 | Share the calendar | yes | no | no |
 | Meetings made in the calendar | the owner's | — | the owner's, sent by the changer |
 
-Everyone of the domain sees everyone's busy and free times (in **Find availability...** and on Apple devices),
-without titles.
+Everyone of the domain sees everyone's busy and free times, without titles: in **Find availability...**, on the
+grid (see [A colleague's busy times](#10-a-colleagues-busy-times)) and on Apple devices.
+
+**Count in my busy time.** Your busy times come from your calendars that have this switch on, in the calendar's
+properties (on by default, for calendars made on a phone too). Switch it off for a calendar that isn't your time,
+for example the team's vacations or birthdays. A single event can be marked free as well (**Show as**).
 
 ### Letters with people outside
 

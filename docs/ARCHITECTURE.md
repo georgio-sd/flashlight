@@ -530,6 +530,12 @@ flowchart LR
   People outside get letters (iMIP): the webmail sends its own, and the server sends those of changes made in
   programs and phones, through port 587 with the user's own sign-in, as any letter of the user
   (`logs/imip.log`).
+- **Busy times.** `/dav/freebusy/<address>.ifb` gives a person's busy times, without titles, to people of the same
+  domain: from their own calendars whose `schedule-calendar-transp` is `opaque` (the webmail's "Count in my busy
+  time", on by default), not from calendars shared with them; events marked free and cancelled ones don't count.
+  Sabre's scheduling uses the same rule. The webmail shows it in the attendees' availability and as a colleague's
+  busy-time calendar (the calendar list's search finds people in "Colleagues"; the added ones are kept in the
+  user's Roundcube preferences, `calendar_colleagues`).
 - **Letters from outside.** Dovecot hands every letter about a meeting that isn't spam to the server (a global
   Sieve script, `sieve_before2`, with a key made at every boot). The server takes it into the calendar only if
   it is genuine: received by this server's Postfix from another server (not sent by a user of the server), with

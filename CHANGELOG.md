@@ -36,6 +36,8 @@ folder is frozen.
     someone you wrote to or have in your contacts, settings in `/mnt/mailserver/etc/calendar/custom.ini`;
   - the address book "Colleagues" with everyone of the mail domain, in the webmail and on phones, with the mobile
     and work numbers each person adds in the webmail's settings;
+  - a colleague's busy times on your calendar: find them in the calendar list's search; each calendar has "Count
+    in my busy time" for what colleagues see;
   - deleting a mailbox also deletes its calendars, keeping a copy in the trash (`.ics` files).
 - Mail programs and phones set themselves up from a mail address: the DNS of each mail domain gets the records
   that point them to the server for mail (IMAP, sending), calendars and contacts.

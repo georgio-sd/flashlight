@@ -10,6 +10,9 @@
 $config['kolab_freebusy_server'] = 'http://127.0.0.1:8008/dav/freebusy';
 // users share their calendars with chosen people (the "Sharing" tab of a calendar)
 $config['kolab_dav_sharing'] = 'sharing';
+// the user's main calendar, which the CalDAV server makes at the first sign-in (calendars/<address>/default): first in
+// the list, the one new events go to, can't be taken off the list (libkolab's own rule is Cyrus's ".../Default")
+$config['kolab_dav_default_folder_regex'] = '~/calendars/[^/]+/default/?$~';
 
 if (is_file('/mnt/mailserver/etc/roundcube/custom.inc.php')) {
     include '/mnt/mailserver/etc/roundcube/custom.inc.php';

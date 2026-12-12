@@ -1,14 +1,14 @@
 diff --git a/plugins/calendar/calendar_ui.js b/plugins/calendar/calendar_ui.js
-index b1985dc9..7c211a72 100644
+index b1985dc9..44dc069d 100644
 --- a/plugins/calendar/calendar_ui.js
 +++ b/plugins/calendar/calendar_ui.js
 @@ -1920,6 +1920,9 @@ function rcube_calendar_ui(settings)
        var calendar = me.selected_event && me.calendars[me.selected_event.calendar] ? me.calendars[me.selected_event.calendar] : me.calendars[me.selected_calendar];
  
        var dispname = Q(data.name || data.email);
-+      // the organizer as "Name <address>", as the user's own addresses are offered there (Flashlight)
++      // the organizer as "Name (address)" (Flashlight)
 +      if (data.role == 'ORGANIZER' && data.name && data.email)
-+        dispname = Q(data.name + ' <' + data.email + '>');
++        dispname = Q(data.name + ' (' + data.email + ')');
        dispname = '<span' + ((data.email && data.email != dispname) ? ' title="' + Q(data.email) + '"' : '') + '>' + dispname + '</span>';
  
        // role selection

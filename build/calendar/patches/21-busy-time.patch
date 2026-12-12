@@ -1,0 +1,147 @@
+diff --git a/plugins/calendar/drivers/caldav/caldav_calendar.php b/plugins/calendar/drivers/caldav/caldav_calendar.php
+index 624083cb..60ebd3ad 100644
+--- a/plugins/calendar/drivers/caldav/caldav_calendar.php
++++ b/plugins/calendar/drivers/caldav/caldav_calendar.php
+@@ -28,6 +28,7 @@ class caldav_calendar extends kolab_storage_dav_folder
+     public $editable      = false;
+     public $attachments   = true;
+     public $alarms        = false;
++    public $busy          = true;
+     public $history       = false;
+     public $subscriptions = false;
+     public $share_invitation = null;
+@@ -74,6 +75,8 @@ class caldav_calendar extends kolab_storage_dav_folder
+             $this->default    = $this->storage->default;
+             $this->subtype    = $this->storage->subtype;
+             $this->alarms     = !isset($this->attributes['alarms']) || $this->attributes['alarms'];
++            // the events count in the owner's busy time unless the calendar says otherwise (Flashlight)
++            $this->busy       = !isset($this->attributes['busy']) || $this->attributes['busy'];
+ 
+             if ($this->storage->get_namespace() == 'personal') {
+                 $this->rights = 'lrswikxteav';
+diff --git a/plugins/calendar/drivers/caldav/caldav_driver.php b/plugins/calendar/drivers/caldav/caldav_driver.php
+index e922c28a..591b8a27 100644
+--- a/plugins/calendar/drivers/caldav/caldav_driver.php
++++ b/plugins/calendar/drivers/caldav/caldav_driver.php
+@@ -172,6 +172,8 @@ class caldav_driver extends kolab_driver
+                 'default'    => $cal->default,
+                 'rights'     => $cal->rights,
+                 'showalarms' => $cal->alarms,
++                // counts in the owner's busy time (Flashlight)
++                'busy'       => $cal->busy,
+                 'history'    => !empty($this->bonnie_api),
+                 'subtype'    => $cal->subtype,
+                 'caldavurl'  => '', // $cal->get_caldav_url(),
+@@ -372,6 +374,7 @@ class caldav_driver extends kolab_driver
+     {
+         $prop['type']   = 'event';
+         $prop['alarms'] = !empty($prop['showalarms']);
++        $prop['busy']   = !empty($prop['busy']);
+ 
+         $id = $this->storage->folder_update($prop);
+ 
+@@ -399,6 +402,13 @@ class caldav_driver extends kolab_driver
+         if (!in_array($id, [self::BIRTHDAY_CALENDAR_ID, self::INVITATIONS_CALENDAR_PENDING, self::INVITATIONS_CALENDAR_DECLINED])) {
+             $prop['type']   = 'event';
+             $prop['alarms'] = !empty($prop['showalarms']);
++            // the field is in the form of the user's own calendars only (Flashlight)
++            $cal = $this->get_calendar($id);
++            if ($cal && $cal->get_namespace() == 'personal') {
++                $prop['busy'] = !empty($prop['busy']);
++            } else {
++                unset($prop['busy']);
++            }
+ 
+             return $this->storage->folder_update($prop) !== false;
+         }
+@@ -787,6 +797,17 @@ class caldav_driver extends kolab_driver
+             ],
+         ];
+ 
++        // whether the events of the user's own calendar count in their busy time, which colleagues see (Flashlight;
++        // on by default, as in RFC 6638 and on phones)
++        if (empty($cal) || $cal->get_namespace() == 'personal') {
++            $checkbox = new html_checkbox(['name' => 'busy', 'id' => 'calendar-busy', 'value' => 1]);
++            $form['props']['fields']['busy'] = [
++                'label' => $this->cal->gettext('busycalendar'),
++                'value' => $checkbox->show(empty($cal) || $cal->busy ? 1 : 0),
++                'id'    => 'calendar-busy',
++            ];
++        }
++
+         return kolab_utils::folder_form($form, $folder ?? null, 'calendar', []);
+     }
+ }
+diff --git a/plugins/calendar/localization/en_US.inc b/plugins/calendar/localization/en_US.inc
+index 877f07d4..b6724f32 100644
+--- a/plugins/calendar/localization/en_US.inc
++++ b/plugins/calendar/localization/en_US.inc
+@@ -156,6 +156,7 @@ $labels['futureevents'] = 'Future';
+ 
+ // alarm/reminder settings
+ $labels['showalarms'] = 'Show reminders';
++$labels['busycalendar'] = 'Count in my busy time';
+ $labels['defaultalarmtype'] = 'Default reminder setting';
+ $labels['defaultalarmoffset'] = 'Default reminder time';
+ 
+diff --git a/plugins/calendar/localization/ru_RU.inc b/plugins/calendar/localization/ru_RU.inc
+index c4dc62f5..829ff149 100644
+--- a/plugins/calendar/localization/ru_RU.inc
++++ b/plugins/calendar/localization/ru_RU.inc
+@@ -145,6 +145,7 @@ $labels['weekofyear'] = 'Неделя';
+ $labels['pastevents'] = 'Прошедшее';
+ $labels['futureevents'] = 'Будущее';
+ $labels['showalarms'] = 'Показывать напоминания';
++$labels['busycalendar'] = 'Учитывать в моей занятости';
+ $labels['defaultalarmtype'] = 'Настройки напоминания по умолчанию';
+ $labels['defaultalarmoffset'] = 'Время напоминания по умолчанию';
+ $labels['attendee'] = 'Участник';
+diff --git a/plugins/libkolab/lib/kolab_dav_client.php b/plugins/libkolab/lib/kolab_dav_client.php
+index d6ca5039..1a70ad61 100644
+--- a/plugins/libkolab/lib/kolab_dav_client.php
++++ b/plugins/libkolab/lib/kolab_dav_client.php
+@@ -263,6 +263,7 @@ class kolab_dav_client
+             $ns .= ' xmlns:c="urn:ietf:params:xml:ns:caldav" xmlns:a="http://apple.com/ns/ical/" xmlns:k="Kolab:"';
+             $props = '<c:supported-calendar-component-set />'
+                 . '<a:calendar-color />'
++                . '<c:schedule-calendar-transp />'  // RFC 6638 (Flashlight)
+                 . '<k:alarms />';
+         }
+ 
+@@ -393,6 +394,7 @@ class kolab_dav_client
+             . '<d:propfind ' . $ns . '>'
+                 . '<d:prop>'
+                     . '<a:calendar-color/>'
++                    . '<c:schedule-calendar-transp/>'   // RFC 6638 (Flashlight)
+                     . '<c:supported-calendar-component-set/>'
+                     . '<cs:getctag/>'
+                     . '<d:acl/>'
+@@ -527,6 +529,12 @@ class kolab_dav_client
+                 }
+ 
+                 $props .= "<k:{$name}>" . ($value ? 'true' : 'false') . "</k:{$name}>";
++            } elseif ($name == 'busy') {
++                // whether the calendar's events count in the owner's busy time (RFC 6638; Flashlight). Its own
++                // prefix: folderCreate() adds "c" for the same namespace
++                $ns .= ' xmlns:cal="urn:ietf:params:xml:ns:caldav"';
++                $props .= '<cal:schedule-calendar-transp>' . ($value ? '<cal:opaque/>' : '<cal:transparent/>')
++                    . '</cal:schedule-calendar-transp>';
+             }
+         }
+ 
+@@ -1143,6 +1151,15 @@ class kolab_dav_client
+             }
+         }
+ 
++        // whether the calendar's events count in the owner's busy time (RFC 6638; Flashlight)
++        if ($el = $element->getElementsByTagNameNS('urn:ietf:params:xml:ns:caldav', 'schedule-calendar-transp')->item(0)) {
++            if ($el->getElementsByTagNameNS('urn:ietf:params:xml:ns:caldav', 'transparent')->length) {
++                $result['busy'] = false;
++            } elseif ($el->getElementsByTagNameNS('urn:ietf:params:xml:ns:caldav', 'opaque')->length) {
++                $result['busy'] = true;
++            }
++        }
++
+         return $result;
+     }
+ 

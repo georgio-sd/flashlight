@@ -1,0 +1,669 @@
+diff --git a/plugins/calendar/calendar_ui.js b/plugins/calendar/calendar_ui.js
+index faa9eeeb..847ecbfe 100644
+--- a/plugins/calendar/calendar_ui.js
++++ b/plugins/calendar/calendar_ui.js
+@@ -2795,7 +2795,7 @@ function rcube_calendar_ui(settings)
+ 
+           // uncheck all active quickview icons
+           calendars_list.container.find('div.focusview')
+-            .add('#calendars .searchresults div.focusview')
++            .add(calendars_list.container.siblings('.searchresults').find('div.focusview'))
+             .removeClass('focusview')
+               .find('a.quickview').attr('aria-checked', 'false');
+         }
+@@ -2824,7 +2824,7 @@ function rcube_calendar_ui(settings)
+ 
+         // uncheck all active quickview icons
+         calendars_list.container.find('div.focusview')
+-          .add('#calendars .searchresults div.focusview')
++          .add(calendars_list.container.siblings('.searchresults').find('div.focusview'))
+           .removeClass('focusview')
+             .find('a.quickview').attr('aria-checked', 'false');
+       }
+@@ -2849,10 +2849,12 @@ function rcube_calendar_ui(settings)
+         fc.fullCalendar('addEventSource', src);
+       }
+ 
+-      // activate quickview icon
++      // activate quickview icon (also in the search results, which libkolab puts next to the list: "#calendars .searchresults"
++      // found them in Larry only; and on the list's own row: while the list is filtered, get_item() gives its filtered copy,
++      // and a calendar added from the search results meanwhile has none; Flashlight)
+       if (this.quickview_active) {
+-        $(calendars_list.get_item(id)).find('.calendar').first()
+-          .add('#calendars .searchresults .cal-' + id)
++        $(calendars_list.get_item(id)).add(calendars_list.get_item(id, true)).children('.calendar')
++          .add(calendars_list.container.siblings('.searchresults').find('.cal-' + id))
+           [in_quickview ? 'removeClass' : 'addClass']('focusview')
+             .find('a.quickview').attr('aria-checked', in_quickview ? 'false' : 'true');
+       }
+@@ -2881,7 +2883,7 @@ function rcube_calendar_ui(settings)
+ 
+       // uncheck all active quickview icons
+       calendars_list.container.find('div.focusview')
+-        .add('#calendars .searchresults div.focusview')
++        .add(calendars_list.container.siblings('.searchresults').find('div.focusview'))
+         .removeClass('focusview')
+           .find('a.quickview').attr('aria-checked', 'false');
+ 
+@@ -3059,7 +3061,10 @@ function rcube_calendar_ui(settings)
+ 
+     this.calendar_destroy_source = function(id)
+     {
+-      var delete_ids = [];
++      var delete_ids = [], removed_id = id,
++        // shown alone ("eye"): the view's own copy of its events stayed on the grid (Flashlight)
++        in_quickview = this.quickview_active
++          && $.grep(this.quickview_sources, function(src) { return src.id == id; }).length > 0;
+ 
+       if (this.calendars[id]) {
+         // find sub-calendars
+@@ -3083,6 +3088,12 @@ function rcube_calendar_ui(settings)
+         delete this.calendars[id];
+       }
+ 
++      // then it leaves that view: the switched-on calendars come back to the grid, without it. Not saved: the server
++      // forgets the calendar's settings with it (Flashlight)
++      if (in_quickview) {
++        this.quickview(removed_id, true, true);
++      }
++
+       if (this.selected_calendar == id) {
+         this.init_calendars(true);
+       }
+@@ -3570,7 +3581,9 @@ function rcube_calendar_ui(settings)
+       }, cal);
+ 
+       if (fc && (cal.active || cal.subscribed)) {
+-        if (cal.active)
++        // (not while calendars are shown alone, "eye": its own copy would be on the grid twice; leaving that view
++        // brings all switched-on calendars back. A search result can be switched on then; Flashlight)
++        if (cal.active && !me.quickview_active)
+           fc.fullCalendar('addEventSource', me.calendars[id]);
+ 
+         var submit = { id: id, active: cal.active ? 1 : 0 };
+@@ -3598,12 +3611,19 @@ function rcube_calendar_ui(settings)
+ 
+     this.init_calendars = function(refresh)
+     {
+-      var id, cal, active;
++      // "select" is the refresh's own flag: clearing "refresh" after the first selection set up again the calendars after it
++      // (when the selected calendar was removed: one shown twice, a removed one back on the grid; Flashlight)
++      var id, cal, active, select = refresh;
+ 
+       for (id in rcmail.env.calendars) {
+         cal = rcmail.env.calendars[id];
+         active = cal.active || false;
+ 
++        // (a calendar removed since the page was loaded is still listed in env.calendars: Flashlight)
++        if (refresh && !this.calendars[id]) {
++          continue;
++        }
++
+         if (!refresh) {
+           add_calendar_source(cal);
+ 
+@@ -3618,11 +3638,11 @@ function rcube_calendar_ui(settings)
+           }
+         }
+ 
+-        if (cal.editable && (!this.selected_calendar || refresh)) {
++        if (cal.editable && (!this.selected_calendar || select)) {
+           this.selected_calendar = id;
+-          if (refresh) {
++          if (select) {
+             this.select_calendar(id);
+-            refresh = false;
++            select = false;
+           }
+         }
+       }
+diff --git a/plugins/calendar/drivers/caldav/caldav_driver.php b/plugins/calendar/drivers/caldav/caldav_driver.php
+index 591b8a27..97b3ef54 100644
+--- a/plugins/calendar/drivers/caldav/caldav_driver.php
++++ b/plugins/calendar/drivers/caldav/caldav_driver.php
+@@ -46,7 +46,8 @@ class caldav_driver extends kolab_driver
+         // load helper classes *after* libkolab has been loaded (#3248)
+         require_once __DIR__ . '/caldav_calendar.php';
+         require_once __DIR__ . '/caldav_invitation_calendar.php';
+-        // require_once __DIR__ . '/kolab_user_calendar.php';
++        // a colleague's busy times (Flashlight)
++        require_once __DIR__ . '/caldav_user_calendar.php';
+ 
+         $this->cal = $cal;
+         $this->rc  = $cal->rc;
+@@ -94,9 +95,95 @@ class caldav_driver extends kolab_driver
+             }
+         }
+ 
++        // calendars shared with the user (after the user's own, as libkolab sorts them) by owner, the owner's first
++        // calendar first, then by name: one person's come together (Flashlight)
++        $shared = array_filter($this->calendars, fn($cal) => $cal->get_namespace() == 'other');
++        uasort($shared, function ($a, $b) {
++            [$owner_a, , $own_a, $first_a] = $this->shared_owner($a);
++            [$owner_b, , $own_b, $first_b] = $this->shared_owner($b);
++            return strcmp($owner_a, $owner_b) ?: ($first_b <=> $first_a) ?: strcoll($own_a, $own_b);
++        });
++        $this->calendars = array_diff_key($this->calendars, $shared) + $shared;
++
++        // the colleagues whose busy times the user added to the list, after the calendars (Flashlight)
++        foreach ((array) $this->rc->config->get('calendar_colleagues', []) as $email) {
++            if ($calendar = $this->colleague_calendar($email)) {
++                $this->calendars[$calendar->id] = $calendar;
++            }
++        }
++
+         return $this->calendars;
+     }
+ 
++    /**
++     * A colleague's busy-time calendar: an active mailbox of the user's own mail domain, not the user (Flashlight)
++     *
++     * @param string $email Mail address
++     *
++     * @return caldav_user_calendar|null
++     */
++    protected function colleague_calendar($email)
++    {
++        $email = strtolower((string) $email);
++        $user  = strtolower($this->rc->get_user_name());
++        if ($email === $user || strrchr($email, '@') !== strrchr($user, '@')) {
++            return null;
++        }
++
++        $db = $this->rc->get_dbh();
++        $result = $db->query('SELECT email, name FROM directory_mailbox WHERE email = ?', $email);
++        $row = $result && !$db->is_error($result) ? $db->fetch_assoc($result) : null;
++
++        return $row ? new caldav_user_calendar($row['email'], trim((string) $row['name']), $this->cal) : null;
++    }
++
++    /**
++     * Of a calendar shared with the user: [owner's address, owner's name ('' if none), the calendar's name as the
++     * server gives it to the webmail, whether it is the owner's first calendar (the server names that one after its
++     * owner: their name, or the address before the @)] (Flashlight)
++     */
++    protected function shared_owner($cal)
++    {
++        $owner  = strtolower((string) $cal->get_owner());
++        $person = (string) $this->owner_name($owner);
++        $own    = (string) $cal->get_foldername();
++        $first  = $own === '' || $own === $person || $own === strstr($owner, '@', true);
++
++        return [$owner, $person, $own, $first];
++    }
++
++    /**
++     * Colleagues of the user's own mail domain whose name or address has the given text (Flashlight)
++     *
++     * @return caldav_user_calendar[]
++     */
++    protected function search_colleagues($query, $limit)
++    {
++        $user   = strtolower($this->rc->get_user_name());
++        $domain = substr((string) strrchr($user, '@'), 1);
++        $query  = trim((string) $query);
++        if ($domain === '' || $query === '') {
++            return [];
++        }
++
++        $db   = $this->rc->get_dbh();
++        $like = '%' . addcslashes($query, '\\%_') . '%';
++        $result = $db->limitquery('SELECT email, name FROM directory_mailbox WHERE domain = ? AND email <> ?'
++            . ' AND (name LIKE ? OR email LIKE ?) ORDER BY name, email', 0, $limit + 1, $domain, $user, $like, $like);
++
++        $found = [];
++        while ($result && ($row = $db->fetch_assoc($result))) {
++            $found[] = new caldav_user_calendar($row['email'], trim((string) $row['name']), $this->cal);
++        }
++
++        if (count($found) > $limit) {
++            array_pop($found);
++            $this->search_more_results = true;
++        }
++
++        return $found;
++    }
++
+     /**
+      * Convert kolab_storage_folder into caldav_calendar
+      *
+@@ -104,7 +191,8 @@ class caldav_driver extends kolab_driver
+      */
+     protected function _to_calendar($folder)
+     {
+-        if ($folder instanceof caldav_calendar) {
++        // (a colleague's busy times are a calendar of their own kind: Flashlight)
++        if ($folder instanceof caldav_calendar || $folder instanceof caldav_user_calendar) {
+             return $folder;
+         }
+ 
+@@ -142,30 +230,44 @@ class caldav_driver extends kolab_driver
+ 
+     protected function _to_calendar_props($cal, $prefs = [])
+     {
+-        $is_user = false; // ($cal instanceof caldav_user_calendar);
++        // a colleague's busy times (Flashlight)
++        $is_user = ($cal instanceof caldav_user_calendar);
+ 
+         $result = [
+             'id'        => $cal->id,
+             'name'      => $cal->get_name(),
+             'listname'  => $cal->get_name(),
+             'editname'  => $cal->get_foldername(),
+-            'title'     => null,
++            // (a colleague with the whole address: Flashlight)
++            'title'     => $is_user ? $cal->get_title() : null,
+             'color'     => $cal->get_color(),
+             'editable'  => $cal->editable,
+             'group'     => $is_user ? 'other user' : $cal->get_namespace(), // @phpstan-ignore-line
+-            // the user's own calendars start switched on, calendars shared with the user switched off
++            // the user's own calendars start switched on, calendars shared with the user switched off; a colleague's
++            // busy times, added to the list by switching them on, stay on
+             'active'    => isset($prefs[$cal->id]['active']) ? !empty($prefs[$cal->id]['active'])
+-                : $cal->get_namespace() == 'personal',
++                : ($is_user || $cal->get_namespace() == 'personal'),
+             'quickview' => !empty($prefs[$cal->id]['quickview']),
+             'owner'     => $cal->get_owner(),
+             // the owner's name, for a calendar of someone else (Flashlight)
+             'ownername' => $cal->get_namespace() == 'personal' ? null : $this->owner_name($cal->get_owner()),
+-            'removable' => !$cal->default,
++            // "Remove from list" only for a colleague's busy times: the user's own and shared calendars would come back
++            // (Flashlight)
++            'removable' => $is_user,
+             // extras to hide some elements in the UI
+             'subscriptions' => $cal->subscriptions,
+             'driver' => 'caldav',
+         ];
+ 
++        // a calendar shared with the user, owner first (Flashlight): "Name (address): calendar", "Name (address)" for the
++        // owner's first calendar (the server names it after them); in full in the tooltip too, for a list too narrow for
++        // it. libkolab put the owner's address before the calendar's name. (Phones get "Name (user@)" from the server.)
++        if (!$is_user && $cal->get_namespace() == 'other') {
++            [$owner, $person, $own, $first] = $this->shared_owner($cal);
++            $result['name'] = $result['listname'] = $result['title']
++                = ($person !== '' ? "$person ($owner)" : $owner) . ($first ? '' : ': ' . $own);
++        }
++
+         // @phpstan-ignore-next-line
+         if (!$is_user) {
+             $result += [
+@@ -335,6 +437,15 @@ class caldav_driver extends kolab_driver
+                 return new caldav_invitation_calendar($id, $this->cal);
+             }
+ 
++            // a colleague's busy times not in the list yet (a search result; Flashlight)
++            if (($email = caldav_user_calendar::email_of($id)) !== null) {
++                if ($calendar = $this->colleague_calendar($email)) {
++                    $this->calendars[$calendar->id] = $calendar;
++                }
++
++                return $this->calendars[$id] ?? null;
++            }
++
+             // for unsubscribed calendar folders
+             if ($id !== self::BIRTHDAY_CALENDAR_ID) {
+                 $calendar = caldav_calendar::factory($id, $this->cal);
+@@ -399,6 +510,16 @@ class caldav_driver extends kolab_driver
+     {
+         $id = $prop['id'];
+ 
++        // a colleague's busy times: only the color, kept in the user's preferences (Flashlight)
++        if (caldav_user_calendar::email_of($id) !== null) {
++            $prefs['kolab_calendars'] = $this->rc->config->get('kolab_calendars', []);
++            if (!empty($prop['color'])) {
++                $prefs['kolab_calendars'][$id]['color'] = $prop['color'];
++            }
++
++            return $this->rc->user->save_prefs($prefs);
++        }
++
+         if (!in_array($id, [self::BIRTHDAY_CALENDAR_ID, self::INVITATIONS_CALENDAR_PENDING, self::INVITATIONS_CALENDAR_DECLINED])) {
+             $prop['type']   = 'event';
+             $prop['alarms'] = !empty($prop['showalarms']);
+@@ -441,12 +562,44 @@ class caldav_driver extends kolab_driver
+             return false;
+         }
+ 
+-        // save state in local prefs
++        // A colleague's busy times: switched on (from the search results) it joins the list, "Remove from list"
++        // takes it out (Flashlight). Nothing is saved without a change: Roundcube saves all the preferences as the
++        // request read them, so a request that changes nothing could bring back what another one just changed.
++        if (($email = caldav_user_calendar::email_of($prop['id'])) !== null) {
++            $colleagues = (array) $this->rc->config->get('calendar_colleagues', []);
++            $changed    = false;
++            // ("Remove from list" sends active and permanent 0; a search result switched on after a look through the
++            // "eye" comes as active 1, permanent 0)
++            if (isset($prop['permanent']) && empty($prop['permanent']) && empty($prop['active'])) {
++                $colleagues = array_values(array_diff($colleagues, [$email]));
++                $prefs['kolab_calendars'] = $this->rc->config->get('kolab_calendars', []);
++                unset($prefs['kolab_calendars'][$prop['id']]);
++                unset($prop['active']);
++                $changed = true;
++            } elseif (!empty($prop['active']) && !in_array($email, $colleagues) && $this->colleague_calendar($email)) {
++                $colleagues[] = $email;
++                $changed = true;
++            }
++            if ($changed) {
++                $prefs['calendar_colleagues'] = $colleagues;
++                $this->rc->user->save_prefs($prefs);
++            }
++            $prefs = [];
++        }
++
++        // save state in local prefs (only a change: see above)
+         if (isset($prop['active'])) {
+             $prefs['kolab_calendars'] = $this->rc->config->get('kolab_calendars', []);
++            $was = $prefs['kolab_calendars'][$prop['id']]['active'] ?? null;
++            // (not saved yet: as the list shows it, on for the user's own calendars and colleagues)
++            if ($was === null && ($cal = $this->get_calendar($prop['id']))) {
++                $was = $cal instanceof caldav_user_calendar || $cal->get_namespace() == 'personal';
++            }
+             $prefs['kolab_calendars'][$prop['id']]['active'] = !empty($prop['active']);
+ 
+-            $this->rc->user->save_prefs($prefs);
++            if ($was !== !empty($prop['active'])) {
++                $this->rc->user->save_prefs($prefs);
++            }
+         }
+ 
+         // the calendars shown alone ("eye"), a list of IDs, empty for none (Flashlight)
+@@ -514,12 +667,10 @@ class caldav_driver extends kolab_driver
+             // we have slightly more space, so display twice the number
+             $limit = $this->rc->config->get('autocomplete_max', 15) * 2;
+ 
+-            /*
+-            foreach ($this->storage->search_users($query, 0, [], $limit, $count) as $user) {
+-                $calendar = new caldav_user_calendar($user, $this->cal);
++            // colleagues of the user's own mail domain, for their busy times (Flashlight)
++            foreach ($this->search_colleagues($query, $limit) as $calendar) {
+                 $this->calendars[$calendar->id] = $calendar;
+             }
+-            */
+ 
+             foreach ($this->storage->get_share_invitations('event', $query) as $invitation) {
+                 $calendar = new caldav_calendar($invitation, $this->cal);
+diff --git a/plugins/calendar/drivers/caldav/caldav_user_calendar.php b/plugins/calendar/drivers/caldav/caldav_user_calendar.php
+new file mode 100644
+index 00000000..036883ef
+--- /dev/null
++++ b/plugins/calendar/drivers/caldav/caldav_user_calendar.php
+@@ -0,0 +1,253 @@
++<?php
++
++/**
++ * A colleague's busy times as a read-only calendar (Flashlight)
++ *
++ * The calendar list's search finds people of the user's own mail domain (the "Colleagues" address book); one added
++ * to the list shows their busy times on the grid, as "Busy" blocks without titles, from the CalDAV server's free/busy
++ * service (kolab_freebusy_server). Which of their calendars count is the colleague's choice ("Count in my busy
++ * time"). The list of added colleagues is kept in the user's preferences (calendar_colleagues).
++ *
++ * Modelled on kolab_user_calendar (Kolab's own driver), which needs Kolab's LDAP and IMAP storage.
++ *
++ * This program is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU Affero General Public License as
++ * published by the Free Software Foundation, either version 3 of the
++ * License, or (at your option) any later version.
++ */
++
++class caldav_user_calendar
++{
++    public const PREFIX = 'fb-';
++
++    public $id;
++    public $ready         = true;
++    public $editable      = false;
++    public $default       = false;
++    public $alarms        = false;
++    public $busy          = false;
++    public $attachments   = false;
++    public $subscriptions = false;
++    public $subtype       = '';
++    public $rights        = 'lr';
++    public $share_invitation = null;
++    // no folder on the server (the properties dialog asks), no categories (loading events adds them up)
++    public $storage = null;
++    public $categories = [];
++
++    protected $cal;
++    protected $email;
++    protected $name;
++    protected $events    = [];
++    protected $timeindex = [];
++
++    /**
++     * @param string $email    The colleague's address
++     * @param string $name     The colleague's name (empty: the address)
++     * @param object $calendar The calendar plugin
++     */
++    public function __construct($email, $name, $calendar)
++    {
++        $this->cal   = $calendar;
++        $this->email = strtolower($email);
++        $this->name  = (string) $name;
++        $this->id    = self::id_for($this->email);
++    }
++
++    /**
++     * The calendar ID of a colleague's address (reversible, safe in HTML IDs)
++     */
++    public static function id_for($email)
++    {
++        return self::PREFIX . bin2hex(strtolower($email));
++    }
++
++    /**
++     * The address in a calendar ID of this kind, null for another ID
++     */
++    public static function email_of($id)
++    {
++        if (strpos((string) $id, self::PREFIX) !== 0) {
++            return null;
++        }
++
++        $email = @hex2bin(substr($id, strlen(self::PREFIX)));
++
++        return is_string($email) && preg_match('/^[^\s@]+@[^\s@]+$/', $email) ? $email : null;
++    }
++
++    // "Name (address)": people of the same name stay apart; a mailbox without a name shows the address alone
++    public function get_name()
++    {
++        return $this->name !== '' ? $this->name . ' (' . $this->email . ')' : $this->email;
++    }
++
++    // the same in the list's tooltip, for a list too narrow for it
++    public function get_title()
++    {
++        return $this->get_name();
++    }
++
++    public function get_foldername()
++    {
++        return $this->get_name();
++    }
++
++    public function get_owner($fully_qualified = false)
++    {
++        return $this->email;
++    }
++
++    public function get_namespace()
++    {
++        return 'other user';
++    }
++
++    public function get_color($default = null)
++    {
++        // the color is kept in the user's preferences
++        $prefs = $this->cal->rc->config->get('kolab_calendars', []);
++
++        return !empty($prefs[$this->id]['color']) ? $prefs[$this->id]['color'] : ($default ?: '9e9e9e');
++    }
++
++    public function get_caldav_url()
++    {
++        return false;
++    }
++
++    public function is_active()
++    {
++        $prefs = $this->cal->rc->config->get('kolab_calendars', []);
++
++        return !isset($prefs[$this->id]['active']) || !empty($prefs[$this->id]['active']);
++    }
++
++    public function get_event($id)
++    {
++        return $this->events[$id] ?? null;
++    }
++
++    public function count_events($start, $end = null, $filter_query = null)
++    {
++        return 0;
++    }
++
++    /**
++     * The colleague's busy times in the given window, as events
++     *
++     * @param int $start Window start (unix timestamp)
++     * @param int $end   Window end (unix timestamp)
++     *
++     * @return array A list of event records
++     */
++    public function list_events($start, $end, $search = null, $virtual = true, $query = [], $filter_query = null)
++    {
++        // nothing to find by text in busy times
++        if (!empty($search)) {
++            return [];
++        }
++
++        try {
++            $start_dt = new DateTime('@' . $start);
++            $end_dt   = new DateTime('@' . $end);
++        } catch (Exception $e) {
++            return [];
++        }
++
++        $this->fetch_freebusy($start_dt, $end_dt);
++
++        $events = [];
++        foreach ($this->events as $event) {
++            if ($event['start'] <= $end_dt && $event['end'] >= $start_dt) {
++                $events[] = $event;
++            }
++        }
++
++        return $events;
++    }
++
++    /**
++     * The colleague's free/busy data from the CalDAV server, with the user's own sign-in, as "Busy" events
++     */
++    protected function fetch_freebusy($start, $end)
++    {
++        $url = kolab_storage::get_freebusy_url($this->email, clone $start, clone $end);
++        if (empty($url)) {
++            return;
++        }
++
++        $fbdata = null;
++        try {
++            $request = libkolab::http_request($url, 'GET', ['store_body' => true, 'follow_redirects' => true]);
++            $request->setAuth($this->cal->rc->user->get_username(), $this->cal->rc->decrypt($_SESSION['password']));
++            $response = $request->send();
++            if ($response->getStatus() == 200) {
++                $fbdata = $response->getBody();
++            }
++        } catch (Exception $e) {
++            rcube::raise_error([
++                'code' => 900, 'file' => __FILE__, 'line' => __LINE__,
++                'message' => "Error fetching free/busy information: " . $e->getMessage(),
++            ], true, false);
++            return;
++        }
++
++        if (empty($fbdata)) {
++            return;
++        }
++
++        $ical = $this->cal->get_ical();
++        $ical->import($fbdata);
++        if (!($fb = $ical->freebusy)) {
++            return;
++        }
++
++        // every kind of busy time shows as "Busy": colleagues don't need more
++        $title = $this->cal->gettext('availbusy');
++        foreach ($fb['periods'] as $period) {
++            [$from, $to, $type] = $period;
++            if ($type == 'FREE') {
++                continue;
++            }
++
++            $uid = md5($this->id . $from->format('U') . '/' . $to->format('U'));
++            if (isset($this->events[$uid])) {
++                continue;
++            }
++
++            $this->events[$uid] = [
++                'id'        => $uid,
++                'uid'       => $uid,
++                'calendar'  => $this->id,
++                'changed'   => new DateTime(),
++                'title'     => $title,
++                'start'     => $from,
++                'end'       => $to,
++                'free_busy' => 'busy',
++                'className' => 'fc-type-freebusy',
++                'organizer' => ['email' => $this->email, 'name' => $this->name],
++            ];
++        }
++    }
++
++    public function insert_event($event)
++    {
++        return false;
++    }
++
++    public function update_event($event, $exception_id = null)
++    {
++        return false;
++    }
++
++    public function delete_event($event, $force = true)
++    {
++        return false;
++    }
++
++    public function restore_event($event)
++    {
++        return false;
++    }
++}
+diff --git a/plugins/calendar/skins/elastic/templates/calendar.html b/plugins/calendar/skins/elastic/templates/calendar.html
+index 5b518f69..64c51f90 100644
+--- a/plugins/calendar/skins/elastic/templates/calendar.html
++++ b/plugins/calendar/skins/elastic/templates/calendar.html
+@@ -148,7 +148,7 @@
+ 		<roundcube:button type="link-menuitem" command="calendar-create" label="calendar.addcalendar" class="create disabled" classAct="create active" />
+ 		<roundcube:button type="link-menuitem" command="calendar-edit" label="calendar.editcalendar" class="edit disabled" classAct="edit active" />
+ 		<roundcube:button type="link-menuitem" command="calendar-delete" label="calendar.deletecalendar" class="delete disabled" classAct="delete active" />
+-		<roundcube:if condition="env:calendar_driver == 'kolab'" />
++		<roundcube:if condition="env:calendar_driver == 'kolab' || env:calendar_driver == 'caldav'" />
+ 			<roundcube:button type="link-menuitem" command="calendar-remove" label="calendar.removelist" class="remove disabled" classAct="remove active" />
+ 		<roundcube:endif />
+ 		<roundcube:if condition="env:calendar_driver != 'caldav'" />
+diff --git a/plugins/calendar/skins/larry/templates/calendar.html b/plugins/calendar/skins/larry/templates/calendar.html
+index 661dc296..e0bdf491 100644
+--- a/plugins/calendar/skins/larry/templates/calendar.html
++++ b/plugins/calendar/skins/larry/templates/calendar.html
+@@ -70,7 +70,7 @@
+ 	<ul id="calendaroptionsmenu-menu" class="toolbarmenu" role="menu" aria-labelledby="aria-label-calendaroptions">
+ 		<li role="menuitem"><roundcube:button type="link" command="calendar-edit" label="calendar.edit" classAct="active" /></li>
+ 		<li role="menuitem"><roundcube:button type="link" command="calendar-delete" label="delete" classAct="active" /></li>
+-		<roundcube:if condition="env:calendar_driver == 'kolab'" />
++		<roundcube:if condition="env:calendar_driver == 'kolab' || env:calendar_driver == 'caldav'" />
+ 		<li role="menuitem"><roundcube:button type="link" command="calendar-remove" label="calendar.removelist" classAct="active" /></li>
+ 		<roundcube:endif />
+ 		<li role="menuitem"><roundcube:button type="link" command="calendar-showurl" label="calendar.showurl" classAct="active" /></li>
