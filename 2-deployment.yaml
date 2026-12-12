@@ -712,8 +712,11 @@ Resources:
             fi
             /usr/local/sbin/install-finish result $base_rc $user_rc >> /var/log/flashlight-install.log 2>&1
             # A good install reboots (new kernel and kernel settings; READY follows). A failed one doesn't: after
-            # a reboot the services configured before the failure would start, on a half-configured server
-            [ "$base_rc" = 0 ] && reboot
+            # a reboot the services configured before the failure would start, on a half-configured server.
+            # The reboot waits for cloud-init to finish (a reboot from inside this script would stop cloud-init in
+            # the middle, and its log would show a failed stage); systemd-run starts it outside cloud-init
+            [ "$base_rc" = 0 ] && systemd-run --no-block --unit=flashlight-reboot \
+              sh -c 'timeout 300 cloud-init status --wait > /dev/null; systemctl reboot'
           - eipid:
               Fn::ImportValue: !Sub "${DnsPreset}-EipID"
             eip:
