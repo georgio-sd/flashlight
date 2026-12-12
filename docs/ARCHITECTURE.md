@@ -746,8 +746,8 @@ whenever the release brings a newer one. How to upgrade: [UPGRADING](UPGRADING.m
 | Apache, PHP-FPM | 2.4, PHP 8.3 | AlmaLinux |
 | Roundcube, its skin Larry | 1.7, 03ccd35 | The release (pinned) |
 | PostfixAdmin | 4.0 | The release (pinned) |
-| Kolab calendar plugins | 3.6.1 | The release: Flashlight's build with its patches (`build/calendar.md`) |
-| SabreDAV (the CalDAV and CardDAV server) | 4.7.1 | The release (pinned, with `build/calendar.md`) |
+| Kolab calendar plugins | 3.6 | The release: Flashlight's build with its patches (`build/calendar.md`) |
+| SabreDAV (the CalDAV and CardDAV server) | 4.7 | The release (pinned, with `build/calendar.md`) |
 | phpMyAdmin | 5.2 | The release (pinned) |
 | Mail storage statistics (`storage-stats` and the admin page) | Flashlight's own | The release: its version is Flashlight's |
 | Certbot with the Route 53 plugin | 5 | EPEL |
