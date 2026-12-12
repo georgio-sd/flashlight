@@ -1164,8 +1164,10 @@ class FlashlightAuth extends Sabre\DAV\Auth\Backend\AbstractBasic
     }
 
     // One IMAP login to Dovecot (AUTHENTICATE PLAIN with the initial response), telling it the client's address first
-    // (IMAP ID, trusted from 127.0.0.1: login_trusted_networks in dovecot.conf): Dovecot slows down that address after
-    // failed logins, not every user of the calendar (all of whose checks come from 127.0.0.1).
+    // (IMAP ID, trusted from 127.0.0.1: login_trusted_networks in dovecot.conf): Dovecot logs that address, and its
+    // slow-down after failed logins (when it is on: without fail2ban) hits that address, not every user of the calendar
+    // (all of whose checks come from 127.0.0.1). fail2ban's IMAP jails skip these logins (lip=127.0.0.1); dav-auth
+    // counts them.
     private static function imap_login(string $user, string $password): ?bool
     {
         $s = @stream_socket_client('tcp://127.0.0.1:143', $errno, $error, 5);

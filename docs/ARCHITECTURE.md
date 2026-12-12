@@ -655,10 +655,10 @@ password), loads nothing from outside, and sends a strict Content-Security-Polic
   `dav` user, which may connect only to IMAP (143, the sign-in checks) and sending (587, letters about meetings)
   on the server itself (nftables, `flashlight_dav`); the webmail may also reach the CalDAV server's port 8008.
 - **The real address of each sign-in.** The webmail and the CalDAV server log in to Dovecot from 127.0.0.1 for
-  everyone. Dovecot slows down an address after failed logins, which would slow down everyone's sign-in after
-  one user's wrong password. So both tell Dovecot the person's own address (IMAP ID `x-originating-ip`, the
-  Roundcube plugin `client_address`), which Dovecot takes only from the server itself
-  (`login_trusted_networks = 127.0.0.1/8`): it slows down that address alone, and logs it.
+  everyone. So both tell Dovecot the person's own address (IMAP ID `x-originating-ip`, the Roundcube plugin
+  `client_address`), which Dovecot takes only from the server itself (`login_trusted_networks = 127.0.0.1/8`).
+  Its log names that address, and its slow-down after failed logins (on only without fail2ban) hits that address
+  alone, not every user of the webmail.
 - **Network.** Only the mail, web and SSH ports are open; everything else listens on 127.0.0.1 only (MariaDB,
   Rspamd, Valkey, Unbound, OpenDKIM, ClamAV, olefy, ManageSieve). EFS accepts connections from the instance's
   security group only. IPv6 is off. SSH accepts keys only (password logins are off in the image).
@@ -677,7 +677,11 @@ password), loads nothing from outside, and sends a strict Content-Security-Polic
   passwords set in PostfixAdmin need at least 12 characters, with a digit, an upper case and a lower case letter;
   a new mailbox can get a random one (PostfixAdmin's password generator, `config.local.php`).
 - **fail2ban** bans addresses after repeated failed logins to SSH, mail, webmail, calendars (`dav-auth`) and the
-  admin site (nftables).
+  admin site (nftables). Each jail counts only its own door: the IMAP jails skip the webmail's and the CalDAV
+  server's password checks (made to 127.0.0.1, `lip=127.0.0.1` in Dovecot's log), which `roundcube-auth` and
+  `dav-auth` count. With fail2ban, Dovecot's own slow-down after failed logins is off
+  (`/etc/dovecot/flashlight-penalty.conf`: no socket for its penalty counter), as it counts per address and would
+  slow down an office that fail2ban lets through; without fail2ban it stays on.
 - **SELinux is off**, for ease of developing the server; a later release may turn it on.
 - **The server's reputation.** No open relay, not even for the server itself: port 25 takes mail for its own
   domains only, also from the server (PostfixAdmin's welcome mail); mail out needs a login on 587 or 465, or the

@@ -143,7 +143,7 @@ resources and costs are easy to tell apart:
 
 | Parameter | Default | What it does |
 |---|---|---|
-| Fail2ban | ENABLED | Bans IP addresses for a while after repeated failed logins (SSH, mail, webmail). If several people connect from one internet address (an office behind one router), one wrong password can get the whole office banned: add that address to fail2ban's exceptions, see [fail2ban](#fail2ban) |
+| Fail2ban | ENABLED | Bans IP addresses for a while after repeated failed logins (SSH, mail, webmail). If several people connect from one internet address (an office behind one router), one wrong password can get the whole office banned: add that address to fail2ban's exceptions, see [fail2ban](#fail2ban). With DISABLED, Dovecot's own slow-down after failed logins stays on instead |
 | Antispam | ENABLED | The spam filter (Rspamd). Spam goes to the Junk folder, obvious spam is refused. Also turns on the limits for outgoing mail and the warnings about compromised mailboxes |
 | SpamhausDQSKey | empty | Your Spamhaus DQS key (hidden in the console). With it, the spam filter checks each message's sending server, domains and links against the Spamhaus blocklists, the most widely used lists of known spam sources. Spamhaus answers servers in AWS only with a key; without one these checks are skipped. Needs Antispam |
 | AttachmentPolicy | Score | Attachments of risky file types. `Score`: they only add to the spam score. `Gmail`: mail with a file type Gmail blocks (exe, js, bat, iso, lnk...) is refused, also inside archives; encrypted archives go to Junk. `Strict`: Gmail plus more Windows file types from Outlook's blocked list (reg, url, inf, vhdx, PowerShell...) |
@@ -838,7 +838,15 @@ phones and programs, and the administration site) or SSH. Flashlight's limits:
 When sending mail, some mail programs try a wrong password twice, by two login methods, so one mistake
 counts as two failures. A phone that keeps trying one wrong password for its calendar or contacts counts once in
 10 minutes, not at every sync. Webmail and calendar sign-ins are counted for the person's own address, never for
-the server's, so one user's wrong password never slows down or bans the others.
+the server's, so one user's wrong password never bans the others; and they count only for the web: a failed
+webmail or calendar sign-in can get an address banned from the web (webmail, calendars, the administration site),
+not from mail programs.
+
+**Dovecot's own slow-down is off while fail2ban is on.** Without fail2ban, Dovecot makes every login from an
+address wait a few seconds after a failed one (up to 15), and that hits everybody behind the same address, an
+office in fail2ban's exceptions too. fail2ban does that job here, so Flashlight turns Dovecot's slow-down off; a
+failed login is still answered after 2 seconds. With `Fail2ban=DISABLED` the slow-down stays on: it is then the
+only brake on password guessing.
 
 **Right after the install, add the addresses that must never be banned:**
 

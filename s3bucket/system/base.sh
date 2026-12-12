@@ -703,6 +703,23 @@ mkdir /etc/dovecot
 aws s3 cp s3://$BUCKET_CONFIG/dovecot.conf /etc/dovecot
 # DH parameters for ssl_dh: the standard ffdhe2048 group (written out at once, nothing is computed)
 openssl genpkey -genparam -algorithm DH -pkeyopt group:ffdhe2048 -out /etc/dovecot/dh.pem
+# With fail2ban (Fail2ban=ENABLED) fail2ban guards the logins, and Dovecot's own slow-down after failed logins is
+# off: Dovecot counts failures per address, so one old password on a phone slowed every login (webmail most: it signs
+# in at every click) of an office behind one address, which fail2ban's ignoreip leaves alone. With mode 0 Dovecot
+# doesn't make the socket of its penalty counter, and the auth process runs without the penalty. A socket left from
+# a running Dovecot would make auth log an error and wait 5 s at its start, hence the rm. Without fail2ban it stays on.
+if [ "$FAIL2BAN" = 'ENABLED' ]; then
+  cat > /etc/dovecot/flashlight-penalty.conf <<'EOF'
+# Flashlight: fail2ban guards the logins (stack parameter Fail2ban=ENABLED), so Dovecot's own slow-down after
+# failed logins is off. DON'T EDIT: base.sh rewrites it at every boot.
+service anvil {
+  unix_listener anvil-auth-penalty {
+    mode = 0
+  }
+}
+EOF
+  rm -f /run/dovecot/anvil-auth-penalty
+fi
 # Mail that Rspamd marked as spam goes to the Junk folder; "stop" also keeps the user's own filters (vacation
 # replies, for one) away from it. Without Antispam no message is marked, and the script does nothing.
 mkdir /etc/dovecot/sieve

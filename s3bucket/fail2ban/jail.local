@@ -28,11 +28,13 @@ bantime.increment = false
 
 # IMAP logins. Only the login process's own line ("imap-login: ... auth failed") is counted, once per
 # connection; Dovecot's password check lines are skipped: they repeat that line and also appear for
-# logins on ports 587/465, which the postfix-sasl jail counts.
+# logins on ports 587/465, which the postfix-sasl jail counts. Logins to 127.0.0.1 (lip) are skipped too: the
+# webmail and the CalDAV server check passwords there with the person's own address (rip), and their own jails
+# (roundcube-auth, dav-auth) count those failures, so a phone with an old calendar password never bans IMAP.
 [dovecot]
 enabled = true
 port = imap,imaps
-ignoreregex = ^\w[\w-]*\([^)]*\):
+ignoreregex = ^\w[\w-]*\([^)]*\):|, lip=127\.0\.0\.1,
 
 # Logins for sending mail (ports 587 and 465; port 25 has no login)
 [postfix-sasl]

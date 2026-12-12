@@ -42,6 +42,13 @@ folder is frozen.
 
 ### Changed
 
+- With fail2ban on, Dovecot no longer makes every login from an address wait a few seconds after a failed one: an
+  office behind one address no longer waits because of one phone with an old password. fail2ban guards the logins;
+  without it the slow-down stays.
+
+- A failed webmail or calendar sign-in counts only for the web, not for mail programs: a phone with an old calendar
+  password no longer gets its owner's mail programs banned.
+
 - Global Sieve scripts: the slots `sieve_before2` to `sieve_before10` are Flashlight's now; an administrator's own
   scripts go from `sieve_before11`.
 
