@@ -38,7 +38,9 @@ folder is frozen.
     and work numbers each person adds in the webmail's settings;
   - a colleague's busy times on your calendar: find them in the calendar list's search; each calendar has "Count
     in my busy time" for what colleagues see;
-  - deleting a mailbox also deletes its calendars, keeping a copy in the trash (`.ics` files).
+  - deleting a mailbox also deletes its calendars, keeping a copy in the trash (`.ics` files);
+  - the administrator can turn the calendar off in the webmail with one setting
+    ([how](docs/CALENDAR.md#turning-the-calendar-off)).
 - Mail programs and phones set themselves up from a mail address: the DNS of each mail domain gets the records
   that point them to the server for mail (IMAP, sending), calendars and contacts.
 
@@ -48,8 +50,8 @@ folder is frozen.
   office behind one address no longer waits because of one phone with an old password. fail2ban guards the logins;
   without it the slow-down stays.
 
-- A failed webmail or calendar sign-in counts only for the web, not for mail programs: a phone with an old calendar
-  password no longer gets its owner's mail programs banned.
+- A failed webmail sign-in counts only for the web, not for mail programs; so does a failed calendar sign-in (new
+  in this release): a phone with an old calendar password doesn't get its owner's mail programs banned.
 
 - Global Sieve scripts: the slots `sieve_before2` to `sieve_before10` are Flashlight's now; an administrator's own
   scripts go from `sieve_before11`.
