@@ -19,7 +19,7 @@ folder is frozen.
 | Rspamd (spam filter) | 4.3.1 | 4.3.1 |
 | oletools (macro check in attachments) | 0.60.2 | 0.60.2 |
 | olefy (connects oletools to Rspamd) | 9c01c57 | 9c01c57 |
-| amazon-efs-utils (EFS client) | 4.0.0 | 4.0.0 |
+| amazon-efs-utils (EFS client) | 4.0.0 | **4.0.1** |
 | Kolab calendar plugins (webmail calendar) | — | **3.6.1** |
 | SabreDAV (CalDAV/CardDAV server) | — | **4.7.1** |
 | libphonenumber (phone numbers) | — | **9.0.45** |
@@ -62,6 +62,8 @@ folder is frozen.
   instead of overridden).
 - Mail storage statistics page: the storage growth figures stand in even columns, so the row no longer shifts as the
   periods fill in, and the size stored now is set apart from them.
+- amazon-efs-utils 4.0.1 (mounts the mail storage): the encrypted connection to EFS keeps its local port while the
+  EFS proxy restarts, so nothing else can take it and the mail storage stays reachable.
 
 ### Fixed
 
