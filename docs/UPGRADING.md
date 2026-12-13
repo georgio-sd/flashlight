@@ -20,7 +20,7 @@ and stays:
 | Your own lines in the crontab (`/mnt/mailserver/etc/crontab`, outside Flashlight's block) | The admin site's start page and its Mail storage statistics page |
 | The spam filter's learning, its web interface settings, statistics and the whitelist of partner domains (`/mnt/mailserver/valkey`, `/mnt/mailserver/rspamd`) | |
 | The event log, install logs, database dumps and upgrade backups (`/mnt/mailserver/log`, `/mnt/mailserver/backup`) | |
-| The mail of deleted mailboxes, for its 30 days (`/mnt/mailserver/mail/.deleted`) | The calendar's programs (Kolab's plugins for the webmail, the CalDAV and CardDAV server): at every install, they hold no data |
+| The mail and calendars of deleted mailboxes, for their 30 days (`/mnt/mailserver/mail/.deleted`) | The calendar's programs (Kolab's plugins for the webmail, the CalDAV and CardDAV server): at every install, they hold no data |
 
 Everything in the left column is what this guide calls **the data**: it lives on EFS and outlives every
 instance. The `flashlight=` line of `/mnt/mailserver/versions` records which release the data belong to. Some
