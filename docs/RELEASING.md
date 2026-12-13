@@ -228,7 +228,8 @@ The release fixes what was done on `develop` and builds the bridge from the prev
    the test on a stand. The same for the calendar: Kolab's Roundcube plugins
    (https://git.kolab.org/diffusion/RPK/, release tags) and SabreDAV (https://github.com/sabre-io/dav/releases);
    both are rebuilt as in [build/calendar.md](../build/calendar.md), which also says what a newer Roundcube means
-   for them.
+   for them. So is libphonenumber (in `build/calendar/kolab/composer.json`): take its newest version at every
+   release, as countries change their number ranges.
 7. **Rspamd package.** Instances install only the Rspamd package that comes with the release (`packages/`), never
    from Rspamd's repository: the repository keeps only its newest package, and bug-fix releases have changed what
    Flashlight relies on (4.3.0 stopped creating Rspamd's user, 4.3.1 moved the web interface settings). Keep the
@@ -284,6 +285,13 @@ The release fixes what was done on `develop` and builds the bridge from the prev
     stand's own domains, webmail, admin pages, DKIM, DNS records.
     Once per release, with the options on: Antivirus `ENABLED` (a test virus, EICAR, is refused) and
     AttachmentPolicy `Gmail` (an `.exe` attachment is refused with the explanation).
+    **Calendar:** with two temporary mailboxes, a meeting from one to the other in the webmail (it appears in the
+    other's calendar, the answer comes back), a calendar shared to read, the other's busy times through the
+    calendar list's search, and a phone or Thunderbird over CalDAV and CardDAV (the Colleagues book). The DNS
+    records of the automatic setup (SRV `_imaps`, `_submission`, `_submissions`, `_caldavs`, `_carddavs`, TXT
+    `path=/dav/`) are in every domain's zone. `cloud-init status` says `done`.
+    Once per release with Fail2ban `DISABLED`: `/run/dovecot/anvil-auth-penalty` exists (Dovecot's own slow-down
+    is on).
     **ClamAV version:** `journalctl -u clamav-freshclam | grep -A1 OUTDATED` on that install shows nothing. ClamAV
     comes from EPEL, unpinned, and its security fixes reach EPEL's branches at different times: if it reports a
     newer recommended version, look the package up in Bodhi
@@ -296,7 +304,8 @@ The release fixes what was done on `develop` and builds the bridge from the prev
     then bans nobody).
 12. **Test the upgrade** on a stand installed from the previous release, following UPGRADING.md step by step:
     `UPGRADE` lines in the event log, `flashlight=X.Y` in `versions`, the admin's settings files unchanged, mail
-    still there, the logs written as in step 11. If the release has a migration, also test a release skip (from
+    still there, the calendar working on the old data (its tables made, the `caldav` database there, the webmail's
+    calendar opens without errors in `errors.log`), the logs written as in step 11. If the release has a migration, also test a release skip (from
     two releases back) if one exists, and a failing migration. A failing migration is tested on the instance with
     `MIGRATIONS_DIR`, `RELEASES` and `THIS_RELEASE`, which `upgrade-data` reads instead of its built-in values.
     When the rollback code (`upgrade-data rollback`, `install-finish`) changed, also make an upgrade fail after
