@@ -375,8 +375,9 @@ server `mail.<main domain>`).
 | Colleagues address book | yes | yes (people) | yes (people) | yes (people) |
 | Suggest colleagues as attendees | yes | from the contacts | yes | from the contacts |
 | A colleague's busy times on the grid | yes | no | no | no |
-| Each calendar's "Count in my busy time" switch (set in the webmail, counts everywhere) | yes | no | no | no |
-| Colleagues' phone numbers (set in the webmail, visible everywhere) | yes | yes | yes | yes |
+| Set a calendar's "Count in my busy time" | yes | no | no | no |
+| Enter your phone numbers | yes | no | no | no |
+| See colleagues' phone numbers | yes | yes | yes | yes |
 
 Outlook for Windows has no CalDAV: use the webmail, or Thunderbird.
 
