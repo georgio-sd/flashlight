@@ -22,7 +22,8 @@
 //   at once, waiting for their answer; the answers update the organizer's meeting. A mailbox that never signed in
 //   gets its calendar when it is first invited. Copies in the users' scheduling inboxes go after 30 days.
 //   A change of a meeting's time sets the answers back to "waiting", and the organizer's change made on a phone
-//   that hadn't synced the latest answers yet is taken with those answers (logs/meetings.log).
+//   that hadn't synced the latest answers yet is taken with those answers (logs/meetings.log). Meetings of Outlook
+//   with CalDav Synchronizer, which sends its letters itself, are scheduled by the server for colleagues only.
 // - Work in a calendar of someone else that the user may change is done for its owner (an assistant's work): its
 //   meetings are the owner's (the owner is their organizer, the user SENT-BY), invitations, changes and answers go
 //   out as the owner, and the answers come back to the owner's meeting.
@@ -513,6 +514,7 @@ class FlashlightSchedule extends Sabre\CalDAV\Schedule\Plugin
         parent::initialize($server);
         // before FlashlightMeetings (90) and the scheduling (100)
         $server->on('calendarObjectChange', [$this, 'organizer'], 80);
+        $server->on('calendarObjectChange', [$this, 'outlook'], 85);
     }
 
     // the principal a calendar's meetings belong to: its owner's, for a calendar shared with the user too
@@ -618,6 +620,32 @@ class FlashlightSchedule extends Sabre\CalDAV\Schedule\Plugin
             $summary = preg_replace('/[^\x20-\x7e]/', '?', substr((string) ($vCal->VEVENT->SUMMARY ?? ''), 0, 60));
             @file_put_contents(__DIR__ . '/logs/meetings.log', sprintf("%s %s by %s: organizer %s (sent by %s)\n",
                 date('Y-m-d H:i:s'), $summary, $user, $owner, $user), FILE_APPEND | LOCK_EX);
+        }
+    }
+
+    // Outlook (classic) with CalDav Synchronizer sends the letters of its meetings itself (invitations, changes,
+    // answers) and marks the organizer and every attendee SCHEDULE-AGENT=CLIENT, so the server sends none of its own
+    // (RFC 6638). Colleagues would then get only the letter, which doesn't go into their calendars (FlashlightLetters
+    // takes only letters from outside). The mark is dropped for the people of the owner's own domain: the server puts
+    // the meeting into their calendars and brings their answers back, as for meetings of the webmail and phones (the
+    // organizer's mark goes too: Sabre copies it into the colleagues' meetings, where it would stop their answers).
+    // People outside keep it and get only Outlook's letters.
+    public function outlook(RequestInterface $request, ResponseInterface $response, Sabre\VObject\Component\VCalendar $vCal,
+        $calendarPath, &$modified, $isNew): void
+    {
+        if (strncasecmp((string) $request->getHeader('User-Agent'), 'CalDavSynchronizer/', 19) !== 0) {
+            return;
+        }
+        $owner = substr(self::owner($this->server->tree->getNodeForPath($calendarPath), $this->names), strlen('principals/'));
+        $domain = strtolower((string) strrchr($owner, '@'));
+        foreach ($vCal->select('VEVENT') as $event) {
+            foreach ([...$event->select('ORGANIZER'), ...$event->select('ATTENDEE')] as $person) {
+                if (isset($person['SCHEDULE-AGENT']) && strtoupper((string) $person['SCHEDULE-AGENT']) === 'CLIENT'
+                    && strtolower((string) strrchr(trim((string) $person), '@')) === $domain) {
+                    unset($person['SCHEDULE-AGENT']);
+                    $modified = true;
+                }
+            }
         }
     }
 }
