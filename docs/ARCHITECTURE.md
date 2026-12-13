@@ -500,9 +500,12 @@ Calendars and contacts are always on in the server (BETA); the admin can hide th
 
 ```mermaid
 flowchart LR
-    phone["Mail programs<br/>and phones"] -- "HTTPS, /dav/" --> dav["CalDAV and CardDAV server<br/>(SabreDAV, the dav user)"]
-    webmail["Webmail calendar<br/>(Kolab plugins)"] -- "127.0.0.1:8008" --> dav
+    phone["Mail programs<br/>and phones"] -- "CalDAV: calendars<br/>HTTPS, /dav/" --> dav["CalDAV and CardDAV server<br/>(SabreDAV, the dav user)"]
+    phone -- "CardDAV: Colleagues book<br/>HTTPS, /dav/ (read only)" --> dav
+    webmail["Webmail calendar<br/>(Kolab plugins)"] -- "CalDAV, 127.0.0.1:8008" --> dav
     db[("caldav database")] <-- "events, sharing" --> dav
+    rcdb[("Roundcube database:<br/>directory_mailbox")] -- "people, names, phones" --> dav
+    rcdb -- "Colleagues book" --> book["Webmail address book<br/>(domain_directory)"]
     dav -- "sign-in check (IMAP)" --> dovecot["Dovecot"]
     dav -- "letters to people outside<br/>(587, the user's sign-in)" --> postfix["Postfix"]
     dovecot -- "letters about meetings<br/>(Sieve, /dav/imip)" --> dav
