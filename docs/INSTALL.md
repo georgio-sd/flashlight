@@ -384,8 +384,8 @@ the mailboxes in PostfixAdmin (**Virtual List**, **Add Mailbox**), and set their
 
 **Fill in the Name of every mailbox** (first and last name, "John Smith"). The address book "Colleagues" of
 webmail, phones and computers takes the names from there, and so do the calendars: people then find each other by
-name when they write a letter or invite someone to a meeting, and a calendar shown to a colleague is named after
-its owner. A mailbox without a name shows only its address (see
+name when they write a letter, invite someone to a meeting or look for a colleague's busy times, and a calendar
+shown to a colleague is named after its owner. A mailbox without a name shows only its address (see
 [Calendars and contacts](CALENDAR.md#fill-in-the-names-of-the-mailboxes)).
 
 **Mailbox passwords.**
@@ -482,9 +482,9 @@ Also worth knowing:
   filter, when it is on; see [The spam filter](#the-spam-filter);
 - **Larry**, an older and more compact look: Settings → **Preferences** → **User Interface** → **Interface skin**;
 - **Calendar** and **Contacts** (BETA): meetings with colleagues and people outside, calendars shown to
-  colleagues, and the "Colleagues" address book of everyone in the domain, with the phone numbers people add
-  themselves, also on phones and computers. The
-  guide for users: [Calendars and contacts](CALENDAR.md).
+  colleagues, colleagues' busy times, and the "Colleagues" address book of everyone in the domain, with the phone
+  numbers people add themselves, also on phones and computers. The guide for users:
+  [Calendars and contacts](CALENDAR.md).
 
 Roundcube's own help for users: https://docs.roundcube.net/doc/help/1.1/en_US/
 
@@ -604,8 +604,9 @@ Stage 1 creates the domain's MX record and the records that let mail programs an
 new server adds the domain to PostfixAdmin, creates its DKIM key and its SPF, DKIM and DMARC records.
 A removed domain loses Flashlight's DNS records and its DKIM key, but stays in PostfixAdmin with its mailboxes:
 delete it there if you no longer need them. Deleting the domain in PostfixAdmin deletes its mailboxes and aliases
-too; their mail and calendars go to `/mnt/mailserver/mail/.deleted/` within 10 minutes and is kept there for 30 days. A domain
-deleted in PostfixAdmin but still in the stack's list comes back, empty, at the next instance install.
+too; their mail and calendars go to `/mnt/mailserver/mail/.deleted/` within 10 minutes and are kept there for 30
+days. A domain deleted in PostfixAdmin but still in the stack's list comes back, empty, at the next instance
+install.
 
 ### Upgrades
 
@@ -680,9 +681,9 @@ Flashlight's settings included, so start from a copy of Flashlight's in `/etc/rs
 that database's password and so undo the separation; mailbox passwords are changed in PostfixAdmin instead.
 
 Roundcube may connect only to IMAP (143), sending (587), ManageSieve (4190) and the calendar server (8008) on the
-server itself, which is all it needs; everything else is refused, the internet included (a firewall rule for the `webmail` user). A plugin
-of yours that calls a web service or a local service needs an exception. Add a line per rule to
-`/mnt/mailserver/etc/nftables/webmail.nft`, with your ports and addresses:
+server itself, which is all it needs; everything else is refused, the internet included (a firewall rule for the
+`webmail` user). A plugin of yours that calls a web service or a local service needs an exception. Add a line per
+rule to `/mnt/mailserver/etc/nftables/webmail.nft`, with your ports and addresses:
 
 ```
 # HTTPS to anywhere
