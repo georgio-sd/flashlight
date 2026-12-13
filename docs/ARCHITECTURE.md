@@ -504,16 +504,18 @@ flowchart LR
     webmail["Webmail calendar<br/>(Kolab plugins)"]
     book["Webmail address book<br/>(domain_directory)"]
     dav["CalDAV and CardDAV server<br/>(SabreDAV, the dav user)"]
+    rcdb[("Roundcube database:<br/>directory_mailbox")]
     phone -- "CalDAV: calendars<br/>HTTPS, /dav/" --> dav
     phone -- "CardDAV: Colleagues book<br/>HTTPS, /dav/ (read only)" --> dav
     webmail -- "CalDAV, 127.0.0.1:8008" --> dav
-    book ~~~ dav
+    phone ~~~ rcdb
+    webmail ~~~ rcdb
+    book --> rcdb
+    rcdb -- "people,<br/>names, phones" --> dav
     dav -- "sign-in check (IMAP)" --> dovecot["Dovecot"]
     dovecot -- "letters about meetings<br/>(Sieve, /dav/imip)" --> dav
     dav -- "letters to people outside<br/>(587, the user's sign-in)" --> postfix["Postfix"]
     dav -- "events, sharing" --> db[("caldav database")]
-    dav -- "reads people,<br/>names, phones" --> rcdb[("Roundcube database:<br/>directory_mailbox")]
-    book -- "reads the<br/>Colleagues book" --> rcdb
 ```
 
 - **Two parts.** The calendar in the webmail is Kolab's calendar plugins for Roundcube (with Flashlight's
