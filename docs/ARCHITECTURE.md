@@ -500,22 +500,15 @@ Calendars and contacts are always on in the server (BETA); the admin can hide th
 
 ```mermaid
 flowchart LR
-    phone["Mail programs<br/>and phones"]
-    webmail["Webmail calendar<br/>(Kolab plugins)"]
-    book["Webmail address book<br/>(domain_directory)"]
-    dav["CalDAV and CardDAV server<br/>(SabreDAV, the dav user)"]
-    rcdb[("Roundcube database:<br/>directory_mailbox")]
-    phone -- "CalDAV: calendars<br/>HTTPS, /dav/" --> dav
+    phone["Mail programs<br/>and phones"] -- "CalDAV: calendars<br/>HTTPS, /dav/" --> dav["CalDAV and CardDAV server<br/>(SabreDAV, the dav user)"]
     phone -- "CardDAV: Colleagues book<br/>HTTPS, /dav/ (read only)" --> dav
-    webmail -- "CalDAV, 127.0.0.1:8008" --> dav
-    phone ~~~ rcdb
-    webmail ~~~ rcdb
-    book --> rcdb
-    rcdb -- "people,<br/>names, phones" --> dav
+    webmail["Webmail calendar<br/>(Kolab plugins)"] -- "CalDAV, 127.0.0.1:8008" --> dav
+    db[("caldav database")] <-- "events, sharing" --> dav
+    rcdb[("Roundcube database:<br/>directory_mailbox")] -- "people, names, phones" --> dav
+    rcdb -- "Colleagues book" --> book["Webmail address book<br/>(domain_directory)"]
     dav -- "sign-in check (IMAP)" --> dovecot["Dovecot"]
-    dovecot -- "letters about meetings<br/>(Sieve, /dav/imip)" --> dav
     dav -- "letters to people outside<br/>(587, the user's sign-in)" --> postfix["Postfix"]
-    dav -- "events, sharing" --> db[("caldav database")]
+    dovecot -- "letters about meetings<br/>(Sieve, /dav/imip)" --> dav
 ```
 
 - **Two parts.** The calendar in the webmail is Kolab's calendar plugins for Roundcube (with Flashlight's
