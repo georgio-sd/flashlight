@@ -369,7 +369,7 @@ server `mail.<main domain>`).
 | Invite colleagues and people outside | yes | yes | yes | yes |
 | Answer invitations | yes | yes | yes | yes |
 | Calendars shown to you | yes | yes | yes | yes |
-| Share your calendar | yes | no | no | no |
+| Share your calendar with colleagues | yes | no | no | no |
 | Mark an event private or confidential | yes | private only | no (keeps the mark) | depends on the program |
 | Groups as participants | yes | no | no | no |
 | Colleagues address book | yes | yes (people) | yes (people) | yes (people) |
@@ -389,7 +389,7 @@ Outlook for Windows has no CalDAV: use the webmail, or Thunderbird.
 | Public events | see, change | see | see, change |
 | Confidential events | see, change | "Busy" | see, change |
 | Private events | see, change | "Busy" | "Busy" |
-| Share the calendar | yes | no | no |
+| Share the calendar with colleagues | yes | no | no |
 | Meetings made in the calendar | the owner's | — | the owner's, sent by the changer |
 
 Everyone of the domain sees everyone's busy and free times, without titles: in **Find availability...**, on the
