@@ -211,7 +211,7 @@ only. The server gives them this copy instead of the event: their programs never
 
 | Event | You | Shared to read | Shared to read and change (an assistant) |
 |---|---|---|---|
-| normal | everything | everything | everything, may change it |
+| public | everything | everything | everything, may change it |
 | confidential | everything | "Busy", its time only | everything, may change it |
 | private | everything | "Busy", its time only | "Busy", its time only; may not change it |
 
@@ -386,7 +386,7 @@ Outlook for Windows has no CalDAV: use the webmail, or Thunderbird.
 
 | | The owner | Shared to read | Shared to read and change |
 |---|---|---|---|
-| Normal events | see, change | see | see, change |
+| Public events | see, change | see | see, change |
 | Confidential events | see, change | "Busy" | see, change |
 | Private events | see, change | "Busy" | "Busy" |
 | Share the calendar | yes | no | no |
