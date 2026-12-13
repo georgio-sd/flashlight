@@ -305,13 +305,13 @@ The release fixes what was done on `develop` and builds the bridge from the prev
 12. **Test the upgrade** on a stand installed from the previous release, following UPGRADING.md step by step:
     `UPGRADE` lines in the event log, `flashlight=X.Y` in `versions`, the admin's settings files unchanged, mail
     still there, the calendar working on the old data (its tables made, the `caldav` database there, the webmail's
-    calendar opens without errors in `errors.log`), the logs written as in step 11. If the release has a
-    migration, also test a release skip (from two releases back) if one exists, and a failing migration. A failing migration is tested on the instance with
-    `MIGRATIONS_DIR`, `RELEASES` and `THIS_RELEASE`, which `upgrade-data` reads instead of its built-in values.
-    When the rollback code (`upgrade-data rollback`, `install-finish`) changed, also make an upgrade fail after
-    the data were upgraded (a failing command added to `base.sh` in the stand's config bucket, then a missing
-    service after the reboot): `data back at` in the event log, `versions` as before, and the old instance
-    resumes by itself on a stack update without maintenance mode.
+    calendar opens without errors in `errors.log`), the logs written as in step 11. If the release has a migration,
+    also test a release skip (from two releases back) if one exists, and a failing migration. A failing migration
+    is tested on the instance with `MIGRATIONS_DIR`, `RELEASES` and `THIS_RELEASE`, which `upgrade-data` reads
+    instead of its built-in values. When the rollback code (`upgrade-data rollback`, `install-finish`) changed,
+    also make an upgrade fail after the data were upgraded (a failing command added to `base.sh` in the stand's
+    config bucket, then a missing service after the reboot): `data back at` in the event log, `versions` as before,
+    and the old instance resumes by itself on a stack update without maintenance mode.
 13. **Publish the files.** Make sure `vX.Y/packages/` holds exactly the release's packages: the ones it updates
     (steps 6 to 8) replaced, the old ones removed. Upload `s3bucket/` to
     `s3://flashlight-mail-server/vX.Y/` once more, keeping the layout, so the folder matches the release, and check
