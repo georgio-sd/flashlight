@@ -2,9 +2,9 @@
 # How the Flashlight server works
 
 This document describes how a Flashlight mail server is built and how it behaves: what the stacks create, how an
-instance installs itself, where the data are, how mail flows through the server, how calendars work, and what protects it. It is
-for administrators who want to understand the server in depth, and for developers of Flashlight. The day-to-day
-tasks are in the [installation guide](INSTALL.md).
+instance installs itself, where the data are, how mail flows through the server, how calendars work, and what
+protects it. It is for administrators who want to understand the server in depth, and for developers of Flashlight.
+The day-to-day tasks are in the [installation guide](INSTALL.md).
 
 ## The main idea
 
@@ -180,7 +180,8 @@ subscriptions and writes a `WARN` line for each address that isn't confirmed yet
 instance role may publish to the topic and list its subscriptions, nothing else in SNS.
 
 The warnings about mailboxes that may have been taken over are not alert emails: `outbound-alert` sends them as
-ordinary mail to AdminEmail (see [Outgoing mail and compromised mailboxes](#outgoing-mail-and-compromised-mailboxes)).
+ordinary mail to AdminEmail (see [Outgoing mail and compromised
+mailboxes](#outgoing-mail-and-compromised-mailboxes)).
 
 ### Replacements
 
@@ -309,7 +310,7 @@ every install; lines outside belong to the admin.
 | Postfix | SMTP: receives and sends mail | 25 (other servers), 587 and 465 (users) |
 | Dovecot | IMAP, login checks for Postfix, delivery (LMTP, a Unix socket for Postfix only), the quota check before Postfix takes a message (a full mailbox is refused at once, not bounced later), ManageSieve | 143, 993; 4190 (closed from outside) |
 | OpenDKIM | Signs outgoing mail | 127.0.0.1:8891 |
-| MariaDB | The PostfixAdmin, Roundcube and phpMyAdmin databases, `flashlight` (the storage statistics) and `caldav` (calendars and contacts) | 127.0.0.1:3306 (Flashlight's clients use the unix socket) |
+| MariaDB | The PostfixAdmin, Roundcube and phpMyAdmin databases, `flashlight` (the storage statistics) and `caldav` (calendars) | 127.0.0.1:3306 (Flashlight's clients use the unix socket) |
 | Apache + PHP-FPM | Webmail (its own pool, the `webmail` user), the CalDAV and CardDAV server (its own pool, the `dav` user), the admin site (the `apache` user); only PHP files that exist go to PHP-FPM, and requests by IP address or for unknown names are refused without an error log line | 80 (redirects), 443; 127.0.0.1:8008 (the CalDAV server for the webmail) |
 | Rspamd | The spam filter (milter, workers, web interface) | 127.0.0.1:11332-11334 |
 | Valkey | Rspamd's learned data | 127.0.0.1:6379 |
@@ -346,12 +347,13 @@ these restarts are what brings a crashed service back.
 parameters): `services_running` must be up after an install, `services_efs` write to EFS and are stopped
 together when another instance takes over or this one is replaced.
 
-MariaDB is the last process the kernel stops when memory runs out (`OOMScoreAdjust=-500`): without it, logins
-and mail lookups fail, while Rspamd and the PHP workers come back by themselves. A swap file of half the memory
-(at most 4 GB) absorbs short peaks, such as ClamAV holding two copies of its database while it loads new
-signatures. The template's rules make the disk big enough for it; only if it is still short of space (a much
-bigger operating system image, for example) the swap file is made smaller, or not at all, with a `WARN` line. PHP-FPM's webmail pool and the CalDAV server's are sized by memory, about 10 processes per 2 GB each; the
-admin site's pool has 3. Processes start on demand and exit when idle, so no pool reserves memory.
+MariaDB is the last process the kernel stops when memory runs out (`OOMScoreAdjust=-500`): without it, logins and
+mail lookups fail, while Rspamd and the PHP workers come back by themselves. A swap file of half the memory (at
+most 4 GB) absorbs short peaks, such as ClamAV holding two copies of its database while it loads new signatures.
+The template's rules make the disk big enough for it; only if it is still short of space (a much bigger operating
+system image, for example) the swap file is made smaller, or not at all, with a `WARN` line. PHP-FPM's webmail pool
+and the CalDAV server's are sized by memory, about 10 processes per 2 GB each; the admin site's pool has 3.
+Processes start on demand and exit when idle, so no pool reserves memory.
 
 MariaDB logs with `log_warnings = 1` instead of its default 2: Postfix's lookups go through proxymap, which ends
 its database connections without a goodbye when it exits (after 100 clients, like every Postfix process), and
@@ -398,13 +400,13 @@ flowchart LR
    [What it checks](#what-it-checks)). There is no greylisting: it would delay legitimate mail by minutes or hours.
 3. **OpenDKIM** (second milter) only signs; with the spam filter, Rspamd has already checked SPF, DKIM and
    DMARC and written the Authentication-Results header. Without the spam filter OpenDKIM verifies too.
-4. **Dovecot** delivers through LMTP. A global Sieve script (`sieve_before`) puts mail with `X-Spam: Yes` into
-   Junk and stops there, so the user's own filters and vacation replies never answer spam. Other mail goes
-   through the user's filters. Mailbox quotas from PostfixAdmin apply: Postfix asks Dovecot (its `quota-status`
-   service) before it accepts a message, and refuses mail for a full mailbox during the SMTP session, so no
-   bounce goes out later to a forged sender address. Trash and Junk keep a message for 30 days from when it got
-   there (`autoexpunge`, also on their other names: Deleted Messages, Deleted Items, Spam, Junk E-mail, Junk Email); Dovecot deletes older
-   ones when a session of the user ends.
+4. **Dovecot** delivers through LMTP. A global Sieve script (`sieve_before`) puts mail with `X-Spam: Yes` into Junk
+   and stops there, so the user's own filters and vacation replies never answer spam. Other mail goes through the
+   user's filters. Mailbox quotas from PostfixAdmin apply: Postfix asks Dovecot (its `quota-status` service) before
+   it accepts a message, and refuses mail for a full mailbox during the SMTP session, so no bounce goes out later
+   to a forged sender address. Trash and Junk keep a message for 30 days from when it got there (`autoexpunge`,
+   also on their other names: Deleted Messages, Deleted Items, Spam, Junk E-mail, Junk Email); Dovecot deletes
+   older ones when a session of the user ends.
 5. A letter about a meeting (with a `text/calendar` part) that isn't spam is also handed to the CalDAV server
    (`sieve_before2`), which may put it into the user's calendar (see
    [Calendars and contacts](#calendars-and-contacts)). The letter is delivered as always, whatever the server does
@@ -684,12 +686,12 @@ password), loads nothing from outside, and sends a strict Content-Security-Polic
   the AWS-managed key, so swap is too. Users connect with TLS 1.2 or newer; port 25 offers TLS to other servers.
   The config bucket answers only HTTPS: its bucket policy refuses every request without TLS, whoever makes it.
 - **The instance's rights in AWS** (IAM role): associate the stack's own Elastic IP only (named in the role, so a
-  compromised server can't take another address of the account); change TXT records only, in the stack's zones only; replace only its own stack's instances;
-  signal its own stack and read its status; read its own mail storage's size; read the config bucket, write
-  `install-logs/`, and full access to `upload/`; with AlertEmail, publish to the stack's alert topic and list
-  its subscriptions; besides, read-only lookups (its instances, Spot prices, its Auto Scaling group, the Route 53
-  zones). It can't change the installer files, so a compromised server can't plant a modified installer for the
-  next instances.
+  compromised server can't take another address of the account); change TXT records only, in the stack's zones
+  only; replace only its own stack's instances; signal its own stack and read its status; read its own mail
+  storage's size; read the config bucket, write `install-logs/`, and full access to `upload/`; with AlertEmail,
+  publish to the stack's alert topic and list its subscriptions; besides, read-only lookups (its instances, Spot
+  prices, its Auto Scaling group, the Route 53 zones). It can't change the installer files, so a compromised server
+  can't plant a modified installer for the next instances.
 - **Passwords.** Generated on the first install, kept in `root/secrets` and `root/credentials` (root only). The
   admin tools are behind the admin site's password (basic auth over HTTPS) and their own logins. Mailbox
   passwords set in PostfixAdmin need at least 12 characters, with a digit, an upper case and a lower case letter;
@@ -733,9 +735,9 @@ themselves and are rarely needed.
 ## Backups
 
 - **Databases:** dumped every night at 22:55 to `backup/` on EFS (root only): MariaDB's users and the postfix,
-  roundcube, phpmyadmin, flashlight and caldav databases, as consistent snapshots taken without locking, so mail keeps
-  flowing. Kept 28 days; old dumps are deleted only after a good run, so a run of failures never eats the last
-  good copies. Each night writes a `BACKUP` line to the event log: the size, or which dumps failed.
+  roundcube, phpmyadmin, flashlight and caldav databases, as consistent snapshots taken without locking, so mail
+  keeps flowing. Kept 28 days; old dumps are deleted only after a good run, so a run of failures never eats the
+  last good copies. Each night writes a `BACKUP` line to the event log: the size, or which dumps failed.
 - **Mail and everything else:** only with MailStorageBackupPolicy. AWS then backs up the whole EFS once a day
   (its plan `aws/efs/automatic-backup-plan`, vault `aws/efs/automatic-backup-vault`) and keeps each copy 35
   days, billed separately by AWS. A copy restores in the AWS Backup console, to the same file system or a new
@@ -773,7 +775,7 @@ whenever the release brings a newer one. How to upgrade: [UPGRADING](UPGRADING.m
 | Apache, PHP-FPM | 2.4, PHP 8.3 | AlmaLinux |
 | Roundcube, its skin Larry | 1.7, 03ccd35 | The release (pinned) |
 | PostfixAdmin | 4.0 | The release (pinned) |
-| Kolab calendar plugins | 3.6 | The release: Flashlight's build with its patches (`build/calendar.md`) |
+| Kolab calendar plugins | 3.6 | The release: Flashlight's build, with its fixes and additions (`build/calendar.md`) |
 | SabreDAV (the CalDAV and CardDAV server) | 4.7 | The release (pinned, with `build/calendar.md`) |
 | libphonenumber (phone numbers of the Colleagues book) | 9.0 | The release (in the calendar package, `build/calendar.md`) |
 | phpMyAdmin | 5.2 | The release (pinned) |
