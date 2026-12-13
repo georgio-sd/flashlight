@@ -8,7 +8,7 @@
 Every mailbox of a Flashlight server has a calendar. People of one mail domain invite each other to meetings,
 see when the others are busy, show their calendars to colleagues and let an assistant manage them. People
 outside (Gmail, Outlook and others) take part by e-mail, as with any mail server. The "Colleagues" address book
-lists everyone of the domain.
+lists everyone of the domain, with their phone numbers.
 
 The calendar works in the webmail at once: the **Calendar** button at the left. On phones and computers it takes
 a one-time setup: see [Part 3](#part-3-phones-and-computers).
@@ -48,8 +48,8 @@ shows a pop-up window while it is open in a browser; it has no reminders by e-ma
 **Steps:**
 
 1. In the calendar, double-click the day and time (or click **Create**).
-2. Enter the summary. Under **Reminder**, choose when, for example 15 minutes before, and click the **+** next to it
-   for a second reminder if you want one.
+2. Enter the summary. Under **Reminder**, choose when, for example 15 minutes before, and click the **+** next to
+   it for a second reminder if you want one.
 3. Click **Save**.
 
 ### 2. A meeting with colleagues
@@ -125,7 +125,8 @@ it arrives. The answer letter also stays in your inbox.
    [Letters with people outside](#letters-with-people-outside)): then open the answer letter and click **Update
    the participant's status**.
 
-Moving or cancelling the meeting sends them a letter too (see [meeting with colleagues](#2-a-meeting-with-colleagues)).
+Moving or cancelling the meeting sends them a letter too
+(see [meeting with colleagues](#2-a-meeting-with-colleagues)).
 
 ### 5. An invitation from someone outside
 
@@ -191,7 +192,7 @@ A meeting the assistant makes in their own calendar stays the assistant's.
 
 **Steps for the assistant:**
 
-1. Switch on the manager's calendar in the list. To work in it alone, click its eye
+1. Switch on the manager's calendar in the list ("Manager's Name (address)"). To work in it alone, click its eye
    (see [Part 1, 9](#9-several-calendars-on-the-screen)).
 2. Make meetings as usual: check that **Calendar** in the event dialog shows the manager's calendar. In
    **Participants** the organizer is the manager.
@@ -274,7 +275,7 @@ calendars count is their choice (see **Count in my busy time** in [Who sees what
 
 **To take a colleague off the list:** click their name, then the menu above the list (⋮) → **Remove from list**.
 
-This is in the webmail. On phones the colleagues' busy times show when you invite them.
+This is in the webmail. On iPhone, iPad and Mac the colleagues' busy times show when you invite them.
 
 ## Part 2. The address book: colleagues and groups
 
@@ -373,6 +374,9 @@ server `mail.<main domain>`).
 | Groups as participants | yes | no | no | no |
 | Colleagues address book | yes | yes (people) | yes (people) | yes (people) |
 | Suggest colleagues as attendees | yes | from the contacts | yes | from the contacts |
+| A colleague's busy times on the grid | yes | no | no | no |
+| Each calendar's "Count in my busy time" switch (set in the webmail, counts everywhere) | yes | no | no | no |
+| Colleagues' phone numbers | yes | yes | yes | yes |
 
 Outlook for Windows has no CalDAV: use the webmail, or Thunderbird.
 
@@ -391,9 +395,10 @@ Outlook for Windows has no CalDAV: use the webmail, or Thunderbird.
 Everyone of the domain sees everyone's busy and free times, without titles: in **Find availability...**, on the
 grid (see [A colleague's busy times](#10-a-colleagues-busy-times)) and on Apple devices.
 
-**Count in my busy time.** Your busy times come from your calendars that have this switch on, in the calendar's
-properties (on by default, for calendars made on a phone too). Switch it off for a calendar that isn't your time,
-for example the team's vacations or birthdays. A single event can be marked free as well (**Show as**).
+**Count in my busy time.** Each of your calendars has this switch, in its properties (on by default, for
+calendars made on a phone too): your busy times come from the calendars that have it on. Switch it off for a
+calendar that isn't your time, for example the team's vacations or birthdays. A single event can be marked free as
+well (**Show me as**).
 
 ### Letters with people outside
 
@@ -477,9 +482,10 @@ recipient in the domain aren't shown as groups.
 
 ### Switching letters into the calendar off
 
-Letters of people outside go into the calendar by themselves (see [Letters with people outside](#letters-with-people-outside)).
-The settings are in `/mnt/mailserver/etc/calendar/custom.ini`, read at every delivery: a change works at once,
-without a restart, and upgrades keep the file.
+Letters of people outside go into the calendar by themselves
+(see [Letters with people outside](#letters-with-people-outside)). The settings are in
+`/mnt/mailserver/etc/calendar/custom.ini`, read at every delivery: a change works at once, without a restart, and
+upgrades keep the file.
 
 ```ini
 ; invitations of people outside into the calendar: all, known (people the user wrote to
@@ -514,7 +520,8 @@ In `/mnt/mailserver/etc/roundcube/custom.inc.php`:
 $config['plugins'] = array_values(array_diff($config['plugins'], ['calendar']));
 ```
 
-The webmail no longer shows the calendar. Phones keep working with the server; the calendars stay where they are.
+The webmail no longer shows the calendar. Phones keep working with the server; the calendars stay where they are,
+and invitations from outside still go into them.
 
 ### A user can't sign in any more
 
@@ -539,5 +546,6 @@ The calendar server writes its own logs in `/var/www/dav/logs/`:
 | `auth.log` | failed sign-ins of programs and phones (fail2ban reads it) |
 | `imip.log` | letters about meetings: sent to people outside, and those received and what was done with them |
 | `meetings.log` | meetings the server changed: answers set back to "waiting" after a new time, the organizer changed for a calendar's owner |
+| `errors.log` | PHP errors of the calendar server (made at the first one) |
 
 Errors of the webmail's calendar are in the webmail's log, `/var/www/webmail/logs/errors.log`.
