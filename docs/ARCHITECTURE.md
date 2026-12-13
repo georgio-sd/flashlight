@@ -542,7 +542,9 @@ flowchart LR
   assistant's work): the owner is the organizer, the user is `SENT-BY`, and the answers come back to the owner.
   People outside get letters (iMIP): the webmail sends its own, and the server sends those of changes made in
   programs and phones, through port 587 with the user's own sign-in, as any letter of the user
-  (`logs/imip.log`).
+  (`logs/imip.log`). Outlook with CalDav Synchronizer sends its own letters and marks the people of its meetings
+  `SCHEDULE-AGENT=CLIENT`; for requests with its User-Agent the server drops the mark for the people of the
+  owner's domain, so colleagues are scheduled by the server and people outside get only Outlook's letters.
 - **Busy times.** `/dav/freebusy/<address>.ifb` gives a person's busy times, without titles, to people of the same
   domain: from their own calendars whose `schedule-calendar-transp` is `opaque` (the webmail's "Count in my busy
   time", on by default), not from calendars shared with them; events marked free and cancelled ones don't count.

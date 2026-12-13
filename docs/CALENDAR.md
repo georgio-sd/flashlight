@@ -361,25 +361,65 @@ System Settings → **Internet Accounts** → Add Account → Add Other Account 
 **CardDAV account**. Account type **Automatic**, with your e-mail address and password (or **Manual**, with the
 server `mail.<main domain>`).
 
+### Outlook for Windows
+
+The desktop Outlook of Microsoft Office or Microsoft 365 for Windows ("Outlook (classic)" in the Start menu;
+Outlook 2013 to 2021 and Microsoft 365) takes calendars and contacts through a free add-in, **CalDav
+Synchronizer**. The new Outlook for Windows, Outlook on the web, Outlook for Mac and the Outlook phone apps can't
+take it: use the webmail, or the calendars and contacts of the system (see above).
+
+1. **The mailbox.** File → **Add Account**, with the e-mail address and the password. For an address of the
+   server's main domain Outlook finds the server by itself; for another domain of the server choose **Advanced
+   options → Let me set up my account manually → IMAP** and enter the server `mail.<main domain>` (see
+   [Mail programs](INSTALL.md#mail-programs)).
+2. **The add-in.** Close Outlook. Download CalDav Synchronizer
+   (https://github.com/aluxnimm/outlookcaldavsynchronizer/releases), unpack it and start **setup.exe**. Outlook
+   gets a **CalDav Synchronizer** tab.
+3. **The calendar.** On that tab: **Synchronization Profiles** → **+** → **Generic CalDAV/CardDAV**, then:
+   - **Outlook folder:** the calendar of your mailbox ("Calendar (This computer only)");
+   - **Synchronize items immediately after change:** off (see below);
+   - **DAV URL** `https://mail.<main domain>/dav/`, **Username** and **Email address** your e-mail address,
+     **Use IMAP/POP3 account password** on;
+   - **Show Advanced Settings:** **Use WebDAV collection sync** on, **Synchronization interval** 5 minutes;
+   - **Test or discover settings**, and choose your calendar;
+   - **Event Mapping Configuration** (under the profile on the left): **Use GlobalAppointmentID for UID
+     attribute** on; keep **Set SCHEDULE-AGENT=CLIENT** on (the default).
+4. **Colleagues.** In Outlook's contacts, make a folder for them (right-click **Contacts** → **New Folder**), and a
+   second profile for it: the same server settings, but **Use WebDAV collection sync** off, choose **Colleagues**,
+   and **Synchronization mode: Outlook ← Server (Replicate)** (the book can only be read).
+
+A calendar shown to you is one more profile, with a calendar folder of its own.
+
+What to know:
+
+- **Meetings.** Outlook sends the letters of its meetings itself: invitations, changes, cancellations and
+  answers. People outside get one letter, from Outlook. Colleagues get it too, and the server puts the meeting
+  into their calendars at once, as for meetings of the webmail.
+- **A changed meeting.** When you move a meeting, Outlook asks whether to send an update: choose it, and press
+  **Send Update** in the meeting that opens. Keep "Synchronize items immediately after change" off: with it on,
+  the add-in rewrites the meeting while Outlook prepares the letter, and no letter goes out. The change reaches the
+  server at the next sync.
+- **Answers.** Outlook's **Tracking** shows an answer once Outlook has read the answer letter in the Inbox; the
+  webmail and phones show it at once.
+- **Busy times.** Outlook doesn't show colleagues' busy times from the server: use the webmail.
+
 ### What works where
 
-| | Webmail | Android | iPhone, iPad | Thunderbird, Mac |
-|---|---|---|---|---|
-| Events, reminders | yes | yes | yes | yes |
-| Invite colleagues and people outside | yes | yes | yes | yes |
-| Answer invitations | yes | yes | yes | yes |
-| Calendars shown to you | yes | yes | yes | yes |
-| Share your calendar with colleagues | yes | no | no | no |
-| Mark an event private or confidential | yes | private only | no (keeps the mark) | depends on the program |
-| Groups as participants | yes | no | no | no |
-| Colleagues address book | yes | yes (people) | yes (people) | yes (people) |
-| Suggest colleagues as attendees | yes | from the contacts | yes | from the contacts |
-| A colleague's busy times on the grid | yes | no | no | no |
-| Set a calendar's "Count in my busy time" | yes | no | no | no |
-| Enter your phone numbers | yes | no | no | no |
-| See colleagues' phone numbers | yes | yes | yes | yes |
-
-Outlook for Windows has no CalDAV: use the webmail, or Thunderbird.
+| | Webmail | Android | iPhone, iPad | Thunderbird, Mac | Outlook (classic) |
+|---|---|---|---|---|---|
+| Events, reminders | yes | yes | yes | yes | yes |
+| Invite colleagues and people outside | yes | yes | yes | yes | yes |
+| Answer invitations | yes | yes | yes | yes | yes |
+| Calendars shown to you | yes | yes | yes | yes | yes (a profile each) |
+| Share your calendar with colleagues | yes | no | no | no | no |
+| Mark an event private or confidential | yes | private only | no (keeps the mark) | depends on the program | private only |
+| Groups as participants | yes | no | no | no | no |
+| Colleagues address book | yes | yes (people) | yes (people) | yes (people) | yes (people) |
+| Suggest colleagues as attendees | yes | from the contacts | yes | from the contacts | from the contacts |
+| A colleague's busy times on the grid | yes | no | no | no | no |
+| Set a calendar's "Count in my busy time" | yes | no | no | no | no |
+| Enter your phone numbers | yes | no | no | no | no |
+| See colleagues' phone numbers | yes | yes | yes | yes | yes |
 
 ## Part 4. Reference
 

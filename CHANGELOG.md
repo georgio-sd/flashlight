@@ -27,7 +27,8 @@ folder is frozen.
 ### Added
 
 - Calendars and contacts (BETA), guide: [docs/CALENDAR.md](docs/CALENDAR.md). A calendar in the webmail, and
-  CalDAV and CardDAV for phones and computers (iPhone, iPad, Android with DAVx5, Thunderbird, Mac):
+  CalDAV and CardDAV for phones and computers (iPhone, iPad, Android with DAVx5, Thunderbird, Mac, classic
+  Outlook for Windows with the free CalDav Synchronizer add-in):
   - meetings with invitations and answers by mail, with colleagues and people outside;
   - a calendar shown to colleagues to read, or to read and change: an assistant makes meetings in the manager's
     calendar in the manager's name, and answers invitations for them;
