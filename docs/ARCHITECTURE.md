@@ -492,7 +492,9 @@ with an `ALERT` line in the event log. The limits can be changed by the admin
 
 ## Calendars and contacts
 
-Calendars and contacts are always on (BETA). How people use them: [CALENDAR](CALENDAR.md).
+Calendars and contacts are always on in the server (BETA); the admin can hide the webmail's calendar
+([how](CALENDAR.md#turning-the-calendar-off)), and phones and programs keep using the server. How people use them:
+[CALENDAR](CALENDAR.md).
 
 ```mermaid
 flowchart LR
@@ -514,6 +516,12 @@ flowchart LR
 - **Data.** Calendars, events and sharing are in the `caldav` database; the plugins' own tables (their cache of
   the events, for example) in Roundcube's. The programs come from the release at every install and hold no user
   data. A user's calendar is made at their first sign-in, or when they are first invited or shown a calendar.
+- **Names.** A calendar without a name of its own (the user's first one, `calendars/<address>/default`, and a
+  shared calendar the user didn't rename) is named when it is shown, from PostfixAdmin's name of its owner, so a
+  changed name shows at once: the owner's first calendar is "Name", in the owner's own list; a calendar shared
+  with the user is "Name (address): calendar" in the webmail ("Name (address)" for the owner's first one) and
+  "Name (user@): calendar" on phones. The webmail lists the user's main calendar first
+  (`kolab_dav_default_folder_regex`), then their other ones, then other people's by owner.
 - **Sign-in.** The mail address and mail password, checked by Dovecot (an IMAP login on 127.0.0.1, with the
   client's real address, see [Security](#security)). A good check is remembered for 10 minutes (as an HMAC, never
   the password), so phones that sync often don't log in to Dovecot every time. A failed one is written to
@@ -540,9 +548,10 @@ flowchart LR
   Sieve script, `sieve_before2`, with a key made at every boot). The server takes it into the calendar only if
   it is genuine: received by this server's Postfix from another server (not sent by a user of the server), with
   Rspamd's (or, without the spam filter, OpenDKIM's) DMARC or DKIM check passed for the sender's domain. What
-  it takes is the admin's choice (`etc/calendar/custom.ini`): answers to the user's meetings (`answers_from_outside`,
-  `yes` by default) and invitations (`invitations_from_outside`: `all`, `known` by default, or `no`; `known` is
-  from people the user wrote to, has in contacts or has a meeting with). The letter is always delivered too.
+  it takes is the admin's choice (`etc/calendar/custom.ini`): answers to the user's meetings
+  (`answers_from_outside`, `yes` by default) and invitations (`invitations_from_outside`: `all`, `known` by
+  default, or `no`; `known` is from people the user wrote to, has in contacts or has a meeting with). The letter
+  is always delivered too.
 - **Colleagues.** The webmail's address book "Colleagues" and the programs' read-only CardDAV book
   "Colleagues (*domain*)" list the active mailboxes of the user's own domain, with the names from PostfixAdmin
   and the phone numbers users give themselves (webmail: Settings → Preferences → Phone numbers; table
@@ -552,6 +561,9 @@ flowchart LR
   extension after a pause (`,`).
 - **Logs** in `/var/www/dav/logs/`: `auth.log` (failed sign-ins), `imip.log` (letters sent and taken),
   `meetings.log` (meetings the server corrected), `errors.log` (PHP errors).
+- **Deleted mailboxes.** `calendar-cleanup` (run by `mailbox-cleanup`) deletes their calendars, other people's
+  access to them and the webmail's cache of them, keeping each calendar with events in the trash as an `.ics`
+  file.
 
 ## DNS and certificates
 
