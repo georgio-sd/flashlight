@@ -14,14 +14,13 @@ and stays:
 | Kept as it is | Replaced by the new release |
 |---|---|
 | Mail, mailboxes, aliases, domains | The instance itself: OS, packages, programs |
-| MariaDB databases (PostfixAdmin, Roundcube, phpMyAdmin) | Flashlight's own config files (Postfix, Dovecot, Apache, OpenDKIM, Rspamd, fail2ban, the web applications) |
+| MariaDB databases (PostfixAdmin, Roundcube, phpMyAdmin, the calendars: `caldav`, the mail storage statistics: `flashlight`) | Flashlight's own config files (Postfix, Dovecot, Apache, OpenDKIM, Rspamd, fail2ban, the web applications) |
 | Certificates, DKIM keys, passwords (`/mnt/mailserver/root`) | The web applications (Roundcube, PostfixAdmin, phpMyAdmin), when the release brings newer versions: updated by their own upgrade steps, after a backup |
 | **Your own settings files for every program**, which upgrades never change (`/mnt/mailserver/etc`, listed in [Customizing the server](INSTALL.md#customizing-the-server)) | Flashlight's scripts (`/mnt/mailserver/automation`) and its block in the same crontab (`# Flashlight begin` ... `# Flashlight end`) |
 | Your own lines in the crontab (`/mnt/mailserver/etc/crontab`, outside Flashlight's block) | The admin site's start page and its Mail storage statistics page |
 | The spam filter's learning, its web interface settings, statistics and the whitelist of partner domains (`/mnt/mailserver/valkey`, `/mnt/mailserver/rspamd`) | |
-| The mail storage statistics and their history (database `flashlight`) | |
 | The event log, install logs, database dumps and upgrade backups (`/mnt/mailserver/log`, `/mnt/mailserver/backup`) | |
-| The mail of deleted mailboxes, for its 30 days (`/mnt/mailserver/mail/.deleted`) | |
+| The mail of deleted mailboxes, for its 30 days (`/mnt/mailserver/mail/.deleted`) | The calendar's programs (Kolab's plugins for the webmail, the CalDAV and CardDAV server): at every install, they hold no data |
 
 Everything in the left column is what this guide calls **the data**: it lives on EFS and outlives every
 instance. The `flashlight=` line of `/mnt/mailserver/versions` records which release the data belong to. Some
@@ -95,8 +94,8 @@ READY    installed and rebooted, services up
 
 The `UPGRADE data` lines are about [the data](#what-an-upgrade-changes): the release they belong to, each
 release's change to them (`step`), and the release they are at now. A release that doesn't change the data has
-no `step` line. `/mnt/mailserver/versions` now shows the new release. Then send a test message and log in to
-webmail.
+no `step` line. `/mnt/mailserver/versions` now shows the new release. Then send a test message, log in to
+webmail and open the calendar.
 
 ## What happens on the server
 
