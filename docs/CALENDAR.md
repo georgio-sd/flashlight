@@ -388,13 +388,16 @@ take it: use the webmail, or the calendars and contacts of the system (see above
    second profile for it: the same server settings, but **Use WebDAV collection sync** off, choose **Colleagues**,
    and **Synchronization mode: Outlook ← Server (Replicate)** (the book can only be read).
 
-A calendar shown to you is one more profile, with a calendar folder of its own.
+A calendar shown to you is one more profile, with a calendar folder of its own (**Add multiple profiles**, the
+second button in the profiles window, makes the profiles of all your calendars at once). When a calendar is
+no longer shown to you, its profile fails to sync: delete it.
 
 What to know:
 
 - **Meetings.** Outlook sends the letters of its meetings itself: invitations, changes, cancellations and
   answers. People outside get one letter, from Outlook. Colleagues get it too, and the server puts the meeting
-  into their calendars at once, as for meetings of the webmail.
+  into their calendars at once, as for meetings of the webmail. An invitation from a colleague is one meeting in
+  Outlook, and your answer reaches the organizer's meeting at the next sync.
 - **A changed meeting.** When you move a meeting, Outlook asks whether to send an update: choose it, and press
   **Send Update** in the meeting that opens. Keep "Synchronize items immediately after change" off: with it on,
   the add-in rewrites the meeting while Outlook prepares the letter, and no letter goes out. The change reaches the
@@ -412,7 +415,7 @@ What to know:
 | Answer invitations | yes | yes | yes | yes | yes |
 | Calendars shown to you | yes | yes | yes | yes | yes (a profile each) |
 | Share your calendar with colleagues | yes | no | no | no | no |
-| Mark an event private or confidential | yes | private only | no (keeps the mark) | depends on the program | private only |
+| Mark an event private or confidential | yes | private only | no (keeps the mark) | depends on the program | yes (Private; Confidential in Properties) |
 | Groups as participants | yes | no | no | no | no |
 | Colleagues address book | yes | yes (people) | yes (people) | yes (people) | yes (people) |
 | Suggest colleagues as attendees | yes | from the contacts | yes | from the contacts | from the contacts |
