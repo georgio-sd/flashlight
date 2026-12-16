@@ -105,13 +105,16 @@ associations, SNS subscriptions), short-lived Spot requests, and the network obj
      a stage 2 update to it always replaces the instance);
    - associates the Elastic IP;
    - writes its own flag `flag-ec2id-<instance id>` on EFS, which makes any other running instance stop its
-     services (see [Only one instance](#only-one-instance));
+     services, and starts the install guard, which stops this install if another instance takes the EFS over
+     (see [Only one instance](#only-one-instance));
    - installs the packages (EPEL from the branch of this AlmaLinux minor release, a `WARN` if the pin fails;
      ClamAV also from the next branch, see [What it checks](#what-it-checks)), quiets known harmless
      warnings, closes the instance metadata to everyone but root and limits webmail's network access
      (nftables), creates swap and raises the inotify limit for IMAP IDLE;
    - starts MariaDB and, if the data are from an older release, backs them up and upgrades them (see
-     [UPGRADING](UPGRADING.md)); the upgrade stays open until READY;
+     [UPGRADING](UPGRADING.md)); the upgrade stays open until READY. An upgrade to this release that another
+     install left open (its instance was gone before READY: a Spot interruption, or another instance took the EFS
+     over) may have stopped halfway, so the data first go back to its backup, then are upgraded afresh;
      creates the database of the storage statistics where it is missing;
    - on existing data, updates a web application whose installed package (in `versions`) is older than the
      release's, with its own upgrade steps, a backup, and a restore on a failure;
@@ -210,6 +213,15 @@ locally (fail2ban, the virus scanner, Unbound); the event log gets this instance
 terminated soon after. If instead the newer instance is terminated first (its install failed and the update
 rolled back), this one takes over again: its flag, its services, the Elastic IP. The failed instance has brought
 an upgrade of the data back before that; if it couldn't, this one doesn't take over data of a newer release.
+
+An instance that is still installing is guarded the same way: from its flag on, a guard in `base.sh` checks it
+every 5 seconds. Two installs can meet when the old instance is replaced by its own group while a stack update
+installs the new one (a Spot interruption at that moment). The newer flag wins: the older install is stopped at
+once (`base.sh` with the command it runs, then what it started that writes to EFS; `STOP ... took over the EFS
+during this install`), and `install-finish` changes nothing more on EFS: no rollback, no retry, `FAILED another
+instance took over the EFS during this install`, FAILURE to a stack operation. The instance stays idle until it is
+terminated. The newer install goes on alone; if it finds an upgrade left open by the stopped one, it undoes it
+first (above).
 
 ### The event log
 

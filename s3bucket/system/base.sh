@@ -174,6 +174,26 @@ echo "$EIP_ID" > /usr/local/etc/eip-allocation-id
 # Writing this instance's EFS flag makes the instance that runs now stop its services (double-inst-prot).
 rm -f /mnt/mailserver/flag-ec2id-*
 printf "Do not delete this file" > /mnt/mailserver/flag-ec2id-$instid
+# (install-finish and upgrade-data rollback: this instance wrote its flag, so a missing one means another instance
+# took the EFS over)
+touch /usr/local/etc/efs-flag-written
+#
+# Install guard. While the install runs, another instance may take the EFS over (its flag replaces this one's): an
+# Auto Scaling replacement started during a stack update, for example. Two installs on one EFS break each other (two
+# MariaDB servers on one database), so this install stops at once: base.sh ends with the command it runs, then
+# what it started that writes to the EFS is stopped. install-finish then sees the lost flag and changes nothing
+# more on EFS. The guard ends with base.sh (double-inst-prot watches after the reboot). setsid: the guard has its
+# own process group, base.sh shares its group with the timeout of UserData.
+setsid bash -c '
+  while sleep 5; do
+    kill -0 $0 2> /dev/null || exit 0
+    [ -f /mnt/mailserver/flag-ec2id-$1 ] && continue
+    kill -TERM -- -$(ps -o pgid= -p $0 | tr -d " ")
+    systemctl stop mariadb postfix dovecot httpd php-fpm opendkim valkey rspamd clamav-freshclam 2> /dev/null
+    taker=$(find /mnt/mailserver -maxdepth 1 -name "flag-ec2id-*" -printf "%f" -quit)
+    /usr/local/sbin/instance-log STOP "instance ${taker#flag-ec2id-} took over the EFS during this install: install stopped"
+    exit 0
+  done' $$ $instid < /dev/null > /dev/null 2>&1 &
 # vmail: all mailboxes
 groupadd -g 5000 vmail
 useradd -M -d /mnt/mailserver/mail -g 5000 -u 5000 -s /sbin/nologin vmail

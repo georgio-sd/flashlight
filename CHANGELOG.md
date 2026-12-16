@@ -71,6 +71,11 @@ folder is frozen.
 
 ### Fixed
 
+- Two installs on the mail storage at once no longer break each other. When the old server is replaced (a Spot
+  interruption) while a stack update installs the new one, the older install now stops as soon as the newer one
+  takes the mail storage over, and leaves the data to it; before, both went on, ran two databases on the same
+  files, and an upgrade could end with data that had to be restored by hand. An upgrade that an interrupted
+  install left unfinished is now undone first and then made afresh.
 - One user's wrong password no longer slows down sign-in to the webmail for everyone: the mail server delayed
   all sign-ins coming through the webmail after a few failures. fail2ban now sees the real address of each
   webmail sign-in.

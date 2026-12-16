@@ -276,6 +276,24 @@ case "$1" in
       exit 1
     fi ;;
   run)
+    # An upgrade to this release that another install started and didn't finish (its instance was stopped by a Spot
+    # interruption, or by another instance taking the EFS over): it may have stopped in the middle of a step, and its
+    # backup is the last state known to be whole. The data go back to it first, and this install upgrades them
+    # afresh. (image= and os= are this instance's, set before)
+    pending=$(get upgrade_pending)
+    if [[ "$pending" == backup/upgrade-*-$this_release-* ]]; then
+      dir=$efs/$pending
+      image=$(get image) os=$(get os)
+      instance-log UPGRADE "an unfinished upgrade to $this_release ($pending): the data go back to its backup first"
+      if ! restore $dir; then
+        note $dir "an install found this upgrade unfinished, and restoring this backup failed: restore it by hand"
+        instance-log FAILED "the unfinished upgrade couldn't be undone: restore $pending by hand (docs/UPGRADING.md)"
+        exit 1
+      fi
+      set_value image "$image"; set_value os "$os"
+      note $dir "an install found this upgrade unfinished; the data were restored from this backup, failed/ is what it left"
+      instance-log UPGRADE "data back at Flashlight $(get flashlight); upgrading afresh"
+    fi
     data=$(get flashlight)
     [ "$data" = "$this_release" ] && exit 0
     # the steps from the data's release up to this one
@@ -333,6 +351,13 @@ case "$1" in
     [ -n "$pending" ] || exit 0
     # only an upgrade to this release (one left open by an attempt at another release isn't this installer's to undo)
     [[ "$pending" == backup/upgrade-*-$this_release-* ]] || exit 0
+    # only while the EFS is this instance's (after base.sh wrote its flag): one that another instance took over is
+    # the other install's to finish or undo
+    id=$(imds instance-id)
+    if [ -f /usr/local/etc/efs-flag-written ] && [ ! -f $efs/flag-ec2id-$id ]; then
+      instance-log UPGRADE "the install failed, but another instance has the EFS now: its data are left to it ($pending)"
+      exit 0
+    fi
     dir=$efs/$pending
     from=$(sed -n 's/^flashlight=//p' $dir/versions 2> /dev/null)
     instance-log UPGRADE "the install failed: the data go back to Flashlight ${from:-?} from $pending"
