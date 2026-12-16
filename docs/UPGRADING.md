@@ -175,6 +175,7 @@ ended (finished, or failed and rolled back), and what was packed later. Read it 
 | File | What it is |
 |---|---|
 | `files.tar.gz`, `db-*.sql.gz`, `users.sql.gz`, `versions` | The data before the upgrade: the `etc`, `www`, `root` and `automation` folders, the databases, MariaDB's users and the release of the data |
+| `owners` | The owners of the spam filter's and antivirus's folders (`valkey/`, `rspamd/`, `clamav/`) before the upgrade, given back if it fails |
 | `db-<database>.sql.gz`, `old.tar.gz` | The web application before its update: its database and its folder |
 | `upgrade-<from>-<to>.sh` | The data change of a release, kept where it ran |
 | `install.log` | The install log of an attempt that failed |

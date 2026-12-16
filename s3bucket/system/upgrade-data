@@ -77,8 +77,10 @@ made_backup() { echo "$1" >> $made; }
 
 # dump FILE.sql.gz OPTIONS...: a compressed dump; fails if mariadb-dump fails, not only gzip
 dump() { local out=$1; shift; ( set -o pipefail; mariadb-dump -u root "$@" | gzip > $out ); }
-# load FILE: a dump into MariaDB (.sql.gz; .sql in backups made before 1.3)
-load() { ( set -o pipefail; case $1 in *.gz) gunzip -c $1 ;; *) cat $1 ;; esac | mariadb -u root ); }
+# cat_dump FILE: the text of a dump (.sql.gz; .sql in backups made before 1.3)
+cat_dump() { case $1 in *.gz) gunzip -c $1 ;; *) cat $1 ;; esac; }
+# load FILE: a dump into MariaDB
+load() { ( set -o pipefail; cat_dump $1 | mariadb -u root ); }
 
 # Backup of everything a migration may change (mail itself is never changed by migrations)
 backup() {
@@ -95,24 +97,38 @@ backup() {
     --exclude=www/webmail/temp --exclude=www/webmail/logs --exclude=www/admin/phpmyadmin/tmp \
     --exclude=www/admin/padmin/templates_c --exclude=www/dav/logs \
     etc www root automation || return 1
-  tar tzf $dir/files.tar.gz > /dev/null
+  tar tzf $dir/files.tar.gz > /dev/null || return 1
+  # the owners of the services' own folders (not in files.tar.gz), for restore: up to 1.3 their users got their IDs
+  # from the packages, and 1.4 gives them fixed ones (base.sh), so an older instance that resumes after a failed
+  # upgrade needs its own owners back
+  for d in valkey rspamd clamav; do
+    [ ! -d $efs/$d ] || stat -c "%u:%g $d" $efs/$d
+  done > $dir/owners
 }
 
 # Back to the state of the backup. The failed state is kept next to the backup for diagnosis (a database made after
 # the backup as a dump there). The release in versions goes back last, only if all the rest worked: data restored
 # in part still belong to the new release, so an older instance doesn't take them over.
 restore() {
-  local dir=$1 sql db dbs d rc=0
-  mkdir -p $dir/failed $dir/restored && tar xzf $dir/files.tar.gz -C $dir/restored || return 1
+  local dir=$1 sql db dbs d users keep u rc=0
+  # (--numeric-owner: the owners as they were, not mapped by name to this instance's users)
+  mkdir -p $dir/failed $dir/restored && tar xzf $dir/files.tar.gz --numeric-owner -C $dir/restored || return 1
   for d in etc www root automation; do
     if [ -e $efs/$d ]; then mv $efs/$d $dir/failed/$d || return 1; fi
     mv $dir/restored/$d $efs/$d || return 1
   done
   rmdir $dir/restored
-  # the folders that were not in the backup (temporary files, logs) go back where they were
+  # the folders that were not in the backup (temporary files, logs) go back where they were, if the restored data
+  # have their parent (not www/dav/logs into data older than the calendar)
   for d in www/webmail/temp www/webmail/logs www/admin/phpmyadmin/tmp www/admin/padmin/templates_c www/dav/logs; do
-    [ -e $dir/failed/$d ] && [ ! -e $efs/$d ] && mv $dir/failed/$d $efs/$d
+    [ -e $dir/failed/$d ] && [ ! -e $efs/$d ] && [ -d $efs/${d%/*} ] && mv $dir/failed/$d $efs/$d
   done
+  # the services' own folders back to the owners they had (the failed install gave them its users)
+  if [ -f $dir/owners ]; then
+    while read -r owner d; do
+      [ -d $efs/$d ] && { chown -R $owner $efs/$d || rc=1; }
+    done < $dir/owners
+  fi
   dbs=$(mariadb -N -B -u root -e 'SHOW DATABASES') || return 1
   for db in $(grep -vxE 'information_schema|performance_schema|mysql|sys' <<< "$dbs"); do
     [ -f $dir/db-$db.sql.gz ] || [ -f $dir/db-$db.sql ] && continue
@@ -124,7 +140,20 @@ restore() {
     db=${sql##*/db-}; db=${db%.gz}; db=${db%.sql}
     { mariadb -u root -e "DROP DATABASE IF EXISTS \`$db\`" && load $sql; } || rc=1
   done
-  if [ -f $dir/users.sql.gz ]; then load $dir/users.sql.gz; else load $dir/users.sql; fi || rc=1
+  if [ -f $dir/users.sql.gz ]; then users=$dir/users.sql.gz; else users=$dir/users.sql; fi
+  # MariaDB's users as in the backup: a user the failed install made goes, with its privileges (they may name tables
+  # the restored databases don't have, and the next upgrade backup would carry them); also the dump's own role, in
+  # case a load stopped halfway. Only when the backup's list could be read (it always has root).
+  keep=$(cat_dump $users | sed -n 's/^CREATE USER IF NOT EXISTS \(`[^`]*`@`[^`]*`\).*/\1/p')
+  if grep -qxF '`root`@`localhost`' <<< "$keep"; then
+    for u in $(mariadb -N -B -u root -e "SELECT CONCAT('\`', user, '\`@\`', host, '\`') FROM mysql.user WHERE is_role = 'N'"); do
+      grep -qxF "$u" <<< "$keep" || mariadb -u root -e "DROP USER $u" || rc=1
+    done
+    mariadb -u root -e 'DROP ROLE IF EXISTS mariadb_dump_import_role' || rc=1
+  else
+    rc=1
+  fi
+  load $users || rc=1
   [ $rc = 0 ] && cp -p $dir/versions $file
 }
 

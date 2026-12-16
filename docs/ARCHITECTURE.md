@@ -260,6 +260,20 @@ The file isn't rotated: a server in normal use adds about 30 KB a month.
 | `versions` | The Flashlight release of the data, and what the last instance ran: its image and OS, the web applications, and the packages that work with the data (MariaDB, Dovecot, Rspamd, Valkey) |
 | `flag`, `flag-ec2id-<id>` | The first install is done; the instance that owns the EFS now |
 
+EFS keeps file owners as numbers, so every user that owns files on it has the same ID on every instance of every
+release: Flashlight makes these users with fixed IDs before installing any package, and the packages keep them.
+
+| User | ID | Owns on EFS |
+|---|---|---|
+| `vmail` | 5000 | `mail/` |
+| `webmail` | 5001 | Roundcube's `temp/` and `logs/`, the group of its config |
+| `dav` | 5002 | `www/dav/logs/`, the group of `etc/calendar/custom.ini` |
+| `opendkim` | 5003 | the group of `etc/postfix/dkim/` |
+| `valkey` | 5004 | `valkey/` |
+| `_rspamd` | 5005 | `rspamd/` |
+| `clamupdate` | 5006 | `clamav/` |
+| `mysql`, `postfix`, `apache` | 27, 89, 48 | `mysql/`; `spool/postfix/`; PostfixAdmin's and phpMyAdmin's cache folders (AlmaLinux's own fixed IDs) |
+
 The file system outlives the stack (`DeletionPolicy: RetainExceptOnCreate`): deleting the stage 2 stack leaves it
 in the account, to be deleted by hand; its name (`<stack>-Flashlight`) tells whose it is. EFS is encrypted at
 rest, and the instance mounts it over TLS. With MailStorageLifecyclePolicy, files not read for a while move to

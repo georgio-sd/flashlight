@@ -161,18 +161,40 @@ done
 # kept for services-shutdown, which takes the address back if a newer instance fails and is terminated
 echo "$EIP_ID" > /usr/local/etc/eip-allocation-id
 #
-# Creating directories, the vmail user (owner of all mailboxes), the webmail user (Roundcube's PHP-FPM pool) and
-# the dav user (the CalDAV server's PHP-FPM pool).
-# Their IDs are fixed: EFS keeps file owners as numbers, which every new instance must map to the same users.
+# Creating directories and the users that own files on EFS.
+# Their IDs are fixed: EFS keeps file owners as numbers, which every instance of every release must map to the same
+# users (an instance of another release resumes on the same EFS after a failed upgrade). Packages and the image take
+# system IDs one after another from 999 down, so their numbers move whenever a package or the image adds a user;
+# ours are in 5000+, which no package, image or person gets. A new user that owns files on EFS gets the next number
+# here, kept for good; all are made on every instance, whatever is installed (a user without files costs nothing).
+# Users that own nothing on EFS (unbound, dovenull, olefy, clamscan...) keep the package's number: each instance is
+# installed from scratch. mysql, postfix, apache and dovecot have the distribution's own fixed IDs (27, 89, 48, 97).
+# The packages' users are made as the packages define them; the packages then keep them (systemd-sysusers and
+# rspamd's useradd skip a user that exists).
 # Writing this instance's EFS flag makes the instance that runs now stop its services (double-inst-prot).
 rm -f /mnt/mailserver/flag-ec2id-*
 printf "Do not delete this file" > /mnt/mailserver/flag-ec2id-$instid
+# vmail: all mailboxes
 groupadd -g 5000 vmail
 useradd -M -d /mnt/mailserver/mail -g 5000 -u 5000 -s /sbin/nologin vmail
+# webmail: Roundcube's PHP-FPM pool
 groupadd -g 5001 webmail
 useradd -M -d /nonexistent -g 5001 -u 5001 -s /sbin/nologin webmail
+# dav: the CalDAV server's PHP-FPM pool
 groupadd -g 5002 dav
 useradd -M -d /nonexistent -g 5002 -u 5002 -s /sbin/nologin dav
+# opendkim: the DKIM keys (its group; the package adds it to the mail group)
+groupadd -g 5003 opendkim
+useradd -M -d /run/opendkim -g 5003 -u 5003 -s /sbin/nologin -c 'OpenDKIM Milter' opendkim
+# valkey: Rspamd's learning (/mnt/mailserver/valkey)
+groupadd -g 5004 valkey
+useradd -M -d /dev/null -g 5004 -u 5004 -s /sbin/nologin -c 'Valkey Database Server' valkey
+# _rspamd: Rspamd's settings and statistics (/mnt/mailserver/rspamd)
+groupadd -g 5005 _rspamd
+useradd -M -d /var/lib/rspamd -g 5005 -u 5005 -s /bin/false -c 'Rspamd user' _rspamd
+# clamupdate: ClamAV's signatures (/mnt/mailserver/clamav; the package adds it to virusgroup)
+groupadd -g 5006 clamupdate
+useradd -M -d /var/lib/clamav -g 5006 -u 5006 -s /sbin/nologin -c 'Clamav database update user' clamupdate
 if [ ! -f $flag ]; then
   mkdir /mnt/mailserver/root /mnt/mailserver/automation /mnt/mailserver/log /mnt/mailserver/backup
   mkdir /mnt/mailserver/www /mnt/mailserver/etc /mnt/mailserver/mail

@@ -68,8 +68,17 @@ Mail (`/mnt/mailserver/mail`) and the mail queue are never changed by a migratio
 upgrade backup.
 
 EFS keeps file owners as numbers, so a user that owns files there has a fixed ID, made by `base.sh` on every
-new instance: `vmail` 5000 (mail), `webmail` 5001 (Roundcube's `temp/` and `logs/`). A new one takes the next
-number.
+new instance before any package is installed, whatever the stack's parameters: `vmail` 5000, `webmail` 5001,
+`dav` 5002, `opendkim` 5003, `valkey` 5004, `_rspamd` 5005, `clamupdate` 5006 (what each owns:
+[ARCHITECTURE](ARCHITECTURE.md#data-on-efs)). Packages and the image hand out system IDs one after another from 999
+down, so their numbers move whenever a package or the image adds a user, or the install order changes (the
+1.4 install gave the OpenDKIM, Valkey, Rspamd and ClamAV users other numbers than 1.3); 5000 and up is never
+handed out. **A new user that owns anything on EFS takes the next
+number in `base.sh`, made as its package defines it, and keeps it for good**; a number stays taken even if its
+program is no longer installed. Users that own nothing on EFS keep the package's number: each instance is
+installed from scratch. Up to 1.3 the package users had the packages' numbers; the upgrade backup records the
+owners of `valkey/`, `rspamd/` and `clamav/` (`owners`), and a rollback gives them back, so a 1.3 instance can
+resume after a failed upgrade to 1.4 or later.
 
 ### Secrets
 
@@ -310,8 +319,10 @@ The release fixes what was done on `develop` and builds the bridge from the prev
     is tested on the instance with `MIGRATIONS_DIR`, `RELEASES` and `THIS_RELEASE`, which `upgrade-data` reads
     instead of its built-in values. When the rollback code (`upgrade-data rollback`, `install-finish`) changed,
     also make an upgrade fail after the data were upgraded (a failing command added to `base.sh` in the stand's
-    config bucket, then a missing service after the reboot): `data back at` in the event log, `versions` as before,
-    and the old instance resumes by itself on a stack update without maintenance mode.
+    config bucket, then a missing service after the reboot, one right after the other): `data back at` in the event
+    log, `versions` as before, the old instance resumes by itself on a stack update without maintenance mode, and
+    its services work (each takes its own folder on EFS). Two failures in a row matter: what the first one leaves
+    behind (a MariaDB user, for one) goes into the second one's backup.
 13. **Publish the files.** Make sure `vX.Y/packages/` holds exactly the release's packages: the ones it updates
     (steps 6 to 8) replaced, the old ones removed. Upload `s3bucket/` to
     `s3://flashlight-mail-server/vX.Y/` once more, keeping the layout, so the folder matches the release, and check
