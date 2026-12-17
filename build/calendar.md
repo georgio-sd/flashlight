@@ -3,16 +3,17 @@
 
 The webmail calendar is Kolab's Roundcube calendar plugin with a CalDAV server of Flashlight's own on SabreDAV.
 The mail server installs both from two prebuilt packages in the public bucket. Nothing in this file runs on the
-mail server. The build host only needs PHP, so use a temporary EC2 instance, or a stand's server as a normal user:
+mail server. The build host only needs PHP (with the xml, mbstring and zip extensions, which the mail server has
+too), so use a temporary EC2 instance, or a stand's server as a normal user:
 the script writes only to the folder it is given (the build changes nothing else there, except git, which is
 installed for it and removed after).
 
-Current build `fl14`, built 2026-12-12 on AlmaLinux 10.3 with PHP 8.3.37 and Composer 2.11.3:
+Current build `fl15`, built 2026-12-17 on AlmaLinux 10.3 with PHP 8.3.37 and Composer 2.11.3:
 
 | Package | Contents | SHA-256 |
 |---|---|---|
-| `roundcube-kolab-calendar-3.6.1-fl14.tar.gz` | Kolab's plugins calendar, libcalendaring and libkolab at release 3.6.1 (commit `ca804db0`) with our patches; their libraries in `libkolab/vendor/`, with libphonenumber for the phone numbers of the "Colleagues" address book (Roundcube loads them all); the compiled Elastic styles | `8e819bcdfc896d8a8a9ed4a552be2bbc69e9b39895201a1659b92f4d1bcd288c` |
-| `sabredav-4.7.1-fl14.tar.gz` | `vendor/` of the CalDAV server: SabreDAV 4.7.1 and its libraries | `630689d3ced3b578a07c56c3151ae0703f5438815f3f737757255af01689b5c8` |
+| `roundcube-kolab-calendar-3.6.1-fl15.tar.gz` | Kolab's plugins calendar, libcalendaring and libkolab at release 3.6.1 (commit `ca804db0`) with our patches; their libraries in `libkolab/vendor/`, with libphonenumber for the phone numbers of the "Colleagues" address book (Roundcube loads them all); the compiled Elastic styles | `90a06826fa3de153b96f15220d9afd13e8ac3a0de09f91b6549025df708d5892` |
+| `sabredav-4.7.1-fl15.tar.gz` | `vendor/` of the CalDAV server: SabreDAV 4.7.1 and its libraries | `630689d3ced3b578a07c56c3151ae0703f5438815f3f737757255af01689b5c8` |
 
 Published in `packages/` of the release folder (`s3://flashlight-mail-server/vX.Y/packages/`). A rebuild from the
 same files gives the same archives (fixed owners, order and times), so the checksums show that a package is the
@@ -47,9 +48,12 @@ one this folder describes.
     the day before and printing could take the week before. Now the date is taken as shown.
   - `08-php-warnings.patch`: PHP warnings in the webmail's log (`Undefined array key "role"`, `"status"`,
     `"comment"`, `"free_busy"`, `"_savemode"` and others) when answering an invitation, saving a meeting or opening
-    an answer letter: the plugins read fields an event or participant may not have. Now a missing field counts as
-    empty, as before but without the warning; an answer request without its list of participants no longer stops
-    with a fatal error.
+    an answer letter; `"_msguid"`, `"_mailbox"` and `"COUNT"` when a recurring event is changed for "this and all
+    future" (fields of Kolab's own IMAP storage, and the count of a series that ends on a date or never);
+    `Trying to access array offset on null` for the name of a calendar the server sent no properties for. The
+    plugins read fields an event, participant or calendar may not have. Now a missing field counts as empty, as
+    before but without the warning; an answer request without its list of participants no longer stops with a
+    fatal error.
   - `09-dav-file-names.patch`: the plugins took an event's file name on the server for its UID (Kolab's own
     comment: "for now we assume object's href is <calendar-href>/<uid>.ics") and wrote the file name into the
     event as its UID when saving it. A meeting the server delivers (`sabredav-<random>.ics`), or an event moved on
@@ -136,7 +140,7 @@ All three pin PHP 8.3 (`config.platform`), the server's PHP.
 ## Build (as a normal user)
 
 ```bash
-sudo dnf install -y git php-cli          # git only for the build: sudo dnf remove -y git after it
+sudo dnf install -y git php-cli php-xml php-mbstring php-pecl-zip   # git only for the build: sudo dnf remove -y git after it
 git clone https://github.com/georgio-sd/flashlight && cd flashlight
 bash build/calendar/build.sh ~/calendar-out
 ```
@@ -167,7 +171,7 @@ Upload them to `s3://flashlight-mail-server/vX.Y/packages/` and update their nam
 - **Roundcube**: when the release takes a newer Roundcube package, set `RC_TAR`, `RC_URL` and `RC_SHA256` in
   `build.sh` and rebuild: the styles are compiled against Roundcube's own sources.
 
-Raise `BUILD` (`fl14`, ...) for a rebuild of the same versions with other patches or libraries. Test a fresh
+Raise `BUILD` (`fl15`, ...) for a rebuild of the same versions with other patches or libraries. Test a fresh
 install and an instance replacement with the new packages: webmail calendar, a phone or Thunderbird over CalDAV,
 an invitation, sharing a calendar, a phone number in Settings > Preferences > Phone numbers, a colleague's busy
 times (search, switch on, remove from list) and a calendar's "Count in my busy time".
