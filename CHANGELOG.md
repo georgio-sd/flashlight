@@ -16,7 +16,7 @@ folder is frozen.
 | Roundcube skin Larry | 03ccd35 | 03ccd35 |
 | PostfixAdmin | 4.0.7 | 4.0.7 |
 | phpMyAdmin | 5.2.3 | 5.2.3 |
-| Rspamd (spam filter) | 4.3.1 | 4.3.1 |
+| Rspamd (spam filter) | 4.3.1 | **4.3.2** |
 | oletools (macro check in attachments) | 0.60.2 | 0.60.2 |
 | olefy (connects oletools to Rspamd) | 9c01c57 | 9c01c57 |
 | amazon-efs-utils (EFS client) | 4.0.0 | **4.0.1** |
@@ -65,6 +65,9 @@ folder is frozen.
   periods fill in, and the size stored now is set apart from them.
 - amazon-efs-utils 4.0.1 (mounts the mail storage): the encrypted connection to EFS keeps its local port while the
   EFS proxy restarts, so nothing else can take it and the mail storage stays reachable.
+- Rspamd 4.3.2 (spam filter): a critical memory error in its HTTP handling is fixed, it accepts only well-formed
+  HTTP, and a worker that hangs is restarted after about 4 minutes; PDF attachments are checked faster and more
+  accurately.
 - The users of OpenDKIM, Valkey, Rspamd and ClamAV's updater have fixed IDs (5003 to 5006), like the mail and
   webmail users: their files on the mail storage keep the right owner whichever release's instance runs on it,
   also when an instance of the previous release takes over again after a failed upgrade.

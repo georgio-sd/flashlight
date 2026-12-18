@@ -1245,7 +1245,7 @@ if [ "$ANTISPAM" = 'ENABLED' ]; then
   # and EPEL. Rspamd's own repository isn't used: it keeps only its newest package, its bug-fix releases have
   # changed what Flashlight relies on (the 4.3.0 package didn't create Rspamd's user, 4.3.1 moved the settings of
   # the web interface), and it is a single slow server. A newer Rspamd comes with a Flashlight release, after testing.
-  rspamd_rpm=rspamd-4.3.1-1.el10.x86_64.rpm
+  rspamd_rpm=rspamd-4.3.2-1.el10.x86_64.rpm
   aws s3 cp s3://$BUCKET_CONFIG/rspamd.asc /etc/pki/rpm-gpg/RPM-GPG-KEY-rspamd
   rpm --import /etc/pki/rpm-gpg/RPM-GPG-KEY-rspamd
   dnf install -y valkey unbound

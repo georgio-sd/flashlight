@@ -460,7 +460,7 @@ PostfixAdmin, the alerts) is only signed. Undeliverable mail is retried for five
 
 With Antispam (the default), the spam filter is Rspamd 4.3 with its own helpers:
 
-- **Rspamd** is the exact package that comes with the release (4.3.1), installed after a check of its signature
+- **Rspamd** is the exact package that comes with the release (4.3.2), installed after a check of its signature
   with the Rspamd signing key of the release; its dependencies come from AlmaLinux and EPEL. Rspamd's own
   repository isn't used: it keeps only its newest package, and its bug-fix releases have changed what Flashlight
   relies on. A newer Rspamd comes with a Flashlight release, after testing.
