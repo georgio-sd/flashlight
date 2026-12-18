@@ -4,6 +4,26 @@
 All notable changes of Flashlight Mail Server. Each release has a tag (`v1.0`, ...) and a page under GitHub
 Releases with its templates. How to move a server to a newer release: [docs/UPGRADING.md](docs/UPGRADING.md).
 
+## [Unreleased]
+
+Changes for the next release (1.5). Its installer files are in the public bucket folder `v1.5/`; the `v1.4/`
+folder is frozen.
+
+| Program | 1.4 | 1.5 |
+|---|---|---|
+| AlmaLinux (server base image) | 10.3 | 10.3 |
+| Roundcube (webmail) | 1.7.7 | 1.7.7 |
+| Roundcube skin Larry | 03ccd35 | 03ccd35 |
+| PostfixAdmin | 4.0.7 | 4.0.7 |
+| phpMyAdmin | 5.2.3 | 5.2.3 |
+| Rspamd (spam filter) | 4.3.2 | 4.3.2 |
+| oletools (macro check in attachments) | 0.60.2 | 0.60.2 |
+| olefy (connects oletools to Rspamd) | 9c01c57 | 9c01c57 |
+| amazon-efs-utils (EFS client) | 4.0.1 | 4.0.1 |
+| Kolab calendar plugins (webmail calendar) | 3.6.1 | 3.6.1 |
+| SabreDAV (CalDAV/CardDAV server) | 4.7.1 | 4.7.1 |
+| libphonenumber (phone numbers) | 9.0.45 | 9.0.45 |
+
 ## [1.4] - 2026-12-17
 
 Calendars and contacts (BETA) in the webmail and for phones and computers, mail programs that set themselves up

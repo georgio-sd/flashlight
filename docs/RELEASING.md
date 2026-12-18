@@ -198,7 +198,8 @@ starts, the code names `X.Y` everywhere, so a stand installed from `develop` is 
    else in UserData changed, and `base.sh` warns when it differs from `this_release`.
 3. In `CHANGELOG.md`, open an `[Unreleased]` section for the changes of `X.Y`, with the version table under its
    first paragraph: the previous release's column and an `X.Y` column, same rows in the same order (AlmaLinux,
-   Roundcube, Larry, PostfixAdmin, phpMyAdmin, Rspamd, oletools, olefy, amazon-efs-utils).
+   Roundcube, Larry, PostfixAdmin, phpMyAdmin, Rspamd, oletools, olefy, amazon-efs-utils, the Kolab calendar plugins,
+   SabreDAV, libphonenumber).
 4. Create the bucket folder `vX.Y/` as a copy of the previous release's folder, packages included
    (`aws s3 cp --recursive s3://flashlight-mail-server/v<previous>/ s3://flashlight-mail-server/vX.Y/`), then
    upload `s3bucket/` over it. The public bucket's policy already makes every `v*/` folder readable. Until the
