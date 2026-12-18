@@ -1,0 +1,13 @@
+diff --git a/plugins/calendar/calendar.php b/plugins/calendar/calendar.php
+index 047cb555..136c360f 100644
+--- a/plugins/calendar/calendar.php
++++ b/plugins/calendar/calendar.php
+@@ -2524,7 +2524,7 @@ $("#rcmfd_new_category").keypress(function(event) {
+ 
+             // which template to use for mail text
+             $is_new   = !in_array($attendee['email'], $old_attendees);
+-            $is_rsvp  = $is_new || $event['sequence'] > $old['sequence'];
++            $is_rsvp  = $is_new || ($event['sequence'] ?? 0) > ($old['sequence'] ?? 0);
+             $bodytext = $is_cancelled ? 'eventcancelmailbody' : ($is_new ? 'invitationmailbody' : 'eventupdatemailbody');
+             $subject  = $is_cancelled ? 'eventcancelsubject' : ($is_new ? 'invitationsubject' : ($event['title'] ? 'eventupdatesubject' : 'eventupdatesubjectempty'));
+ 

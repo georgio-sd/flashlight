@@ -68,8 +68,17 @@ Mail (`/mnt/mailserver/mail`) and the mail queue are never changed by a migratio
 upgrade backup.
 
 EFS keeps file owners as numbers, so a user that owns files there has a fixed ID, made by `base.sh` on every
-new instance: `vmail` 5000 (mail), `webmail` 5001 (Roundcube's `temp/` and `logs/`). A new one takes the next
-number.
+new instance before any package is installed, whatever the stack's parameters: `vmail` 5000, `webmail` 5001,
+`dav` 5002, `opendkim` 5003, `valkey` 5004, `_rspamd` 5005, `clamupdate` 5006 (what each owns:
+[ARCHITECTURE](ARCHITECTURE.md#data-on-efs)). Packages and the image hand out system IDs one after another from 999
+down, so their numbers move whenever a package or the image adds a user, or the install order changes (the
+1.4 install gave the OpenDKIM, Valkey, Rspamd and ClamAV users other numbers than 1.3); 5000 and up is never
+handed out. **A new user that owns anything on EFS takes the next
+number in `base.sh`, made as its package defines it, and keeps it for good**; a number stays taken even if its
+program is no longer installed. Users that own nothing on EFS keep the package's number: each instance is
+installed from scratch. Up to 1.3 the package users had the packages' numbers; the upgrade backup records the
+owners of `valkey/`, `rspamd/` and `clamav/` (`owners`), and a rollback gives them back, so a 1.3 instance can
+resume after a failed upgrade to 1.4 or later.
 
 ### Secrets
 
@@ -91,6 +100,11 @@ Web application packages are pinned: the tarball is in `packages/` of the releas
 named in the `Files` list and in `base.sh` (`pfa_tar`, `pma_tar`, `rc_tar`, `larry_tar`). The installed package
 of each application is recorded in `/mnt/mailserver/versions` (`roundcube=`, `larry=`, `postfixadmin=`,
 `phpmyadmin=`).
+
+The calendar's two packages (`cal_tar`, `dav_tar` in `base.sh`, built as in
+[build/calendar.md](../build/calendar.md)) are different: they hold no user data, so every instance unpacks them
+again, and the schemas of their tables are brought up to date at every boot. They need no recipe and no record in
+`versions`; the upgrade backup has their files and databases anyway (`www/` and every database).
 
 An application is installed on the first install. On existing data, every new instance runs
 `upgrade-data app NAME PACKAGE` for each application. When the recorded package isn't the release's one, it:
@@ -220,7 +234,11 @@ The release fixes what was done on `develop` and builds the bridge from the prev
    Outlook blocks; update them and the date in their headers.
 6. **Web applications.** Look for newer releases of Roundcube (and its skin Larry), PostfixAdmin and phpMyAdmin,
    above all security fixes. Take a newer one as in [Packages](#packages): its notes, the checksum, the recipe,
-   the test on a stand.
+   the test on a stand. The same for the calendar: Kolab's Roundcube plugins
+   (https://git.kolab.org/diffusion/RPK/, release tags) and SabreDAV (https://github.com/sabre-io/dav/releases);
+   both are rebuilt as in [build/calendar.md](../build/calendar.md), which also says what a newer Roundcube means
+   for them. So is libphonenumber (in `build/calendar/kolab/composer.json`): take its newest version at every
+   release, as countries change their number ranges.
 7. **Rspamd package.** Instances install only the Rspamd package that comes with the release (`packages/`), never
    from Rspamd's repository: the repository keeps only its newest package, and bug-fix releases have changed what
    Flashlight relies on (4.3.0 stopped creating Rspamd's user, 4.3.1 moved the web interface settings). Keep the
@@ -276,6 +294,13 @@ The release fixes what was done on `develop` and builds the bridge from the prev
     stand's own domains, webmail, admin pages, DKIM, DNS records.
     Once per release, with the options on: Antivirus `ENABLED` (a test virus, EICAR, is refused) and
     AttachmentPolicy `Gmail` (an `.exe` attachment is refused with the explanation).
+    **Calendar:** with two temporary mailboxes, a meeting from one to the other in the webmail (it appears in the
+    other's calendar, the answer comes back), a calendar shared to read, the other's busy times through the
+    calendar list's search, and a phone or Thunderbird over CalDAV and CardDAV (the Colleagues book). The DNS
+    records of the automatic setup (SRV `_imaps`, `_submission`, `_submissions`, `_caldavs`, `_carddavs`, TXT
+    `path=/dav/`) are in every domain's zone. `cloud-init status` says `done`.
+    Once per release with Fail2ban `DISABLED`: `/run/dovecot/anvil-auth-penalty` exists (Dovecot's own slow-down
+    is on).
     **ClamAV version:** `journalctl -u clamav-freshclam | grep -A1 OUTDATED` on that install shows nothing. ClamAV
     comes from EPEL, unpinned, and its security fixes reach EPEL's branches at different times: if it reports a
     newer recommended version, look the package up in Bodhi
@@ -288,13 +313,16 @@ The release fixes what was done on `develop` and builds the bridge from the prev
     then bans nobody).
 12. **Test the upgrade** on a stand installed from the previous release, following UPGRADING.md step by step:
     `UPGRADE` lines in the event log, `flashlight=X.Y` in `versions`, the admin's settings files unchanged, mail
-    still there, the logs written as in step 11. If the release has a migration, also test a release skip (from
-    two releases back) if one exists, and a failing migration. A failing migration is tested on the instance with
-    `MIGRATIONS_DIR`, `RELEASES` and `THIS_RELEASE`, which `upgrade-data` reads instead of its built-in values.
-    When the rollback code (`upgrade-data rollback`, `install-finish`) changed, also make an upgrade fail after
-    the data were upgraded (a failing command added to `base.sh` in the stand's config bucket, then a missing
-    service after the reboot): `data back at` in the event log, `versions` as before, and the old instance
-    resumes by itself on a stack update without maintenance mode.
+    still there, the calendar working on the old data (its tables made, the `caldav` database there, the webmail's
+    calendar opens without errors in `errors.log`), the logs written as in step 11. If the release has a migration,
+    also test a release skip (from two releases back) if one exists, and a failing migration. A failing migration
+    is tested on the instance with `MIGRATIONS_DIR`, `RELEASES` and `THIS_RELEASE`, which `upgrade-data` reads
+    instead of its built-in values. When the rollback code (`upgrade-data rollback`, `install-finish`) changed,
+    also make an upgrade fail after the data were upgraded (a failing command added to `base.sh` in the stand's
+    config bucket, then a missing service after the reboot, one right after the other): `data back at` in the event
+    log, `versions` as before, the old instance resumes by itself on a stack update without maintenance mode, and
+    its services work (each takes its own folder on EFS). Two failures in a row matter: what the first one leaves
+    behind (a MariaDB user, for one) goes into the second one's backup.
 13. **Publish the files.** Make sure `vX.Y/packages/` holds exactly the release's packages: the ones it updates
     (steps 6 to 8) replaced, the old ones removed. Upload `s3bucket/` to
     `s3://flashlight-mail-server/vX.Y/` once more, keeping the layout, so the folder matches the release, and check

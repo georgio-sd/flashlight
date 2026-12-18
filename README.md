@@ -24,7 +24,11 @@ failures and upgrades. Running a mail server still takes some technical skill, t
 
 - Mail for one or several domains of your company
 - Webmail in the browser (Roundcube), with mail filters and vacation replies
-- IMAP and SMTP for any mail program: Outlook, Thunderbird, Apple Mail, phone apps
+- IMAP and SMTP for any mail program: Outlook, Thunderbird, Apple Mail, phone apps; programs and phones that
+  can set themselves up find the server from the mail address alone
+- Calendars and contacts, in webmail and on phones and computers (CalDAV, CardDAV): meetings with
+  colleagues and people outside, calendars shown to colleagues or managed by an assistant, private events,
+  colleagues' busy times, and an address book of all colleagues with their phone numbers
 - An admin panel for mailboxes, aliases and quotas (PostfixAdmin)
 - A storage statistics page for the admin: who uses the mail storage, by domain and by mailbox, how it grows
   month by month, which mailboxes may no longer be read, and how much deleted mailboxes still hold
@@ -59,7 +63,7 @@ and the same IP address, and carries on.
 
 ```mermaid
 flowchart LR
-    users["Your users<br/>webmail, IMAP, SMTP"]
+    users["Your users<br/>webmail, IMAP, SMTP,<br/>calendars, contacts"]
     others["Other mail servers"]
     subgraph aws["Your AWS account"]
         dns["Route 53<br/>your domains: MX, SPF, DKIM, DMARC"]
@@ -168,6 +172,7 @@ All components are well-known open-source programs:
 | Database | MariaDB |
 | Web server | Apache with PHP |
 | Webmail | Roundcube |
+| Calendars and contacts (CalDAV, CardDAV) | Kolab's calendar plugins for Roundcube, with Flashlight's fixes and additions; Flashlight's CalDAV and CardDAV server built on SabreDAV |
 | Mailbox administration | PostfixAdmin |
 | Database administration | phpMyAdmin |
 | Certificates | Certbot (Let's Encrypt) |
@@ -193,6 +198,7 @@ All components are well-known open-source programs:
 
 - [Installing Flashlight](docs/INSTALL.md): installation, first steps and everyday tasks
 - [How the server works](docs/ARCHITECTURE.md): a detailed description of the server
+- [Calendars and contacts](docs/CALENDAR.md): the guide for users: meetings, sharing, busy times, phones
 - [Upgrading to a new release](docs/UPGRADING.md)
 - [Releasing Flashlight](docs/RELEASING.md) (for developers)
 

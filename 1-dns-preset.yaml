@@ -53,7 +53,7 @@ Mappings:
   # when its properties change): it takes the newest server image then, and writes the DNS records again.
   Release:
     Installer:
-      BaseUrl: 'https://flashlight-mail-server.s3.us-west-2.amazonaws.com/v1.3'
+      BaseUrl: 'https://flashlight-mail-server.s3.us-west-2.amazonaws.com/v1.4'
 Resources:
   # Tags: Name tells the stack, flashlight:installation the whole server (this stack's name, the stage 2 stack
   # uses the same value) for the billing. The server image copy gets this stack's flashlight:installation too, as
@@ -233,6 +233,7 @@ Resources:
       - 'system/replace-instance'
       - 'system/rebuild-check'
       - 'system/mailbox-cleanup'
+      - 'system/calendar-cleanup'
       - 'system/outbound-alert'
       - 'system/install-finish'
       - 'system/imds'
@@ -269,10 +270,19 @@ Resources:
       - 'dovecot/dovecot.conf'
       - 'dovecot/dovecot-mysql.conf'
       - 'roundcube/config.inc.php.rc'
+      - 'roundcube/calendar-config.inc.php'
+      - 'roundcube/libkolab-config.inc.php'
+      - 'roundcube/domain_directory.php'
+      - 'roundcube/domain_directory_book.php'
+      - 'roundcube/client_address.php'
+      - 'roundcube/directory-views.sql'
+      - 'dav/caldav-server.php'
+      - 'dav/caldav.sql'
       - 'opendkim/opendkim.conf'
       - 'opendkim/dnsupd.py'
       - 'fail2ban/jail.local'
       - 'fail2ban/custom.local'
+      - 'fail2ban/flashlight-dav.conf'
       - 'rspamd/spamhaus-dqs-rbl.conf'
       - 'rspamd/spamhaus-dqs-rbl_group.conf'
       - 'rspamd/attachments-gmail.map'
@@ -280,12 +290,14 @@ Resources:
       - 'rspamd/forwarding-list'
       - 'rspamd/olefy.py'
       - 'rspamd/olefy-requirements.txt'
-      - 'packages/amazon-efs-utils-4.0.0-1.el10.x86_64.rpm'
+      - 'packages/amazon-efs-utils-4.0.1-1.el10.x86_64.rpm'
       - 'packages/postfixadmin-v4.0.7-php74.tar.gz'
       - 'packages/phpMyAdmin-5.2.3-all-languages.tar.gz'
       - 'packages/roundcubemail-1.7.7-complete.tar.gz'
       - 'packages/roundcube-larry-03ccd35.tar.gz'
-      - 'packages/rspamd-4.3.1-1.el10.x86_64.rpm'
+      - 'packages/roundcube-kolab-calendar-3.6.1-fl15.tar.gz'
+      - 'packages/sabredav-4.7.1-fl15.tar.gz'
+      - 'packages/rspamd-4.3.2-1.el10.x86_64.rpm'
       - 'rspamd/rspamd.asc'
   DownloadBundlesLambdaFunction:
     Type: 'AWS::Lambda::Function'
@@ -419,8 +431,8 @@ Resources:
       Code:
         ZipFile: |
           # Finds the latest Flashlight server image (copies it into this region if needed)
-          # and creates the base DNS records: A for admin/mail subdomains, MX for every mail domain,
-          # plus reverse DNS (PTR) of the Elastic IP pointing to the mail subdomain.
+          # and creates the base DNS records: A for admin/mail subdomains, MX and the discovery records (SRV, TXT)
+          # for every mail domain, plus reverse DNS (PTR) of the Elastic IP pointing to the mail subdomain.
           # DKIM, SPF and DMARC records are created later by the server itself (dnsupd.py).
           # When the stack is deleted, or a domain is removed from it, Flashlight's records of that domain are
           # removed too: only Flashlight's values, any other values of the same records stay.
@@ -590,6 +602,19 @@ Resources:
                     'on the Elastic IP, delete the stack again in a few minutes')
 
 
+          def discovery(domain, mail_host):
+              # how mail programs and phones find the server from a mail address alone (RFC 6186, RFC 6764): each
+              # domain's services point to the server's mail host name (MailSubDomain of the main domain, as the MX),
+              # whose certificate they check (none per domain)
+              return [('_imaps._tcp.' + domain, 'SRV', '0 1 993 ' + mail_host + '.'),
+                      ('_submission._tcp.' + domain, 'SRV', '0 1 587 ' + mail_host + '.'),
+                      ('_submissions._tcp.' + domain, 'SRV', '0 1 465 ' + mail_host + '.'),
+                      ('_caldavs._tcp.' + domain, 'SRV', '0 1 443 ' + mail_host + '.'),
+                      ('_caldavs._tcp.' + domain, 'TXT', '"path=/dav/"'),
+                      ('_carddavs._tcp.' + domain, 'SRV', '0 1 443 ' + mail_host + '.'),
+                      ('_carddavs._tcp.' + domain, 'TXT', '"path=/dav/"')]
+
+
           def zone_ids_of(props):
               # the main zone first, no repeats
               return list(dict.fromkeys([props['MainZoneID']] + [z for z in props['ZoneIDs'].split(',') if z]))
@@ -605,7 +630,8 @@ Resources:
 
           def our_records(props):
               # every record Flashlight makes for these stack settings, as {(zone ID, name, type): test of a value being
-              # ours}: A and MX are made here, DKIM, SPF and DMARC by the server (dnsupd.py; same values there).
+              # ours}: A, MX and the discovery records are made here, DKIM, SPF and DMARC by the server (dnsupd.py;
+              # same values there).
               # Zones that no longer exist are skipped.
               spf = '"v=spf1 ip4:' + props['ElasticIP'] + ' -all"'
               records = {}
@@ -624,6 +650,8 @@ Resources:
                       records[(zone_id, mail + '.', 'TXT')] = equals(spf)
                   if mail:
                       records[(zone_id, domain + '.', 'MX')] = equals('10 ' + mail + '.')
+                      for name, rtype, value in discovery(domain, mail):
+                          records[(zone_id, name + '.', rtype)] = equals(value)
                   records[(zone_id, domain + '.', 'TXT')] = equals(spf)
                   records[(zone_id, 'mail._domainkey.' + domain + '.', 'TXT')] = starts('"v=DKIM1')
                   records[(zone_id, '_dmarc.' + domain + '.', 'TXT')] = starts('"v=DMARC1')
@@ -682,7 +710,7 @@ Resources:
                       # the stack's name, from arn:...:stack/<name>/<id>
                       image_id = local_image_id(event['StackId'].split('/')[1])
                       for i, (zone_id, domain) in enumerate(zip(zone_ids, domains)):
-                          records = [(domain, 'MX', '10 ' + mail + '.')]
+                          records = [(domain, 'MX', '10 ' + mail + '.')] + discovery(domain, mail)
                           if i == 0:
                               records += [(admin, 'A', ip), (mail, 'A', ip)]
                           change_id = upsert(zone_id, records)

@@ -1,0 +1,1747 @@
+<?php
+// Copyright 2020-2026 Samson (https://github.com/georgio-sd)
+// SPDX-License-Identifier: LicenseRef-PolyForm-Shield-1.0.0 (see LICENSE)
+// Flashlight's CalDAV server (SabreDAV), at https://<mail domain>/dav/ for mail programs and phones, and at
+// http://127.0.0.1:8008/dav for the webmail calendar. Runs in its own PHP-FPM pool as the dav user.
+// DON'T EDIT THIS FILE: base.sh rewrites it at every boot from the Flashlight release.
+//
+// - Users sign in with their mail address and mail password, checked by Dovecot (an IMAP login on 127.0.0.1); a
+//   good check is remembered for 10 minutes, so phones that sync often don't log in to Dovecot at every request.
+//   Failed sign-ins are written to logs/auth.log with the client's address (the fail2ban jail dav-auth).
+// - A user's principal and first calendar are created at the first sign-in. That calendar is named after its
+//   owner (the mailbox's name in PostfixAdmin, or the address before the @) and follows a change of that name,
+//   until the user gives it a name of its own.
+// - Users share their calendars with people of the same mail domain, read or read-write (the Kolab calendar's
+//   "sharing" mode, draft-pot-webdav-resource-sharing); people are found only in the user's own domain. A shared
+//   calendar is reported with its owner and gets the owner's color of a palette; mail programs see the owner in
+//   its name ("Name (address)", or "Calendar name, Name (address)"), the webmail shows it by itself.
+// - In a shared calendar, events marked private are shown to the others as "Busy" (only their time), and so are
+//   confidential ones to those who may only read it; such an event can't be changed by them, and a program's
+//   "Busy" copy never goes over the real event.
+// - Meetings are scheduled by the server (RFC 6638): invited people of the domain find a meeting in their calendar
+//   at once, waiting for their answer; the answers update the organizer's meeting. A mailbox that never signed in
+//   gets its calendar when it is first invited. Copies in the users' scheduling inboxes go after 30 days.
+//   A change of a meeting's time sets the answers back to "waiting", and the organizer's change made on a phone
+//   that hadn't synced the latest answers yet is taken with those answers (logs/meetings.log). Meetings of Outlook
+//   with CalDav Synchronizer, which sends its letters itself, are scheduled by the server for colleagues only.
+// - Work in a calendar of someone else that the user may change is done for its owner (an assistant's work): its
+//   meetings are the owner's (the owner is their organizer, the user SENT-BY), invitations, changes and answers go
+//   out as the owner, and the answers come back to the owner's meeting.
+// - Changes made in mail programs and phones reach people outside the domain by letter (iMIP), sent with the
+//   user's own sign-in on port 587 (logs/imip.log); the webmail sends its own letters. Their answers, and
+//   invitations of people outside, go into the calendar when such a letter is delivered (FlashlightLetters; the
+//   admin's switches in /mnt/mailserver/etc/calendar/custom.ini).
+// - Mail programs and phones get a read-only address book "Colleagues (<domain>)" (CardDAV): the people of the
+//   user's own mail domain with the phone numbers they gave in the webmail, so a phone suggests them as attendees.
+// - /dav/freebusy/<address>.ifb gives a person's busy times, without titles, to users of the same domain (the
+//   CalConnect "Freebusy Read URL" the Kolab calendar asks for).
+
+use Sabre\HTTP\RequestInterface;
+use Sabre\HTTP\ResponseInterface;
+
+require __DIR__ . '/vendor/autoload.php';
+// the database password and the key of the sign-in cache (written by base.sh, readable by the dav user only)
+$cfg = require __DIR__ . '/config.php';
+
+$pdo = new PDO('mysql:unix_socket=/var/lib/mysql/mysql.sock;dbname=caldav;charset=utf8mb4', 'caldav', $cfg['db_pass'],
+    [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
+
+// People are found (for sharing, meetings and programs' searches) only in the signed-in user's own mail domain.
+// A mailbox of that domain that never signed in gets its principal and first calendar when it is first needed:
+// a meeting it is invited to, or a calendar shared with it.
+class FlashlightPrincipals extends Sabre\DAVACL\PrincipalBackend\PDO
+{
+    // the user's own first calendar: blue, without a name of its own (named after its owner, FlashlightNames)
+    public const OWN_COLOR = '#1E88E5';
+
+    public ?string $domain = null;
+    public ?Sabre\CalDAV\Backend\PDO $calendars = null;
+
+    // the principal and first calendar of a mailbox, if they aren't there yet
+    public function provision(string $email): void
+    {
+        $uri = 'principals/' . $email;
+        $this->pdo->prepare('INSERT IGNORE INTO principals (uri, email, displayname) VALUES (?, ?, ?)')
+            ->execute([$uri, $email, $email]);
+        if ($this->calendars && !$this->calendars->getCalendarsForUser($uri)) {
+            $this->calendars->createCalendar($uri, 'default', ['{http://apple.com/ns/ical/}calendar-color' => self::OWN_COLOR]);
+        }
+    }
+
+    // an active mailbox (the webmail's directory view lists only those)
+    public function active_mailbox(string $email): bool
+    {
+        $mailbox = $this->pdo->prepare('SELECT 1 FROM roundcube.directory_mailbox WHERE email = ?');
+        $mailbox->execute([strtolower($email)]);
+        return (bool) $mailbox->fetchColumn();
+    }
+
+    private function in_domain(?string $address): bool
+    {
+        return $this->domain !== null && $address !== null && strtolower((string) strrchr($address, '@')) === $this->domain;
+    }
+
+    public function findByUri($uri, $principalPrefix)
+    {
+        if (stripos($uri, 'mailto:') === 0 && !$this->in_domain(substr($uri, 7))) {
+            return null;
+        }
+        $found = parent::findByUri($uri, $principalPrefix);
+        // an active mailbox of the domain gets its principal and first calendar here when it has none yet (people
+        // search makes principals without a calendar): its first meeting or share needs them
+        if (stripos($uri, 'mailto:') === 0 && $this->active_mailbox(substr($uri, 7))) {
+            $email = strtolower(substr($uri, 7));
+            $this->provision($email);
+            $found = 'principals/' . $email;
+        }
+        return $found !== null && $this->in_domain($found) ? $found : null;
+    }
+
+    // Programs' people search (the iPad's "Invitees", for example) looks through all active mailboxes of the
+    // user's domain, by address and by name, not only those that have a principal already; a mailbox found gets
+    // its principal (named after the person; its calendar only comes with its first meeting or share)
+    public function searchPrincipals($prefixPath, array $searchProperties, $test = 'allof')
+    {
+        $found = array_filter(parent::searchPrincipals($prefixPath, $searchProperties, $test), fn($uri) => $this->in_domain($uri));
+        $values = array_filter(array_map(fn($v) => trim(preg_replace('/^mailto:/i', '', (string) $v)), $searchProperties), 'strlen');
+        if ($this->domain === null || $prefixPath !== 'principals' || !$values) {
+            return array_values($found);
+        }
+        $match = implode($test === 'anyof' ? ' OR ' : ' AND ', array_fill(0, count($values), '(email LIKE ? OR name LIKE ?)'));
+        $args = [substr($this->domain, 1)];
+        foreach ($values as $value) {
+            $like = '%' . addcslashes($value, '%_\\') . '%';
+            array_push($args, $like, $like);
+        }
+        $mailboxes = $this->pdo->prepare("SELECT email, name FROM roundcube.directory_mailbox WHERE domain = ? AND ($match)
+            ORDER BY name, email LIMIT 50");
+        $mailboxes->execute($args);
+        $add = $this->pdo->prepare('INSERT INTO principals (uri, email, displayname) VALUES (?, ?, ?)
+            ON DUPLICATE KEY UPDATE displayname = VALUES(displayname)');
+        foreach ($mailboxes->fetchAll(PDO::FETCH_ASSOC) as $mailbox) {
+            $email = strtolower($mailbox['email']);
+            $uri = 'principals/' . $email;
+            $add->execute([$uri, $email, trim((string) $mailbox['name']) !== '' ? trim($mailbox['name']) : $email]);
+            $found[] = $uri;
+        }
+        return array_values(array_unique($found));
+    }
+}
+
+// A person's principal (name and address) can be read by the signed-in people of the same mail domain, so that
+// programs can show the people their search finds (Sabre's default: only by the person itself)
+class FlashlightUserPrincipal extends Sabre\CalDAV\Principal\User
+{
+    public function getACL()
+    {
+        $acl = parent::getACL();
+        $domain = $this->principalBackend instanceof FlashlightPrincipals ? $this->principalBackend->domain : null;
+        $email = strtolower((string) ($this->principalProperties['{http://sabredav.org/ns}email-address'] ?? ''));
+        if ($domain !== null && $email !== '' && strtolower((string) strrchr($email, '@')) === $domain) {
+            $acl[] = ['privilege' => '{DAV:}read', 'principal' => '{DAV:}authenticated', 'protected' => true];
+        }
+        return $acl;
+    }
+}
+
+class FlashlightPrincipalCollection extends Sabre\CalDAV\Principal\Collection
+{
+    public function getChildForPrincipal(array $principalInfo)
+    {
+        return new FlashlightUserPrincipal($this->principalBackend, $principalInfo);
+    }
+}
+
+// Meeting letters (iMIP) to people the server can't deliver to: outside the user's domain or on other mail servers.
+// Only for changes made in mail programs and phones (not on the webmail's port 8008: the webmail sends its own
+// letters). A letter goes from the user's own address, signed in to the server's sending port (587) with the user's
+// own address and password, as any letter the user sends; it carries the meeting as text/calendar, which mail
+// programs show as an invitation (or answer, or cancellation). Each letter is logged in logs/imip.log.
+class FlashlightImip
+{
+    public static ?array $login = null;
+    public static ?PDO $pdo = null;
+
+    public static function schedule(Sabre\VObject\ITip\Message $message): void
+    {
+        $status = (string) $message->scheduleStatus;
+        if (($_SERVER['SERVER_PORT'] ?? '') === '8008' || strncmp($status, '3.7', 3) !== 0 || !$message->significantChange
+            || stripos((string) $message->sender, 'mailto:') !== 0 || stripos((string) $message->recipient, 'mailto:') !== 0
+            || self::$login === null) {
+            return;
+        }
+        $from = strtolower(substr($message->sender, 7));
+        $to = substr($message->recipient, 7);
+        if (($from !== self::$login[0] && !self::works_for(self::$login[0], $from)) || !preg_match('/^[^\s<>@]+@[^\s<>@]+$/', $to)) {
+            return;
+        }
+        $event = $message->message->VEVENT ?? null;
+        $summary = $event && isset($event->SUMMARY) ? (string) $event->SUMMARY : 'Meeting';
+        $subject = match (strtoupper($message->method)) {
+            'CANCEL' => 'Cancelled: ' . $summary,
+            'REPLY' => self::answer($message) . ': ' . $summary,
+            default => ($event && (int) (string) ($event->SEQUENCE ?? 0) > 0 ? 'Updated invitation: ' : 'Invitation: ') . $summary,
+        };
+        $text = $subject . "\r\n";
+        if ($event && isset($event->DTSTART)) {
+            $text .= 'When: ' . $event->DTSTART->getDateTime()->format('l, F j, Y, H:i T') . "\r\n";
+        }
+        if ($event && isset($event->LOCATION) && (string) $event->LOCATION !== '') {
+            $text .= 'Where: ' . $event->LOCATION . "\r\n";
+        }
+        $text .= 'Organizer: ' . ($event && isset($event->ORGANIZER) ? substr((string) $event->ORGANIZER, 7) : $from) . "\r\n";
+        $boundary = 'flashlight-' . bin2hex(random_bytes(12));
+        $name = trim((string) $message->senderName);
+        $name = $name === '' ? '' : (preg_match('/[^\x20-\x7e]/', $name) ? self::header($name)
+            : '"' . addcslashes($name, '"\\') . '"') . ' ';
+        $headers = [
+            'From: ' . $name . '<' . $from . '>',
+            ...($from !== self::$login[0] ? ['Sender: <' . self::$login[0] . '>'] : []),
+            'To: <' . $to . '>',
+            'Subject: ' . self::header($subject),
+            'Date: ' . date('r'),
+            'Message-ID: <' . bin2hex(random_bytes(16)) . strrchr($from, '@') . '>',
+            'MIME-Version: 1.0',
+            'Content-Type: multipart/alternative; boundary="' . $boundary . '"',
+        ];
+        $data = implode("\r\n", $headers) . "\r\n\r\n"
+            . '--' . $boundary . "\r\nContent-Type: text/plain; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\n"
+            . chunk_split(base64_encode($text)) . '--' . $boundary . "\r\n"
+            . 'Content-Type: text/calendar; charset=UTF-8; method=' . strtoupper($message->method) . "\r\n"
+            . "Content-Transfer-Encoding: base64\r\n\r\n" . chunk_split(base64_encode($message->message->serialize()))
+            . '--' . $boundary . "--\r\n";
+        // the envelope is the user's own (the mail server takes only the signed-in user's address there)
+        $error = self::send(self::$login[0], self::$login[1], self::$login[0], $to, $data);
+        $message->scheduleStatus = $error === null ? '1.1;Sent by mail' : '5.1;Could not send the letter';
+        @file_put_contents(__DIR__ . '/logs/imip.log', sprintf("%s %s %s from %s to %s: %s\n", date('Y-m-d H:i:s'),
+            strtoupper($message->method), preg_replace('/[^\x20-\x7e]/', '?', substr($summary, 0, 60)), $from, $to,
+            $error ?? 'sent'), FILE_APPEND | LOCK_EX);
+    }
+
+    // whether the user may change a calendar of this person (works in it for them: FlashlightSchedule)
+    private static function works_for(string $user, string $person): bool
+    {
+        $shared = self::$pdo?->prepare("SELECT 1 FROM calendarinstances s
+            JOIN calendarinstances o ON o.calendarid = s.calendarid AND o.access = 1
+            WHERE s.principaluri = ? AND s.access = 3 AND o.principaluri = ? LIMIT 1");
+        $shared?->execute(['principals/' . $user, 'principals/' . $person]);
+        return (bool) $shared?->fetchColumn();
+    }
+
+    private static function answer(Sabre\VObject\ITip\Message $message): string
+    {
+        foreach ($message->message->VEVENT->ATTENDEE ?? [] as $attendee) {
+            $partstat = strtoupper((string) ($attendee['PARTSTAT'] ?? ''));
+            if ($partstat === 'ACCEPTED') return 'Accepted';
+            if ($partstat === 'TENTATIVE') return 'Tentative';
+            if ($partstat === 'DECLINED') return 'Declined';
+        }
+        return 'Answer';
+    }
+
+    // a header value in plain ASCII, or encoded (RFC 2047)
+    private static function header(string $value): string
+    {
+        return preg_match('/[^\x20-\x7e]/', $value) ? '=?UTF-8?B?' . base64_encode($value) . '?=' : $value;
+    }
+
+    // one letter over SMTP on 127.0.0.1:587: STARTTLS (the certificate is for the mail host, not checked on the
+    // server itself, as for the webmail), AUTH PLAIN with the user's sign-in; returns null or the error
+    private static function send(string $user, string $password, string $from, string $to, string $data): ?string
+    {
+        $context = stream_context_create(['ssl' => ['verify_peer' => false, 'verify_peer_name' => false]]);
+        $s = @stream_socket_client('tcp://127.0.0.1:587', $errno, $error, 10, STREAM_CLIENT_CONNECT, $context);
+        if (!$s) {
+            return "no connection: $error";
+        }
+        stream_set_timeout($s, 30);
+        $talk = function (?string $line, string $expect) use ($s): ?string {
+            if ($line !== null) {
+                fwrite($s, $line . "\r\n");
+            }
+            $reply = '';
+            while (($l = fgets($s)) !== false) {
+                $reply .= $l;
+                if (strlen($l) < 4 || $l[3] !== '-') {
+                    break;
+                }
+            }
+            return strncmp($reply, $expect, 3) === 0 ? null : trim(strtok($reply, "\r\n") ?: 'no answer');
+        };
+        $body = preg_replace('/^\./m', '..', $data);
+        $error = $talk(null, '220') ?? $talk('EHLO localhost', '250') ?? $talk('STARTTLS', '220')
+            ?? (stream_socket_enable_crypto($s, true, STREAM_CRYPTO_METHOD_TLS_CLIENT) ? null : 'TLS failed')
+            ?? $talk('EHLO localhost', '250') ?? $talk('AUTH PLAIN ' . base64_encode("\0$user\0$password"), '235')
+            ?? $talk("MAIL FROM:<$from>", '250') ?? $talk("RCPT TO:<$to>", '250') ?? $talk('DATA', '354')
+            ?? $talk($body . "\r\n.", '250');
+        fwrite($s, "QUIT\r\n");
+        fclose($s);
+        return $error;
+    }
+}
+
+// The organizer's changes to a meeting, made in programs that don't keep up with the answers:
+// - A program saves a change only to the version of the meeting it has (If-Match); if answers came in since then,
+//   Sabre refuses it (412) and DAVx5 (Android) then drops the change and keeps the server's version. It syncs only
+//   every 15 minutes, so a change made on the phone soon after someone answered was lost. When only answers
+//   changed the meeting since the program's version (the server remembers each version an answer made, table
+//   flashlight_answer_versions), the change is taken, with those answers copied into it. Other changes in
+//   between (from another device, for example) still refuse it: they would be lost.
+// - A change of a meeting's time or repetition sets the attendees' answers back to "waiting" (the webmail and
+//   Apple's programs do it themselves, Android's calendar doesn't): they answer again for the new time.
+// The program gets no ETag for a meeting changed here, so it downloads it again. Each case: logs/meetings.log.
+class FlashlightMeetings
+{
+    // the paths whose change is taken although the program's version is older (before_put -> change)
+    private static array $merge = [];
+    // the organizer's meeting before an answer is written into it: [object id, etag], by UID and organizer
+    private static array $before = [];
+
+    public function __construct(private PDO $pdo, private Sabre\DAV\Server $server, private FlashlightNames $names)
+    {
+    }
+
+    // before Sabre delivers an answer to the organizer: the version of the organizer's meeting
+    public function answer_before(Sabre\VObject\ITip\Message $message): void
+    {
+        if (strtoupper((string) $message->method) !== 'REPLY' || stripos((string) $message->recipient, 'mailto:') !== 0) {
+            return;
+        }
+        $object = $this->pdo->prepare('SELECT o.id, o.etag FROM calendarobjects o
+            JOIN calendarinstances i ON i.calendarid = o.calendarid AND i.access = 1
+            JOIN principals p ON p.uri = i.principaluri
+            WHERE p.email = ? AND o.uid = ? LIMIT 1');
+        $object->execute([strtolower(substr($message->recipient, 7)), (string) $message->uid]);
+        self::$before[$message->uid . ' ' . $message->recipient] = $object->fetch(PDO::FETCH_NUM) ?: null;
+    }
+
+    // after it: the version the answer made
+    public function answer_after(Sabre\VObject\ITip\Message $message): void
+    {
+        $key = $message->uid . ' ' . $message->recipient;
+        $before = self::$before[$key] ?? null;
+        unset(self::$before[$key]);
+        if (!$before || strncmp((string) $message->scheduleStatus, '1.2', 3) !== 0) {
+            return;
+        }
+        $etag = $this->pdo->prepare('SELECT etag FROM calendarobjects WHERE id = ?');
+        $etag->execute([$before[0]]);
+        $after = $etag->fetchColumn();
+        if ($after !== false && $after !== $before[1]) {
+            $this->pdo->prepare('REPLACE INTO flashlight_answer_versions (object_id, etag_before, etag_after, created)
+                VALUES (?, ?, ?, ?)')->execute([$before[0], $before[1], $after, time()]);
+        }
+    }
+
+    // a change to an older version of an event: taken if only answers came in since that version (and the meeting
+    // has the same occurrences of its own on both sides)
+    public function before_put(RequestInterface $request, ResponseInterface $response): void
+    {
+        $sent = trim((string) $request->getHeader('If-Match'));
+        $path = $request->getPath();
+        if ($sent === '' || $sent === '*' || str_contains($sent, ',') || !$this->server->tree->nodeExists($path)) {
+            return;
+        }
+        $node = $this->server->tree->getNodeForPath($path);
+        if (!$node instanceof Sabre\CalDAV\ICalendarObject) {
+            return;
+        }
+        [$parentPath, $name] = Sabre\Uri\split($path);
+        $calendar = $this->server->tree->getNodeForPath($parentPath);
+        $current = trim((string) $node->getETag(), '"');
+        $sent = trim($sent, '"');
+        if (!$calendar instanceof Sabre\CalDAV\SharedCalendar || $sent === $current) {
+            return;
+        }
+        $id = $this->pdo->prepare('SELECT id FROM calendarobjects WHERE calendarid = ? AND uri = ?');
+        $id->execute([(int) substr($calendar->getShareResourceUri(), strlen('/ns/share/')), $name]);
+        $id = $id->fetchColumn();
+        $next = $this->pdo->prepare('SELECT etag_after FROM flashlight_answer_versions WHERE object_id = ? AND etag_before = ?');
+        for ($etag = $sent, $steps = 0; $etag !== $current; $steps++) {
+            $next->execute([$id, $etag]);
+            $etag = $next->fetchColumn();
+            if ($etag === false || $steps > 100) {
+                return;
+            }
+        }
+        $body = $request->getBodyAsString();
+        $request->setBody($body);
+        try {
+            $mine = Sabre\VObject\Reader::read($body);
+            $theirs = Sabre\VObject\Reader::read($node->get());
+        } catch (Throwable $e) {
+            return;
+        }
+        if (self::occurrences($mine) !== self::occurrences($theirs)) {
+            return;
+        }
+        $request->setHeader('If-Match', '"' . $current . '"');
+        self::$merge[$path] = true;
+    }
+
+    // the organizer's change, before Sabre sends it to the attendees (its listener runs at 100)
+    public function change(RequestInterface $request, ResponseInterface $response, Sabre\VObject\Component\VCalendar $vCal,
+        $calendarPath, &$modified, $isNew): void
+    {
+        $path = $request->getPath();
+        $merge = isset(self::$merge[$path]);
+        unset(self::$merge[$path]);
+        if ($isNew) {
+            return;
+        }
+        $owner = strtolower(substr(FlashlightSchedule::owner($this->server->tree->getNodeForPath($calendarPath), $this->names),
+            strlen('principals/')));
+        $old = Sabre\VObject\Reader::read($this->server->tree->getNodeForPath($path)->get());
+        $reset = $kept = [];
+        foreach ($vCal->select('VEVENT') as $event) {
+            if (!isset($event->ORGANIZER) || self::address($event->ORGANIZER) !== $owner || !$was = self::same($old, $event)) {
+                continue;
+            }
+            if (self::when($event) !== self::when($was)) {
+                foreach ($event->select('ATTENDEE') as $attendee) {
+                    if (self::address($attendee) !== $owner && strtoupper((string) ($attendee['PARTSTAT'] ?? 'NEEDS-ACTION')) !== 'NEEDS-ACTION') {
+                        $attendee['PARTSTAT'] = 'NEEDS-ACTION';
+                        $attendee['RSVP'] = 'TRUE';
+                        $reset[] = self::address($attendee);
+                    }
+                }
+            } elseif ($merge) {
+                $answers = [];
+                foreach ($was->select('ATTENDEE') as $attendee) {
+                    $answers[self::address($attendee)] = strtoupper((string) ($attendee['PARTSTAT'] ?? ''));
+                }
+                foreach ($event->select('ATTENDEE') as $attendee) {
+                    $answer = $answers[self::address($attendee)] ?? '';
+                    if (self::address($attendee) !== $owner && $answer !== ''
+                        && $answer !== strtoupper((string) ($attendee['PARTSTAT'] ?? ''))) {
+                        $attendee['PARTSTAT'] = $answer;
+                        $kept[] = self::address($attendee);
+                    }
+                }
+            }
+        }
+        $old->destroy();
+        if ($reset || $kept) {
+            $modified = true;
+        }
+        if ($reset || $kept || $merge) {
+            $summary = preg_replace('/[^\x20-\x7e]/', '?', substr((string) ($vCal->VEVENT->SUMMARY ?? ''), 0, 60));
+            $what = array_filter([$merge ? 'change to an older version taken' : '',
+                $kept ? 'answers kept: ' . implode(', ', array_unique($kept)) : '',
+                $reset ? 'new time, answers back to waiting: ' . implode(', ', array_unique($reset)) : '']);
+            @file_put_contents(__DIR__ . '/logs/meetings.log', sprintf("%s %s by %s: %s\n", date('Y-m-d H:i:s'),
+                $summary, FlashlightImip::$login[0] ?? '-', implode('; ', $what)), FILE_APPEND | LOCK_EX);
+        }
+    }
+
+    private static function address($property): string
+    {
+        return strtolower(preg_replace('/^mailto:/i', '', trim((string) $property)));
+    }
+
+    // an event's own occurrence key: its RECURRENCE-ID, or '' for the event itself
+    private static function key(Sabre\VObject\Component $event): string
+    {
+        return isset($event->{'RECURRENCE-ID'}) ? (string) $event->{'RECURRENCE-ID'}->getDateTime()->getTimestamp() : '';
+    }
+
+    private static function occurrences(Sabre\VObject\Document $calendar): array
+    {
+        $keys = array_map([self::class, 'key'], $calendar->select('VEVENT'));
+        sort($keys);
+        return $keys;
+    }
+
+    // the same event (or the same changed occurrence) in another version of the meeting
+    private static function same(Sabre\VObject\Document $calendar, Sabre\VObject\Component $event): ?Sabre\VObject\Component
+    {
+        foreach ($calendar->select('VEVENT') as $other) {
+            if (self::key($other) === self::key($event)) {
+                return $other;
+            }
+        }
+        return null;
+    }
+
+    // an event's time and repetition, compared as moments (a program may write the same time another way)
+    private static function when(Sabre\VObject\Component $event): string
+    {
+        if (!isset($event->DTSTART)) {
+            return '';
+        }
+        $start = $event->DTSTART->getDateTime();
+        if (isset($event->DTEND)) {
+            $end = $event->DTEND->getDateTime();
+        } elseif (isset($event->DURATION)) {
+            $end = $start->add(Sabre\VObject\DateTimeParser::parseDuration((string) $event->DURATION));
+        } else {
+            $end = $event->DTSTART->hasTime() ? $start : $start->modify('+1 day');
+        }
+        $rule = isset($event->RRULE) ? $event->RRULE->getParts() : [];
+        ksort($rule);
+        $dates = [];
+        foreach (['RDATE', 'EXDATE'] as $name) {
+            $list = [];
+            foreach ($event->select($name) as $property) {
+                foreach ($property->getDateTimes() as $date) {
+                    $list[] = $date->getTimestamp();
+                }
+            }
+            sort($list);
+            $dates[$name] = $list;
+        }
+        return json_encode([$start->getTimestamp(), $event->DTSTART->hasTime(), $end->getTimestamp(), $rule, $dates]);
+    }
+}
+
+// Calendar names. A calendar without a name of its own (NULL in the database) is named after its owner when it
+// is shown: the user's first calendar, and a calendar shared with the user that the user didn't rename. The owner's
+// name comes from PostfixAdmin (the mailbox's "Name", through the view roundcube.directory_mailbox), so a changed
+// name shows at once.
+// Work in a calendar shared with the user that they may change is done for its owner, as an assistant does: the
+// meetings there are the owner's, so the server sends their invitations, changes and cancellations as the owner,
+// the answers come back to the owner's meeting, and an invitation of the owner answered there is answered as the
+// owner. A meeting a program saves there with the user as its organizer gets the owner as its organizer, with the
+// user as SENT-BY (RFC 5545). (Sabre itself schedules as the one who saves: their copy of the calendar.)
+class FlashlightSchedule extends Sabre\CalDAV\Schedule\Plugin
+{
+    public function __construct(private FlashlightNames $names)
+    {
+    }
+
+    public function initialize(Sabre\DAV\Server $server)
+    {
+        parent::initialize($server);
+        // before FlashlightMeetings (90) and the scheduling (100)
+        $server->on('calendarObjectChange', [$this, 'organizer'], 80);
+        $server->on('calendarObjectChange', [$this, 'outlook'], 85);
+    }
+
+    // the principal a calendar's meetings belong to: its owner's, for a calendar shared with the user too
+    public static function owner(Sabre\DAV\INode $calendar, FlashlightNames $names): string
+    {
+        if ($calendar instanceof Sabre\CalDAV\SharedCalendar
+            && $calendar->getShareAccess() !== Sabre\DAV\Sharing\Plugin::ACCESS_SHAREDOWNER
+            && $owner = $names->owner((int) substr($calendar->getShareResourceUri(), strlen('/ns/share/')))) {
+            return 'principals/' . $owner[0];
+        }
+        return $calendar->getOwner();
+    }
+
+    // Sabre's, scheduling as the calendar's owner
+    public function calendarObjectChange(RequestInterface $request, ResponseInterface $response, Sabre\VObject\Component\VCalendar $vCal,
+        $calendarPath, &$modified, $isNew)
+    {
+        if (!$this->scheduleReply($this->server->httpRequest)) {
+            return;
+        }
+        $addresses = $this->getAddressesForPrincipal(self::owner($this->server->tree->getNodeForPath($calendarPath), $this->names));
+        $old = $isNew ? null : Sabre\VObject\Reader::read($this->server->tree->getNodeForPath($request->getPath())->get());
+        $this->processICalendarChange($old, $vCal, $addresses, [], $modified);
+        $old?->destroy();
+    }
+
+    // Sabre's (a deleted meeting is cancelled, a deleted invitation declined), as the calendar's owner
+    public function beforeUnbind($path)
+    {
+        if ($this->server->httpRequest->getMethod() === 'MOVE') {
+            return;
+        }
+        $node = $this->server->tree->getNodeForPath($path);
+        if (!$node instanceof Sabre\CalDAV\ICalendarObject || $node instanceof Sabre\CalDAV\Schedule\ISchedulingObject
+            || !$this->scheduleReply($this->server->httpRequest)) {
+            return;
+        }
+        $calendar = $this->server->tree->getNodeForPath(Sabre\Uri\split($path)[0]);
+        $addresses = $this->getAddressesForPrincipal(self::owner($calendar, $this->names));
+        foreach ($this->createITipBroker()->parseEvent(null, $addresses, $node->get()) as $message) {
+            $this->deliver($message);
+        }
+    }
+
+    // a meeting saved in the owner's calendar with the user as its organizer: the owner's, sent by the user
+    public function organizer(RequestInterface $request, ResponseInterface $response, Sabre\VObject\Component\VCalendar $vCal,
+        $calendarPath, &$modified, $isNew): void
+    {
+        $calendar = $this->server->tree->getNodeForPath($calendarPath);
+        $owner = substr(self::owner($calendar, $this->names), strlen('principals/'));
+        $user = substr((string) $calendar->getOwner(), strlen('principals/'));
+        if ($owner === $user) {
+            return;
+        }
+        $changed = false;
+        // who made a meeting there for the owner is kept when a program leaves it out of a change
+        $sent = [];
+        if (!$isNew) {
+            $old = Sabre\VObject\Reader::read($this->server->tree->getNodeForPath($request->getPath())->get());
+            foreach ($old->select('VEVENT') as $event) {
+                if (isset($event->ORGANIZER['SENT-BY'])) {
+                    $sent[strtolower(trim((string) $event->ORGANIZER))] = (string) $event->ORGANIZER['SENT-BY'];
+                }
+            }
+            $old->destroy();
+        }
+        foreach ($vCal->select('VEVENT') as $event) {
+            $organizer = isset($event->ORGANIZER) ? strtolower(preg_replace('/^mailto:/i', '', trim((string) $event->ORGANIZER))) : '';
+            if ($organizer !== '' && !isset($event->ORGANIZER['SENT-BY']) && isset($sent[strtolower(trim((string) $event->ORGANIZER))])) {
+                $event->ORGANIZER['SENT-BY'] = $sent[strtolower(trim((string) $event->ORGANIZER))];
+                $modified = true;
+            }
+            if ($organizer === $user) {
+                $event->ORGANIZER = 'mailto:' . $owner;
+                $event->ORGANIZER['CN'] = $this->names->person($owner);
+                $event->ORGANIZER['SENT-BY'] = 'mailto:' . $user;
+                $changed = true;
+                // the organizer's own entry among the attendees (phones add one) is the owner's too
+                $listed = array_map(fn($a) => strtolower(preg_replace('/^mailto:/i', '', trim((string) $a))), $event->select('ATTENDEE'));
+                if (!in_array($owner, $listed, true)) {
+                    foreach ($event->select('ATTENDEE') as $attendee) {
+                        if (strtolower(preg_replace('/^mailto:/i', '', trim((string) $attendee))) === $user) {
+                            $attendee->setValue('mailto:' . $owner);
+                            $attendee['CN'] = $this->names->person($owner);
+                        }
+                    }
+                }
+            } elseif ($organizer === $owner) {
+                // (the webmail writes the owner without a name)
+                if (!isset($event->ORGANIZER['CN'])) {
+                    $event->ORGANIZER['CN'] = $this->names->person($owner);
+                    $modified = true;
+                }
+                // a new meeting the user made there for the owner (an iPad writes the owner, without SENT-BY)
+                if ($isNew && !isset($event->ORGANIZER['SENT-BY'])) {
+                    $event->ORGANIZER['SENT-BY'] = 'mailto:' . $user;
+                    $changed = true;
+                }
+            }
+        }
+        if ($changed) {
+            $modified = true;
+            $summary = preg_replace('/[^\x20-\x7e]/', '?', substr((string) ($vCal->VEVENT->SUMMARY ?? ''), 0, 60));
+            @file_put_contents(__DIR__ . '/logs/meetings.log', sprintf("%s %s by %s: organizer %s (sent by %s)\n",
+                date('Y-m-d H:i:s'), $summary, $user, $owner, $user), FILE_APPEND | LOCK_EX);
+        }
+    }
+
+    // Outlook (classic) with CalDav Synchronizer sends the letters of its meetings itself (invitations, changes,
+    // answers) and marks the organizer and every attendee SCHEDULE-AGENT=CLIENT, so the server sends none of its own
+    // (RFC 6638). Colleagues would then get only the letter, which doesn't go into their calendars (FlashlightLetters
+    // takes only letters from outside). The mark is dropped for the people of the owner's own domain: the server puts
+    // the meeting into their calendars and brings their answers back, as for meetings of the webmail and phones (the
+    // organizer's mark goes too: Sabre copies it into the colleagues' meetings, where it would stop their answers).
+    // People outside keep it and get only Outlook's letters.
+    public function outlook(RequestInterface $request, ResponseInterface $response, Sabre\VObject\Component\VCalendar $vCal,
+        $calendarPath, &$modified, $isNew): void
+    {
+        if (strncasecmp((string) $request->getHeader('User-Agent'), 'CalDavSynchronizer/', 19) !== 0) {
+            return;
+        }
+        $owner = substr(self::owner($this->server->tree->getNodeForPath($calendarPath), $this->names), strlen('principals/'));
+        $domain = strtolower((string) strrchr($owner, '@'));
+        foreach ($vCal->select('VEVENT') as $event) {
+            foreach ([...$event->select('ORGANIZER'), ...$event->select('ATTENDEE')] as $person) {
+                if (isset($person['SCHEDULE-AGENT']) && strtoupper((string) $person['SCHEDULE-AGENT']) === 'CLIENT'
+                    && strtolower((string) strrchr(trim((string) $person), '@')) === $domain) {
+                    unset($person['SCHEDULE-AGENT']);
+                    $modified = true;
+                }
+            }
+        }
+    }
+}
+
+// The "Colleagues (<domain>)" address book of mail programs and phones (CardDAV): the active mailboxes of the user's
+// own mail domain with their names and phones, as the webmail's "Colleagues" book but without its groups (a phone can't invite
+// a group's people). Read only: the book and its cards give their owner the read right alone, and every write is
+// refused. Its ID is the user's principal, so each card knows whose it is.
+class FlashlightColleagues extends Sabre\CardDAV\Backend\AbstractBackend
+{
+    private array $cards = [];
+
+    public function __construct(private PDO $pdo)
+    {
+    }
+
+    public function getAddressBooksForUser($principalUri)
+    {
+        if (($domain = self::domain($principalUri)) === null) {
+            return [];
+        }
+        return [[
+            'id' => $principalUri,
+            'uri' => 'colleagues',
+            'principaluri' => $principalUri,
+            '{DAV:}displayname' => 'Colleagues (' . $domain . ')',
+            '{' . Sabre\CardDAV\Plugin::NS_CARDDAV . '}addressbook-description' => 'People of ' . $domain,
+            '{http://calendarserver.org/ns/}getctag' => md5(implode(' ', array_column($this->cards($principalUri), 'etag'))),
+        ]];
+    }
+
+    public function getCards($addressBookId)
+    {
+        return array_values($this->cards($addressBookId));
+    }
+
+    public function getCard($addressBookId, $cardUri)
+    {
+        return $this->cards($addressBookId)[$cardUri] ?? false;
+    }
+
+    public function getMultipleCards($addressBookId, array $uris)
+    {
+        $cards = $this->cards($addressBookId);
+        return array_values(array_filter(array_map(fn($uri) => $cards[$uri] ?? null, $uris)));
+    }
+
+    public function updateAddressBook($addressBookId, Sabre\DAV\PropPatch $propPatch)
+    {
+    }
+
+    public function createAddressBook($principalUri, $url, array $properties)
+    {
+        throw new Sabre\DAV\Exception\Forbidden('There are no address books of your own here');
+    }
+
+    public function deleteAddressBook($addressBookId)
+    {
+        throw new Sabre\DAV\Exception\Forbidden('The colleagues\' address book is read only');
+    }
+
+    public function createCard($addressBookId, $cardUri, $cardData)
+    {
+        throw new Sabre\DAV\Exception\Forbidden('The colleagues\' address book is read only');
+    }
+
+    public function updateCard($addressBookId, $cardUri, $cardData)
+    {
+        throw new Sabre\DAV\Exception\Forbidden('The colleagues\' address book is read only');
+    }
+
+    public function deleteCard($addressBookId, $cardUri)
+    {
+        throw new Sabre\DAV\Exception\Forbidden('The colleagues\' address book is read only');
+    }
+
+    private static function domain(string $principalUri): ?string
+    {
+        return preg_match('#^principals/[^/@]+@([^/@]+)$#', $principalUri, $m) ? strtolower($m[1]) : null;
+    }
+
+    // the cards by file name (vCard 3.0: name, structured name with the last word as the family name, address,
+    // phones in the international form as the webmail keeps them: the phone shows them its own way; a work
+    // extension follows a pause ","; an internal number alone stays as it is)
+    private function cards(string $principalUri): array
+    {
+        if (isset($this->cards[$principalUri])) {
+            return $this->cards[$principalUri];
+        }
+        $cards = [];
+        if (($domain = self::domain($principalUri)) !== null) {
+            $people = $this->pdo->prepare('SELECT email, name, phone_work, phone_ext, phone_mobile'
+                . ' FROM roundcube.directory_mailbox WHERE domain = ? ORDER BY email');
+            $people->execute([$domain]);
+            foreach ($people->fetchAll(PDO::FETCH_NUM) as [$email, $name, $work, $ext, $mobile]) {
+                $email = strtolower((string) $email);
+                $name = trim((string) $name);
+                $words = $name === '' ? [] : preg_split('/\s+/u', $name);
+                $family = count($words) > 1 ? array_pop($words) : '';
+                $uid = 'colleague-' . md5($email);
+                $card = new Sabre\VObject\Component\VCard(['VERSION' => '3.0', 'PRODID' => '-//Flashlight//Colleagues//EN',
+                    'UID' => $uid, 'FN' => $name !== '' ? $name : $email, 'N' => [$family, implode(' ', $words), '', '', '']]);
+                $card->add('EMAIL', $email, ['TYPE' => ['INTERNET', 'WORK']]);
+                if ((string) $mobile !== '') {
+                    $card->add('TEL', $mobile, ['TYPE' => ['CELL', 'VOICE']]);
+                }
+                if ((string) $work !== '' || (string) $ext !== '') {
+                    $card->add('TEL', (string) $work !== '' ? $work . ((string) $ext !== '' ? ',' . $ext : '') : $ext,
+                        ['TYPE' => ['WORK', 'VOICE']]);
+                }
+                $data = $card->serialize();
+                $card->destroy();
+                $cards[$uid . '.vcf'] = ['uri' => $uid . '.vcf', 'carddata' => $data, 'etag' => '"' . md5($data) . '"',
+                    'size' => strlen($data), 'lastmodified' => null,
+                    'acl' => [['privilege' => '{DAV:}read', 'principal' => $principalUri, 'protected' => true]]];
+            }
+        }
+        return $this->cards[$principalUri] = $cards;
+    }
+}
+
+// the address book nodes, giving their owner the read right alone (FlashlightColleagues)
+class FlashlightAddressBookRoot extends Sabre\CardDAV\AddressBookRoot
+{
+    public function getChildForPrincipal(array $principal)
+    {
+        return new FlashlightAddressBookHome($this->carddavBackend, $principal['uri']);
+    }
+}
+
+class FlashlightAddressBookHome extends Sabre\CardDAV\AddressBookHome
+{
+    public function getChildren()
+    {
+        return array_map(fn($book) => new FlashlightAddressBook($this->carddavBackend, $book),
+            $this->carddavBackend->getAddressBooksForUser($this->principalUri));
+    }
+
+    public function getACL()
+    {
+        return [['privilege' => '{DAV:}read', 'principal' => $this->principalUri, 'protected' => true]];
+    }
+}
+
+class FlashlightAddressBook extends Sabre\CardDAV\AddressBook
+{
+    public function getACL()
+    {
+        return [['privilege' => '{DAV:}read', 'principal' => $this->addressBookInfo['principaluri'], 'protected' => true]];
+    }
+
+    public function getChildACL()
+    {
+        return $this->getACL();
+    }
+}
+
+class FlashlightNames
+{
+    private static array $people = [];
+
+    public function __construct(private PDO $pdo)
+    {
+    }
+
+    // a person's name in PostfixAdmin, '' if none
+    public function person(string $email): string
+    {
+        if (!isset(self::$people[$email])) {
+            $name = $this->pdo->prepare('SELECT name FROM roundcube.directory_mailbox WHERE email = ?');
+            $name->execute([$email]);
+            self::$people[$email] = trim((string) $name->fetchColumn());
+        }
+        return self::$people[$email];
+    }
+
+    // a calendar without a name of its own, as its owner sees it: the person's name, or the address before the @
+    public function own(string $email): string
+    {
+        return $this->person($email) !== '' ? $this->person($email) : strstr($email, '@', true);
+    }
+
+    // the owner as mail programs show it with a shared calendar, short for phones: "Name (user@)", or "user@" (the
+    // domain is the user's own: shared calendars stay within it)
+    public function label(string $email): string
+    {
+        $user = strstr($email, '@', true) . '@';
+        return $this->person($email) !== '' ? $this->person($email) . ' (' . $user . ')' : $user;
+    }
+
+    // [the owner's address, the calendar's name of its own or null] of a calendar
+    public function owner(int $calendarId): ?array
+    {
+        $owner = $this->pdo->prepare('SELECT principaluri, displayname FROM calendarinstances WHERE calendarid = ? AND access = 1');
+        $owner->execute([$calendarId]);
+        $row = $owner->fetch(PDO::FETCH_ASSOC);
+        return $row ? [substr($row['principaluri'], strlen('principals/')), $row['displayname']] : null;
+    }
+
+    // a shared calendar the user didn't rename, owner first: in mail programs "Name (user@): calendar" ("Name (user@)"
+    // for the owner's first calendar); the webmail gets the owner's name of it alone and puts "Name (address)" before
+    // it itself
+    public function shared(int $calendarId, bool $webmail): ?string
+    {
+        if (!$owner = $this->owner($calendarId)) {
+            return null;
+        }
+        [$email, $name] = $owner;
+        if ($webmail) {
+            return $name ?? $this->own($email);
+        }
+        return $name === null ? $this->label($email) : $this->label($email) . ': ' . $name;
+    }
+}
+
+class FlashlightCalendars extends Sabre\CalDAV\Backend\PDO
+{
+    // The Kolab calendar sends the whole sharing list back with every change, the owner too (as the Cyrus server
+    // wants it); the owner isn't a sharee, so that entry is left out (Sabre would fail on it). Sabre copies the
+    // calendar's name to the people it is shared with: they get none of their own, so they see the owner's.
+    public function updateInvites($calendarId, array $sharees)
+    {
+        $owner = $this->pdo->prepare('SELECT principaluri, displayname FROM calendarinstances WHERE calendarid = ? AND access = 1');
+        $owner->execute([$calendarId[0]]);
+        $owner = $owner->fetch(PDO::FETCH_ASSOC);
+        $sharees = array_values(array_filter($sharees, fn($s) =>
+            $s->access !== Sabre\DAV\Sharing\Plugin::ACCESS_SHAREDOWNER && $s->principal !== $owner['principaluri']));
+        if ($sharees) {
+            $access = $this->pdo->prepare('SELECT id, access FROM calendarinstances WHERE calendarid = ? AND access IN (2, 3)');
+            $access->execute([$calendarId[0]]);
+            $before = $access->fetchAll(PDO::FETCH_KEY_PAIR);
+            parent::updateInvites($calendarId, $sharees);
+            $this->pdo->prepare('UPDATE calendarinstances SET displayname = NULL
+                WHERE calendarid = ? AND access IN (2, 3) AND displayname <=> ?')->execute([$calendarId[0], $owner['displayname']]);
+            $access->execute([$calendarId[0]]);
+            $after = $access->fetchAll(PDO::FETCH_KEY_PAIR);
+            // a person who may now change the calendar, or only read it, sees its confidential events otherwise:
+            // their programs learn it from the calendar's changes (they download only what changed)
+            if (array_diff_assoc(array_intersect_key($after, $before), $before)) {
+                $marked = $this->pdo->prepare("SELECT uri, calendardata FROM calendarobjects WHERE calendarid = ? AND calendardata LIKE '%CONFIDENTIAL%'");
+                $marked->execute([$calendarId[0]]);
+                foreach ($marked->fetchAll(PDO::FETCH_KEY_PAIR) as $uri => $data) {
+                    if (preg_match('/^CLASS(?:;[^:\r\n]*)?:\s*CONFIDENTIAL\s*$/mi', (string) $data)) {
+                        $this->addChange($calendarId[0], $uri, 2);
+                    }
+                }
+            }
+        }
+    }
+
+    // A name saved that is the one shown anyway (the webmail sends the name with every change of a calendar's
+    // settings, its color for example) keeps the calendar without a name of its own, so it goes on following the
+    // owner's name
+    public function updateCalendar($calendarId, Sabre\DAV\PropPatch $propPatch)
+    {
+        $mutations = $propPatch->getMutations();
+        if (isset($mutations['{DAV:}displayname']) && is_string($mutations['{DAV:}displayname'])) {
+            [$calendar, $instance] = $calendarId;
+            $names = new FlashlightNames($this->pdo);
+            $access = $this->pdo->prepare('SELECT access FROM calendarinstances WHERE id = ?');
+            $access->execute([$instance]);
+            $owner = $names->owner($calendar);
+            $shown = (int) $access->fetchColumn() === 1
+                ? ($owner ? [$names->own($owner[0])] : [])
+                : [$names->shared($calendar, true), $names->shared($calendar, false)];
+            if (in_array(trim($mutations['{DAV:}displayname']), $shown, true)) {
+                $propPatch->handle('{DAV:}displayname', function () use ($instance) {
+                    $this->pdo->prepare('UPDATE calendarinstances SET displayname = NULL WHERE id = ?')->execute([$instance]);
+                    return true;
+                });
+            }
+        }
+        parent::updateCalendar($calendarId, $propPatch);
+    }
+
+    // Events marked private or confidential (CLASS) in a shared calendar: the people it is shared with see only
+    // their time, as "Busy" - private ones always, confidential ones if they may only read the calendar (those who
+    // may change it see confidential events in full, to keep the owner's schedule). A class a program made up counts
+    // as private (RFC 5545). FlashlightPrivate keeps these events from being changed by those who see them as "Busy".
+    private array $access = [];
+    // the calendar searched by calendarQuery (its filters test what the user sees)
+    private ?array $query = null;
+
+    // the user's access to a calendar ([calendar id, instance id]): 1 own, 2 read, 3 read-write
+    private function access(array $calendarId): int
+    {
+        if (!isset($this->access[$calendarId[1]])) {
+            $access = $this->pdo->prepare('SELECT access FROM calendarinstances WHERE id = ?');
+            $access->execute([$calendarId[1]]);
+            $this->access[$calendarId[1]] = (int) $access->fetchColumn();
+        }
+        return $this->access[$calendarId[1]];
+    }
+
+    public static function hidden(string $data, int $access): bool
+    {
+        if ($access === Sabre\DAV\Sharing\Plugin::ACCESS_SHAREDOWNER
+            || !preg_match_all('/^CLASS(?:;[^:\r\n]*)?:([^\r\n]*)/mi', $data, $classes)) {
+            return false;
+        }
+        foreach ($classes[1] as $class) {
+            $class = strtoupper(trim($class));
+            if ($class !== 'PUBLIC' && ($class !== 'CONFIDENTIAL' || $access !== Sabre\DAV\Sharing\Plugin::ACCESS_READWRITE)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // what the user sees of an event: null if all of it, else the "Busy" copy (its time, repetition and status),
+    // marked X-FLASHLIGHT-BUSY (programs keep it when they write the event back: FlashlightPrivate)
+    private function busy(array $calendarId, $data): ?string
+    {
+        $data = is_resource($data) ? stream_get_contents($data) : (string) $data;
+        if (!self::hidden($data, $this->access($calendarId))) {
+            return null;
+        }
+        $calendar = Sabre\VObject\Reader::read($data);
+        $keep = ['UID', 'DTSTAMP', 'DTSTART', 'DTEND', 'DURATION', 'DUE', 'RRULE', 'RDATE', 'EXDATE', 'RECURRENCE-ID',
+            'TRANSP', 'STATUS', 'CLASS'];
+        foreach ($calendar->children() as $child) {
+            if ($child instanceof Sabre\VObject\Property) {
+                if (!in_array($child->name, ['VERSION', 'PRODID', 'CALSCALE'], true)) {
+                    $calendar->remove($child);
+                }
+            } elseif ($child->name !== 'VTIMEZONE') {
+                foreach ($child->children() as $part) {
+                    if (!$part instanceof Sabre\VObject\Property || !in_array($part->name, $keep, true)) {
+                        $child->remove($part);
+                    }
+                }
+                $child->add('SUMMARY', 'Busy');
+                $child->add('X-FLASHLIGHT-BUSY', 'TRUE');
+            }
+        }
+        $busy = $calendar->serialize();
+        $calendar->destroy();
+        return $busy;
+    }
+
+    private function shown(array $calendarId, array $object): array
+    {
+        if (isset($object['calendardata']) && ($busy = $this->busy($calendarId, $object['calendardata'])) !== null) {
+            $object['calendardata'] = $busy;
+            $object['etag'] = '"' . md5($busy) . '"';
+            $object['size'] = strlen($busy);
+        }
+        return $object;
+    }
+
+    // the list of a calendar's events gives the "Busy" copies' etags and sizes
+    public function getCalendarObjects($calendarId)
+    {
+        $objects = parent::getCalendarObjects($calendarId);
+        if ($this->access($calendarId) === Sabre\DAV\Sharing\Plugin::ACCESS_SHAREDOWNER) {
+            return $objects;
+        }
+        $marked = $this->pdo->prepare("SELECT uri, calendardata FROM calendarobjects WHERE calendarid = ? AND calendardata LIKE '%CLASS%'");
+        $marked->execute([$calendarId[0]]);
+        $busy = [];
+        foreach ($marked->fetchAll(PDO::FETCH_KEY_PAIR) as $uri => $data) {
+            if (($copy = $this->busy($calendarId, $data)) !== null) {
+                $busy[$uri] = $copy;
+            }
+        }
+        foreach ($objects as &$object) {
+            if (isset($busy[$object['uri']])) {
+                $object['etag'] = '"' . md5($busy[$object['uri']]) . '"';
+                $object['size'] = strlen($busy[$object['uri']]);
+            }
+        }
+        return $objects;
+    }
+
+    public function getCalendarObject($calendarId, $objectUri)
+    {
+        $object = parent::getCalendarObject($calendarId, $objectUri);
+        return $object ? $this->shown($calendarId, $object) : null;
+    }
+
+    public function getMultipleCalendarObjects($calendarId, array $uris)
+    {
+        return array_map(fn($object) => $this->shown($calendarId, $object), parent::getMultipleCalendarObjects($calendarId, $uris));
+    }
+
+    public function calendarQuery($calendarId, array $filters)
+    {
+        $this->query = $calendarId;
+        try {
+            return parent::calendarQuery($calendarId, $filters);
+        } finally {
+            $this->query = null;
+        }
+    }
+
+    protected function validateFilterForObject(array $object, array $filters)
+    {
+        if ($this->query && isset($object['calendardata'])) {
+            $object = $this->shown($this->query, $object);
+        }
+        return parent::validateFilterForObject($object, $filters);
+    }
+}
+
+// An event a person sees as "Busy" (FlashlightCalendars) can't be changed, deleted, moved or written over by them: a
+// calendar they may change doesn't tell their program which events are closed, so the server refuses it as a missing
+// right ({DAV:}need-privileges, which programs take as "read-only").
+// A "Busy" copy (X-FLASHLIGHT-BUSY) never goes over the real event: a program still has it after the person got the
+// right to see the event in full (the iPad's calendar may skip that change, and its "move to another calendar" moves
+// the real event, then writes its own copy over it). The server answers that the program's copy is out of date
+// (412), and the program downloads the real event.
+class FlashlightPrivate
+{
+    private const BUSY = '/^X-FLASHLIGHT-BUSY[;:]/mi';
+
+    public function __construct(private PDO $pdo, private Sabre\DAV\Server $server)
+    {
+    }
+
+    public function guard(RequestInterface $request, ResponseInterface $response): void
+    {
+        $method = $request->getMethod();
+        $path = $request->getPath();
+        $this->check($path, $method === 'PUT' ? '{DAV:}write-content' : '{DAV:}unbind');
+        if (in_array($method, ['MOVE', 'COPY'], true) && $request->getHeader('Destination')) {
+            $this->check($this->server->calculateUri($request->getHeader('Destination')), '{DAV:}write-content');
+        }
+        if ($method === 'PUT') {
+            $body = $request->getBodyAsString();
+            $request->setBody($body);
+            if (preg_match(self::BUSY, $body) && ($stored = $this->stored($path)) && !preg_match(self::BUSY, $stored[1])) {
+                throw new Sabre\DAV\Exception\PreconditionFailed('The event changed: download it again', 'If-Match');
+            }
+        }
+    }
+
+    private function check(string $path, string $privilege): void
+    {
+        if (($stored = $this->stored($path)) && $stored[0] !== Sabre\DAV\Sharing\Plugin::ACCESS_SHAREDOWNER
+            && FlashlightCalendars::hidden($stored[1], $stored[0])) {
+            throw new Sabre\DAVACL\Exception\NeedPrivileges($path, [$privilege]);
+        }
+    }
+
+    // an event as it is stored, with the user's access to its calendar: [access, data], or null
+    private function stored(string $path): ?array
+    {
+        if (!$this->server->tree->nodeExists($path)) {
+            return null;
+        }
+        [$parentPath, $name] = Sabre\Uri\split($path);
+        $calendar = $this->server->tree->getNodeForPath($parentPath);
+        if (!$calendar instanceof Sabre\CalDAV\SharedCalendar) {
+            return null;
+        }
+        $data = $this->pdo->prepare('SELECT calendardata FROM calendarobjects WHERE calendarid = ? AND uri = ?');
+        $data->execute([(int) substr($calendar->getShareResourceUri(), strlen('/ns/share/')), $name]);
+        $data = $data->fetchColumn();
+        return $data === false ? null : [$calendar->getShareAccess(), is_resource($data) ? stream_get_contents($data) : (string) $data];
+    }
+}
+
+class FlashlightAuth extends Sabre\DAV\Auth\Backend\AbstractBasic
+{
+    // a good password check is remembered this long (a changed password works at once; the old one still works
+    // for up to this long on a device that used it)
+    private const CACHE_SECONDS = 600;
+    // a calendar shared with the user gets the color of the palette chosen by its owner (the same for all of that
+    // owner's calendars); the user can change it
+    private const PALETTE = ['#E53935', '#43A047', '#FB8C00', '#8E24AA', '#00ACC1', '#6D4C41', '#D81B60', '#7CB342',
+        '#3949AB', '#F4511E'];
+
+    public function __construct(private PDO $pdo, private Sabre\CalDAV\Backend\PDO $calendars,
+        private FlashlightPrincipals $principals, private string $cache_key)
+    {
+        $this->realm = 'Mail';
+    }
+
+    // the address in lower case is the user's name everywhere
+    public function check(RequestInterface $request, ResponseInterface $response)
+    {
+        $auth = new Sabre\HTTP\Auth\Basic($this->realm, $request, $response);
+        $credentials = $auth->getCredentials();
+        if (!$credentials) {
+            return [false, "No 'Authorization: Basic' header found"];
+        }
+        $user = strtolower(trim($credentials[0]));
+        if (!$this->validateUserPass($user, $credentials[1])) {
+            return [false, 'Username or password was incorrect'];
+        }
+        // the letters to people outside go with the user's own sign-in (FlashlightImip)
+        FlashlightImip::$login = [$user, $credentials[1]];
+        return [true, $this->principalPrefix . $user];
+    }
+
+    protected function validateUserPass($username, $password)
+    {
+        if (!preg_match('/^[^\s@]+@[^\s@]+$/', $username) || $password === '') {
+            $this->failed($username, $password, true);
+            return false;
+        }
+        $ok = $this->password_ok($username, $password);
+        if ($ok !== true) {
+            // (no answer from Dovecot isn't a wrong password: neither remembered nor reported)
+            if ($ok === false) {
+                $this->failed($username, $password, false);
+            }
+            return false;
+        }
+        $uri = 'principals/' . $username;
+        $this->principals->provision($username);
+        $this->principals->domain = strtolower(strrchr($username, '@'));
+        $this->shared_calendars($username, $uri);
+        // the user's scheduling inbox keeps a copy of each meeting message delivered to them (the meeting itself is
+        // in the calendar); only Apple's programs read and remove them, so older ones go after 30 days
+        $this->pdo->prepare('DELETE FROM schedulingobjects WHERE principaluri = ? AND lastmodified < ?')
+            ->execute([$uri, time() - 30 * 86400]);
+        // the versions answers made (FlashlightMeetings): a program is weeks behind at most
+        $this->pdo->prepare('DELETE FROM flashlight_answer_versions WHERE created < ?')->execute([time() - 30 * 86400]);
+        return true;
+    }
+
+    // The sign-in cache keeps an HMAC of the address and password, never the password. A wrong password tried again
+    // within 10 minutes from the same address (failed() remembers it) is refused at once, without asking Dovecot.
+    // true: right, false: wrong, null: Dovecot gave no answer.
+    private function password_ok(string $username, string $password): ?bool
+    {
+        $mac = hash_hmac('sha256', $username . "\0" . $password, $this->cache_key, true);
+        $cached = $this->pdo->prepare('SELECT mac FROM flashlight_auth_cache WHERE username = ? AND expires > ?');
+        $cached->execute([$username, time()]);
+        $known = $cached->fetchColumn();
+        if ($known !== false && hash_equals($known, $mac)) {
+            return true;
+        }
+        $failed = $this->pdo->prepare('SELECT 1 FROM flashlight_auth_failures WHERE mac = ? AND expires > ?');
+        $failed->execute([$this->failure_mac($username, $password), time()]);
+        if ($failed->fetchColumn()) {
+            return false;
+        }
+        $ok = self::imap_login($username, $password);
+        if ($ok === true) {
+            $this->pdo->prepare('REPLACE INTO flashlight_auth_cache (username, mac, expires) VALUES (?, ?, ?)')
+                ->execute([$username, $mac, time() + self::CACHE_SECONDS]);
+            $this->pdo->prepare('DELETE FROM flashlight_auth_cache WHERE expires < ?')->execute([time()]);
+        }
+        return $ok;
+    }
+
+    // One IMAP login to Dovecot (AUTHENTICATE PLAIN with the initial response), telling it the client's address first
+    // (IMAP ID, trusted from 127.0.0.1: login_trusted_networks in dovecot.conf): Dovecot logs that address, and its
+    // slow-down after failed logins (when it is on: without fail2ban) hits that address, not every user of the calendar
+    // (all of whose checks come from 127.0.0.1). fail2ban's IMAP jails skip these logins (lip=127.0.0.1); dav-auth
+    // counts them.
+    private static function imap_login(string $user, string $password): ?bool
+    {
+        $s = @stream_socket_client('tcp://127.0.0.1:143', $errno, $error, 5);
+        if (!$s) {
+            return null;
+        }
+        stream_set_timeout($s, 15);
+        fgets($s);
+        $client = $_SERVER['REMOTE_ADDR'] ?? '';
+        if (filter_var($client, FILTER_VALIDATE_IP)) {
+            fwrite($s, 'a ID ("x-originating-ip" "' . $client . '")' . "\r\n");
+            while (($line = fgets($s)) !== false && strncmp($line, 'a ', 2) !== 0) {
+            }
+        }
+        fwrite($s, 'b AUTHENTICATE PLAIN ' . base64_encode("\0$user\0$password") . "\r\n");
+        $ok = null;
+        while (($line = fgets($s)) !== false) {
+            if (strncmp($line, 'b ', 2) === 0) {
+                $ok = strncmp($line, 'b OK', 4) === 0;
+                break;
+            }
+        }
+        fwrite($s, "c LOGOUT\r\n");
+        fclose($s);
+        return $ok;
+    }
+
+    private function failure_mac(string $username, string $password): string
+    {
+        return hash_hmac('sha256', ($_SERVER['REMOTE_ADDR'] ?? '-') . "\0" . $username . "\0" . $password, $this->cache_key, true);
+    }
+
+    // A wrong password, remembered for 10 minutes (an HMAC of the address, name and password) and reported for
+    // fail2ban once: a program with an old or mistyped password retries it at every sync (DAVx5 several times at
+    // once), and that isn't guessing; every other password counts. The client's address comes before the name it
+    // tried, which is cut and cleaned (a name can't fake an address in the line).
+    private function failed(string $username, string $password, bool $always): void
+    {
+        $this->pdo->prepare('DELETE FROM flashlight_auth_failures WHERE expires < ?')->execute([time()]);
+        $new = $this->pdo->prepare('INSERT IGNORE INTO flashlight_auth_failures (mac, expires) VALUES (?, ?)');
+        $new->execute([$this->failure_mac($username, $password), time() + 600]);
+        if (!$new->rowCount() && !$always) {
+            return;
+        }
+        $name = substr(preg_replace('/[^\x21-\x7e]/', '?', $username), 0, 100);
+        @file_put_contents(__DIR__ . '/logs/auth.log', sprintf("%s DAV login failed from %s for user %s\n",
+            date('Y-m-d H:i:s'), $_SERVER['REMOTE_ADDR'] ?? '-', $name), FILE_APPEND | LOCK_EX);
+    }
+
+    // Calendars shared with the user before their first sign-in waited without a principal (Sabre marks them
+    // invalid): now they are theirs, if the owner is of the same domain. A newly shared calendar (Sabre copies the
+    // owner's color to it) gets the owner's color of the palette, once (flashlight_shares_colored remembers it):
+    // the user may change it.
+    private function shared_calendars(string $username, string $uri): void
+    {
+        $waiting = $this->pdo->prepare("SELECT i.id, o.principaluri AS owner FROM calendarinstances i
+            JOIN calendarinstances o ON o.calendarid = i.calendarid AND o.access = 1
+            WHERE i.principaluri IS NULL AND LOWER(i.share_href) = ?");
+        $waiting->execute(['mailto:' . $username]);
+        $claim = $this->pdo->prepare('UPDATE calendarinstances SET principaluri = ?, share_invitestatus = 2 WHERE id = ?');
+        foreach ($waiting->fetchAll(PDO::FETCH_ASSOC) as $row) {
+            if (strtolower((string) strrchr($row['owner'], '@')) === strtolower(strrchr($username, '@'))) {
+                $claim->execute([$uri, $row['id']]);
+            }
+        }
+        $new = $this->pdo->prepare('SELECT i.id, o.principaluri AS owner FROM calendarinstances i
+            JOIN calendarinstances o ON o.calendarid = i.calendarid AND o.access = 1
+            WHERE i.principaluri = ? AND i.access IN (2, 3)
+              AND i.id NOT IN (SELECT instance_id FROM flashlight_shares_colored)');
+        $new->execute([$uri]);
+        $color = $this->pdo->prepare('UPDATE calendarinstances SET calendarcolor = ? WHERE id = ?');
+        $seen = $this->pdo->prepare('INSERT IGNORE INTO flashlight_shares_colored (instance_id) VALUES (?)');
+        foreach ($new->fetchAll(PDO::FETCH_ASSOC) as $row) {
+            $color->execute([self::PALETTE[crc32($row['owner']) % count(self::PALETTE)], $row['id']]);
+            $seen->execute([$row['id']]);
+        }
+    }
+}
+
+// Letters about meetings from people outside (iMIP): Dovecot hands each delivered letter with a calendar part to
+// http://127.0.0.1:8008/dav/imip/<mailbox> (a Sieve script, with a key written by base.sh), and the meeting goes
+// into the user's calendar, as the admin's settings let it (/mnt/mailserver/etc/calendar/custom.ini):
+// - an answer to the user's meeting (REPLY, answers_from_outside = yes) is taken into the meeting, from an attendee
+//   answering for themselves, not to an older version of it;
+// - an invitation (REQUEST, invitations_from_outside = all or known) goes into the user's first calendar, waiting
+//   for the user's answer, if the user is invited and, with "known", knows the organizer (wrote to them or has them
+//   in contacts, as Roundcube keeps them, or has a meeting with them); its changes and its cancellation (CANCEL)
+//   change the meeting. A change or cancellation of one occurrence of a series is left to the letter (Sabre would
+//   change the whole series).
+// Only a genuine letter from outside counts (see genuine()), from the organizer or the one sending for them for an
+// invitation. The letter stays in the mailbox (logs/imip.log). Colleagues' meetings don't need it: the server
+// delivers them.
+class FlashlightLetters
+{
+    public function __construct(private PDO $pdo, private Sabre\CalDAV\Backend\PDO $calendars,
+        private FlashlightPrincipals $principals)
+    {
+    }
+
+    // [method, what was done]
+    public function take(string $mailbox, string $letter): array
+    {
+        [$head, $body] = self::split($letter);
+        $from = self::address(self::header($head, 'From')[0] ?? '');
+        $ics = self::calendar(self::header($head, 'Content-Type')[0] ?? '', self::header($head, 'Content-Transfer-Encoding')[0] ?? '', $body);
+        try {
+            $vcal = $ics !== null ? Sabre\VObject\Reader::read($ics) : null;
+        } catch (Throwable $e) {
+            $vcal = null;
+        }
+        if (!$vcal || !isset($vcal->VEVENT)) {
+            return ['-', 'no meeting in it'];
+        }
+        $method = strtoupper((string) $vcal->METHOD);
+        if ($method === 'REPLY') {
+            if (self::setting('answers_from_outside', 'yes') === 'no') {
+                return [$method, 'switched off (answers_from_outside)'];
+            }
+        } elseif ($method === 'REQUEST' || $method === 'CANCEL') {
+            $mode = self::setting('invitations_from_outside', 'known');
+            if ($mode !== 'all' && $mode !== 'known') {
+                return [$method, 'switched off (invitations_from_outside)'];
+            }
+        } else {
+            return [$method ?: '-', 'not an invitation or answer'];
+        }
+        if ($from === '' || !self::genuine($head, $from)) {
+            return [$method, 'not authenticated'];
+        }
+        return [$method, $method === 'REPLY' ? $this->answer($mailbox, $from, $vcal) : $this->invitation($mailbox, $from, $vcal, $method, $mode)];
+    }
+
+    // the admin's settings, with their defaults
+    private static function setting(string $name, string $default): string
+    {
+        static $ini = null;
+        $ini ??= @parse_ini_file('/mnt/mailserver/etc/calendar/custom.ini', false, INI_SCANNER_RAW) ?: [];
+        return strtolower(trim((string) ($ini[$name] ?? $default), " \t\"'"));
+    }
+
+    // the user's own copy of a meeting: [row, its calendar data] or null
+    private function stored(string $mailbox, string $uid): ?array
+    {
+        $found = $this->pdo->prepare('SELECT o.id, o.uri, o.etag, o.calendardata, i.calendarid, i.id AS instance FROM calendarobjects o
+            JOIN calendarinstances i ON i.calendarid = o.calendarid AND i.access = 1
+            WHERE i.principaluri = ? AND o.uid = ? LIMIT 1');
+        $found->execute(['principals/' . $mailbox, $uid]);
+        $row = $found->fetch(PDO::FETCH_ASSOC);
+        return $row ? [$row, Sabre\VObject\Reader::read($row['calendardata'])] : null;
+    }
+
+    private static function master(Sabre\VObject\Component\VCalendar $vcal): ?Sabre\VObject\Component
+    {
+        foreach ($vcal->select('VEVENT') as $vevent) {
+            if (!isset($vevent->{'RECURRENCE-ID'})) {
+                return $vevent;
+            }
+        }
+        return null;
+    }
+
+    private function answer(string $mailbox, string $from, Sabre\VObject\Component\VCalendar $reply): string
+    {
+        $event = $reply->VEVENT;
+        $uid = (string) $event->UID;
+        if (!isset($event->ATTENDEE) || self::address((string) $event->ATTENDEE) !== $from) {
+            return 'not the sender\'s own answer';
+        }
+        if (!$stored = $this->stored($mailbox, $uid)) {
+            return 'no such meeting';
+        }
+        [$row, $meeting] = $stored;
+        $master = null;
+        foreach ($meeting->select('VEVENT') as $vevent) {
+            $master ??= $vevent;
+        }
+        if (!$master || !isset($master->ORGANIZER) || self::address((string) $master->ORGANIZER) !== $mailbox) {
+            return 'not the organizer\'s meeting';
+        }
+        // the attendee as the meeting writes them (Sabre adds an unknown sender as a new attendee)
+        $sender = null;
+        foreach ($meeting->select('VEVENT') as $vevent) {
+            foreach ($vevent->select('ATTENDEE') as $attendee) {
+                if (self::address((string) $attendee) === $from) {
+                    $sender = (string) $attendee;
+                }
+            }
+        }
+        if ($sender === null) {
+            return 'not an attendee';
+        }
+        if (isset($event->SEQUENCE, $master->SEQUENCE) && (int) (string) $event->SEQUENCE < (int) (string) $master->SEQUENCE) {
+            return 'an answer to an older version';
+        }
+        $message = new Sabre\VObject\ITip\Message();
+        $message->method = 'REPLY';
+        $message->component = 'VEVENT';
+        $message->uid = $uid;
+        $message->sender = $sender;
+        $message->recipient = 'mailto:' . $mailbox;
+        $message->message = $reply;
+        $updated = (new Sabre\VObject\ITip\Broker())->processMessage($message, $meeting);
+        if (!$updated) {
+            return 'not taken';
+        }
+        $this->save($row, $updated);
+        return 'taken: ' . strtolower((string) ($event->ATTENDEE['PARTSTAT'] ?? '?'));
+    }
+
+    private function invitation(string $mailbox, string $from, Sabre\VObject\Component\VCalendar $invitation, string $method,
+        string $mode): string
+    {
+        $event = $invitation->VEVENT;
+        $uid = (string) $event->UID;
+        $organizer = isset($event->ORGANIZER) ? self::address((string) $event->ORGANIZER) : '';
+        $sentBy = isset($event->ORGANIZER['SENT-BY']) ? self::address((string) $event->ORGANIZER['SENT-BY']) : '';
+        if ($uid === '' || $organizer === '' || ($from !== $organizer && $from !== $sentBy)) {
+            return 'not from the organizer';
+        }
+        $invited = false;
+        foreach ($invitation->select('VEVENT') as $vevent) {
+            foreach ($vevent->select('ATTENDEE') as $attendee) {
+                $invited = $invited || self::address((string) $attendee) === $mailbox;
+            }
+        }
+        if (!$invited) {
+            return 'the user isn\'t invited';
+        }
+        $stored = $this->stored($mailbox, $uid);
+        if (!self::master($invitation)) {
+            return 'one occurrence of a series: left to the letter';
+        }
+        if (!$stored) {
+            if ($method === 'CANCEL') {
+                return 'no such meeting';
+            }
+            if ($mode === 'known' && !$this->known($mailbox, $organizer)) {
+                return 'the organizer isn\'t known to the user';
+            }
+        } else {
+            $master = self::master($stored[1]);
+            if (!$master || !isset($master->ORGANIZER) || self::address((string) $master->ORGANIZER) !== $organizer) {
+                return 'a meeting of another organizer';
+            }
+            if (isset($event->SEQUENCE, $master->SEQUENCE) && (int) (string) $event->SEQUENCE < (int) (string) $master->SEQUENCE) {
+                return 'an older version';
+            }
+        }
+        $message = new Sabre\VObject\ITip\Message();
+        $message->method = $method;
+        $message->component = 'VEVENT';
+        $message->uid = $uid;
+        $message->sequence = (int) (string) ($event->SEQUENCE ?? 0);
+        $message->sender = 'mailto:' . $organizer;
+        $message->recipient = 'mailto:' . $mailbox;
+        $message->message = $invitation;
+        $meeting = (new Sabre\VObject\ITip\Broker())->processMessage($message, $stored[1] ?? null);
+        if (!$meeting) {
+            return 'not taken';
+        }
+        if ($stored) {
+            $this->save($stored[0], $meeting);
+            return $method === 'CANCEL' ? 'cancelled' : 'changed';
+        }
+        // a new meeting, in the user's first calendar (made if the user has none yet)
+        $this->principals->provision($mailbox);
+        $calendar = $this->pdo->prepare('SELECT calendarid, id FROM calendarinstances WHERE principaluri = ? AND access = 1 ORDER BY id LIMIT 1');
+        $calendar->execute(['principals/' . $mailbox]);
+        if (!$calendar = $calendar->fetch(PDO::FETCH_NUM)) {
+            return 'no calendar';
+        }
+        $name = preg_match('/^[A-Za-z0-9@._-]{1,190}$/', $uid) ? $uid . '.ics' : bin2hex(random_bytes(16)) . '.ics';
+        $taken = $this->pdo->prepare('SELECT 1 FROM calendarobjects WHERE calendarid = ? AND uri = ?');
+        $taken->execute([$calendar[0], $name]);
+        if ($taken->fetchColumn()) {
+            $name = bin2hex(random_bytes(16)) . '.ics';
+        }
+        $this->calendars->createCalendarObject([(int) $calendar[0], (int) $calendar[1]], $name, $meeting->serialize());
+        return 'added, waiting for the user\'s answer';
+    }
+
+    // the user wrote to the organizer or has them in contacts (as Roundcube keeps them), or has a meeting with them
+    private function known(string $mailbox, string $organizer): bool
+    {
+        $addresses = $this->pdo->prepare('SELECT email FROM roundcube.calendar_known_address WHERE LOWER(user) = ? AND email LIKE ?');
+        $addresses->execute([$mailbox, '%' . addcslashes($organizer, '%_\\') . '%']);
+        foreach ($addresses->fetchAll(PDO::FETCH_COLUMN) as $field) {
+            if (in_array($organizer, preg_split('/[\s,;]+/', strtolower((string) $field)), true)) {
+                return true;
+            }
+        }
+        $meeting = $this->pdo->prepare("SELECT 1 FROM calendarobjects o JOIN calendarinstances i ON i.calendarid = o.calendarid
+            AND i.access = 1 WHERE i.principaluri = ? AND LOWER(CONVERT(o.calendardata USING utf8mb4)) LIKE ? LIMIT 1");
+        $meeting->execute(['principals/' . $mailbox, '%mailto:' . addcslashes($organizer, '%_\\') . '%']);
+        return (bool) $meeting->fetchColumn();
+    }
+
+    // a changed meeting saved; a phone's change made before it synced this one is merged with it (FlashlightMeetings)
+    private function save(array $row, Sabre\VObject\Component\VCalendar $meeting): void
+    {
+        $this->calendars->updateCalendarObject([(int) $row['calendarid'], (int) $row['instance']], $row['uri'], $meeting->serialize());
+        $etag = $this->pdo->prepare('SELECT etag FROM calendarobjects WHERE id = ?');
+        $etag->execute([$row['id']]);
+        $this->pdo->prepare('REPLACE INTO flashlight_answer_versions (object_id, etag_before, etag_after, created) VALUES (?, ?, ?, ?)')
+            ->execute([$row['id'], $row['etag'], $etag->fetchColumn(), time()]);
+    }
+
+    // Genuine: a letter from outside (our Postfix took it without a sign-in: ESMTP or ESMTPS, not ESMTPSA), with the
+    // Authentication-Results header our server wrote on taking it (right below Postfix's Received header, above the
+    // sender's own headers, so a sender can't write one there) saying dmarc=pass for the sender's domain, or
+    // dkim=pass for a signature of the sender's domain or its parent (OpenDKIM's check without the spam filter)
+    private static function genuine(string $head, string $from): bool
+    {
+        preg_match_all('/^([A-Za-z0-9-]+):[ \t]*(.*)$/m', $head, $m, PREG_SET_ORDER);
+        $host = preg_quote(gethostname(), '/');
+        $results = null;
+        $taken = false;
+        foreach ($m as [, $name, $value]) {
+            $name = strtolower($name);
+            if (!$taken) {
+                if ($name === 'received' && preg_match('/\bby ' . $host . ' \(Postfix\) with (\S+)/i', $value, $proto)) {
+                    if (!preg_match('/^E?SMTPS?$/i', $proto[1])) {
+                        return false;
+                    }
+                    $taken = true;
+                }
+            } elseif ($name === 'received') {
+                break;
+            } elseif ($name === 'authentication-results') {
+                $results = $value;
+                break;
+            }
+        }
+        $parts = array_map('trim', explode(';', (string) $results));
+        if ($results === null || strcasecmp(array_shift($parts), gethostname()) !== 0) {
+            return false;
+        }
+        $domain = substr(strrchr($from, '@'), 1);
+        foreach ($parts as $part) {
+            if (preg_match('/^dmarc=pass\b.*\bheader\.from=([^\s;]+)/i', $part, $r) && strcasecmp($r[1], $domain) === 0) {
+                return true;
+            }
+            if (preg_match('/^dkim=pass\b.*\bheader\.d=([^\s;]+)/i', $part, $r)) {
+                $signer = strtolower($r[1]);
+                if ($signer === $domain || str_ends_with($domain, '.' . $signer)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static function split(string $part): array
+    {
+        $at = preg_match('/\r?\n\r?\n/', $part, $m, PREG_OFFSET_CAPTURE) ? $m[0][1] : strlen($part);
+        return [preg_replace('/\r?\n[ \t]+/', ' ', substr($part, 0, $at)), (string) substr($part, $at + strlen($m[0][0] ?? ''))];
+    }
+
+    private static function header(string $head, string $name): array
+    {
+        preg_match_all('/^' . preg_quote($name, '/') . ':[ \t]*(.*)$/mi', $head, $m);
+        return array_map('trim', $m[1]);
+    }
+
+    private static function address(string $value): string
+    {
+        $value = preg_replace('/^mailto:/i', '', trim($value));
+        if (preg_match('/<([^<>\s]+@[^<>\s]+)>/', $value, $m)) {
+            $value = $m[1];
+        }
+        return preg_match('/^[^\s<>@]+@[^\s<>@]+$/', $value) ? strtolower($value) : '';
+    }
+
+    // the text/calendar part of a letter (in nested multiparts too), decoded
+    private static function calendar(string $type, string $encoding, string $body, int $depth = 0): ?string
+    {
+        if (stripos($type, 'text/calendar') === 0) {
+            return match (strtolower(trim($encoding))) {
+                'base64' => base64_decode($body),
+                'quoted-printable' => quoted_printable_decode($body),
+                default => $body,
+            };
+        }
+        if ($depth > 5 || stripos($type, 'multipart/') !== 0 || !preg_match('/boundary="?([^";]+)"?/i', $type, $m)) {
+            return null;
+        }
+        foreach (explode('--' . $m[1], $body) as $part) {
+            [$head, $content] = self::split(ltrim($part, "\r\n"));
+            $found = self::calendar(self::header($head, 'Content-Type')[0] ?? '',
+                self::header($head, 'Content-Transfer-Encoding')[0] ?? '', $content, $depth + 1);
+            if ($found !== null) {
+                return $found;
+            }
+        }
+        return null;
+    }
+}
+
+// a person's busy times from their own calendars (events marked free and cancelled ones don't count, nor calendars
+// the owner took out of their busy time: schedule-calendar-transp "transparent", RFC 6638, as Sabre's own scheduling
+// does); an active mailbox of the domain without a calendar yet has no events, so it is free (unknown would look like
+// a wrong address)
+function freebusy(string $email, FlashlightAuth $auth, Sabre\CalDAV\Backend\PDO $calendars, FlashlightPrincipals $principals): void
+{
+    [$ok, $principal] = $auth->check(Sabre\HTTP\Sapi::getRequest(), new Sabre\HTTP\Response());
+    if (!$ok) {
+        header('WWW-Authenticate: Basic realm="Mail", charset="UTF-8"');
+        http_response_code(401);
+        return;
+    }
+    $user = substr($principal, strlen('principals/'));
+    $email = strtolower(rawurldecode($email));
+    $own = array_filter($calendars->getCalendarsForUser('principals/' . $email), fn($c) => ($c['share-access'] ?? 1) == 1);
+    // only people of the user's own mail domain who have a calendar or an active mailbox
+    if (strrchr($email, '@') !== strrchr($user, '@') || (!$own && !$principals->active_mailbox($email))) {
+        http_response_code(404);
+        return;
+    }
+    $utc = new DateTimeZone('UTC');
+    $range = function (string $name, string $default) use ($utc) {
+        $value = isset($_GET[$name]) ? DateTime::createFromFormat('Ymd\THis\Z', (string) $_GET[$name], $utc) : false;
+        return $value ?: new DateTime($default, $utc);
+    };
+    $start = $range('start', '-7 days');
+    $end = $range('end', '+26 weeks');
+    $filter = ['name' => 'VCALENDAR', 'prop-filters' => [], 'is-not-defined' => false, 'time-range' => null,
+        'comp-filters' => [['name' => 'VEVENT', 'comp-filters' => [], 'prop-filters' => [], 'is-not-defined' => false,
+            'time-range' => ['start' => $start, 'end' => $end]]]];
+    $objects = [];
+    $transp = '{' . Sabre\CalDAV\Plugin::NS_CALDAV . '}schedule-calendar-transp';
+    foreach ($own as $cal) {
+        if (isset($cal[$transp]) && $cal[$transp]->getValue() === 'transparent') {
+            continue;
+        }
+        foreach ($calendars->getMultipleCalendarObjects($cal['id'], $calendars->calendarQuery($cal['id'], $filter)) as $o) {
+            $objects[] = Sabre\VObject\Reader::read($o['calendardata']);
+        }
+    }
+    $result = (new Sabre\VObject\FreeBusyGenerator($start, $end, $objects, $utc))->getResult();
+    $result->VFREEBUSY->add('ORGANIZER', 'mailto:' . $email);
+    header('Content-Type: text/calendar; charset=utf-8');
+    echo $result->serialize();
+}
+
+$principals = new FlashlightPrincipals($pdo);
+$calendars = new FlashlightCalendars($pdo);
+$principals->calendars = $calendars;
+$auth = new FlashlightAuth($pdo, $calendars, $principals, $cfg['cache_key']);
+
+// a letter about a meeting, from Dovecot on the server itself (FlashlightLetters)
+if (preg_match('#^/imip/([^/@]+@[^/]+)$#', $_SERVER['PATH_INFO'] ?? '', $m)) {
+    if (($_SERVER['SERVER_PORT'] ?? '') !== '8008' || ($_SERVER['REQUEST_METHOD'] ?? '') !== 'POST'
+        || !isset($cfg['imip_key']) || !hash_equals($cfg['imip_key'], (string) ($_SERVER['HTTP_X_FLASHLIGHT_KEY'] ?? ''))) {
+        http_response_code(403);
+        exit;
+    }
+    $mailbox = strtolower(rawurldecode($m[1]));
+    $letter = (string) file_get_contents('php://input', false, null, 0, 10 * 1024 * 1024);
+    [$method, $result] = (new FlashlightLetters($pdo, $calendars, $principals))->take($mailbox, $letter);
+    [$head] = preg_split('/\r?\n\r?\n/', $letter, 2);
+    preg_match('/^From:[ \t]*(.*)$/mi', preg_replace('/\r?\n[ \t]+/', ' ', $head), $from);
+    @file_put_contents(__DIR__ . '/logs/imip.log', sprintf("%s %s letter from %s to %s: %s\n", date('Y-m-d H:i:s'),
+        $method, substr(preg_replace('/[^\x20-\x7e]/', '?', trim($from[1] ?? '-')), 0, 100), $mailbox, $result),
+        FILE_APPEND | LOCK_EX);
+    http_response_code(204);
+    exit;
+}
+
+if (preg_match('#^/freebusy/([^/]+)\.ifb$#', $_SERVER['PATH_INFO'] ?? '', $m)) {
+    freebusy($m[1], $auth, $calendars, $principals);
+    exit;
+}
+
+$server = new Sabre\DAV\Server([
+    new FlashlightPrincipalCollection($principals),
+    new Sabre\CalDAV\CalendarRoot($principals, $calendars),
+    new FlashlightAddressBookRoot($principals, new FlashlightColleagues($pdo)),
+]);
+$server->setBaseUri('/dav/');
+$names = new FlashlightNames($pdo);
+// A calendar shared with the user is reported with its real owner ({DAV:}owner): Sabre names the user, and the
+// Kolab calendar would then take a read-only calendar for the user's own and offer to edit its events (the webmail
+// also shows the owner's address before the name of such a calendar)
+$server->on('propFind', function (Sabre\DAV\PropFind $propFind, Sabre\DAV\INode $node) use ($names, $server) {
+    if (!$node instanceof Sabre\DAV\Sharing\ISharedNode
+        || $node->getShareAccess() === Sabre\DAV\Sharing\Plugin::ACCESS_SHAREDOWNER
+        || !$owner = $names->owner((int) substr($node->getShareResourceUri(), strlen('/ns/share/')))) {
+        return;
+    }
+    $propFind->handle('{DAV:}owner', fn() => new Sabre\DAV\Xml\Property\Href($server->getBaseUri() . 'principals/' . $owner[0] . '/'));
+}, 10);
+// The name of a calendar without one of its own (FlashlightNames). After Sabre's own listener at 120, which sets
+// all of a calendar's properties at once.
+$server->on('propFind', function (Sabre\DAV\PropFind $propFind, Sabre\DAV\INode $node) use ($names) {
+    if (!$node instanceof Sabre\CalDAV\SharedCalendar
+        || (!$propFind->isAllProps() && $propFind->getStatus('{DAV:}displayname') === null)
+        || (string) $propFind->get('{DAV:}displayname') !== '') {
+        return;
+    }
+    $calendar = (int) substr($node->getShareResourceUri(), strlen('/ns/share/'));
+    if ($node->getShareAccess() === Sabre\DAV\Sharing\Plugin::ACCESS_SHAREDOWNER) {
+        $owner = $names->owner($calendar);
+        $name = $owner ? $names->own($owner[0]) : null;
+    } else {
+        $name = $names->shared($calendar, ($_SERVER['SERVER_PORT'] ?? '') === '8008');
+    }
+    if ($name !== null) {
+        $propFind->set('{DAV:}displayname', $name);
+    }
+}, 125);
+$server->addPlugin(new Sabre\DAV\Auth\Plugin($auth));
+// a listing shows only what the user may read (Sabre lists the names of the others too: of someone else's events
+// and cards, a card's name telling whose address it is)
+$acl = new Sabre\DAVACL\Plugin();
+$acl->hideNodesFromListings = true;
+$server->addPlugin($acl);
+$server->addPlugin(new Sabre\CalDAV\Plugin());
+// the colleagues' address book (FlashlightColleagues)
+$server->addPlugin(new Sabre\CardDAV\Plugin());
+// meetings (RFC 6638): when the organizer saves a meeting, the server puts it in the calendars of the people of its
+// domain it invites (waiting for their answer), and their answers, changes and cancellations go back and forth by
+// themselves; people outside get the webmail's invitation letters
+$server->addPlugin(new FlashlightSchedule($names));
+// people the server couldn't deliver to get a letter (FlashlightImip)
+FlashlightImip::$pdo = $pdo;
+$server->on('schedule', [FlashlightImip::class, 'schedule'], 120);
+// the organizer's changes in programs that don't keep up with the answers (FlashlightMeetings): after the sign-in
+// and the access check (10, 20), and before Sabre sends a change (100) or delivers an answer (100)
+$meetings = new FlashlightMeetings($pdo, $server, $names);
+$server->on('beforeMethod:PUT', [$meetings, 'before_put']);
+$server->on('calendarObjectChange', [$meetings, 'change'], 90);
+$server->on('schedule', [$meetings, 'answer_before'], 90);
+$server->on('schedule', [$meetings, 'answer_after'], 115);
+// events others see as "Busy" (FlashlightPrivate): after the sign-in and the access check (10, 20)
+$private = new FlashlightPrivate($pdo, $server);
+foreach (['PUT', 'DELETE', 'MOVE', 'COPY'] as $method) {
+    $server->on('beforeMethod:' . $method, [$private, 'guard'], 30);
+}
+$server->addPlugin(new Sabre\DAV\Sync\Plugin());
+$server->addPlugin(new Sabre\DAV\Sharing\Plugin());
+$server->addPlugin(new Sabre\CalDAV\SharingPlugin());
+$server->addPlugin(new Sabre\CalDAV\ICSExportPlugin());
+// other properties programs set on calendars (the Kolab calendar saves its "alarms" with the color and the name;
+// without a place for it, Sabre would refuse the whole change)
+$server->addPlugin(new Sabre\DAV\PropertyStorage\Plugin(new Sabre\DAV\PropertyStorage\Backend\PDO($pdo)));
+$server->exec();

@@ -4,6 +4,109 @@
 All notable changes of Flashlight Mail Server. Each release has a tag (`v1.0`, ...) and a page under GitHub
 Releases with its templates. How to move a server to a newer release: [docs/UPGRADING.md](docs/UPGRADING.md).
 
+## [1.4] - 2026-12-17
+
+Calendars and contacts (BETA) in the webmail and for phones and computers, mail programs that set themselves up
+from a mail address, upgrades that survive a Spot interruption or a second install at the same time, and
+Rspamd 4.3.2. The data on EFS need no migration.
+
+| Program | 1.3 | 1.4 |
+|---|---|---|
+| AlmaLinux (server base image) | 10.3 | 10.3 |
+| Roundcube (webmail) | 1.7.7 | 1.7.7 |
+| Roundcube skin Larry | 03ccd35 | 03ccd35 |
+| PostfixAdmin | 4.0.7 | 4.0.7 |
+| phpMyAdmin | 5.2.3 | 5.2.3 |
+| Rspamd (spam filter) | 4.3.1 | **4.3.2** |
+| oletools (macro check in attachments) | 0.60.2 | 0.60.2 |
+| olefy (connects oletools to Rspamd) | 9c01c57 | 9c01c57 |
+| amazon-efs-utils (EFS client) | 4.0.0 | **4.0.1** |
+| Kolab calendar plugins (webmail calendar) | — | **3.6.1** |
+| SabreDAV (CalDAV/CardDAV server) | — | **4.7.1** |
+| libphonenumber (phone numbers) | — | **9.0.45** |
+
+### Upgrading from 1.3
+
+Follow [docs/UPGRADING.md](docs/UPGRADING.md). No parameter needs to change: keep them all as they are.
+
+The data need no migration: the event log shows `UPGRADE data 1.3 -> 1.4` and `UPGRADE data now at 1.4`. The
+new instance makes what the calendar needs: the `caldav` database and the calendar's tables in Roundcube's.
+Each user's calendar is made at their first sign-in. If the install fails before the server is ready, the data
+go back to 1.3 by themselves (`data back at Flashlight 1.3`), as in 1.3.
+
+The calendar is on for everyone at once. It is BETA: to keep it out of the webmail for now, see
+[Turning the calendar off](docs/CALENDAR.md#turning-the-calendar-off).
+
+The stage 1 update adds discovery records to every mail domain's zone: SRV for `_imaps`, `_submission`,
+`_submissions`, `_caldavs` and `_carddavs`, and TXT for the last two. If you made records with these names
+yourself, Flashlight's replace them.
+
+If you have global Sieve scripts of your own in `sieve_before2` to `sieve_before10`
+(`/mnt/mailserver/etc/dovecot/custom.conf`), move them to `sieve_before11` or later before the upgrade: those
+slots are Flashlight's now.
+
+From 1.1 or 1.2, upgrade straight to 1.4 and keep the parameters; read the notes of the releases in between too.
+From 1.0, first change the parameters listed under "Upgrading from 1.0" of 1.1 below.
+
+### Added
+
+- Calendars and contacts (BETA), guide: [docs/CALENDAR.md](docs/CALENDAR.md). A calendar in the webmail, and
+  CalDAV and CardDAV for phones and computers (iPhone, iPad, Android with DAVx5, Thunderbird, Mac, classic
+  Outlook for Windows with the free CalDav Synchronizer add-in):
+  - meetings with invitations and answers by mail, with colleagues and people outside;
+  - a calendar shown to colleagues to read, or to read and change: an assistant makes meetings in the manager's
+    calendar in the manager's name, and answers invitations for them;
+  - private and confidential events: others see "Busy" and the time only;
+  - invitations and answers from outside go into the calendar by themselves; by default an invitation only from
+    someone you wrote to or have in your contacts, settings in `/mnt/mailserver/etc/calendar/custom.ini`;
+  - the address book "Colleagues" with everyone of the mail domain, in the webmail and on phones, with the mobile
+    and work numbers each person adds in the webmail's settings;
+  - a colleague's busy times on your calendar: find them in the calendar list's search; each calendar has "Count
+    in my busy time" for what colleagues see;
+  - deleting a mailbox also deletes its calendars, keeping a copy in the trash (`.ics` files);
+  - the administrator can turn the calendar off in the webmail with one setting
+    ([how](docs/CALENDAR.md#turning-the-calendar-off)).
+- Mail programs and phones set themselves up from a mail address: the DNS of each mail domain gets the records
+  that point them to the server for mail (IMAP, sending), calendars and contacts.
+
+### Changed
+
+- With fail2ban on, Dovecot no longer makes every login from an address wait a few seconds after a failed one: an
+  office behind one address no longer waits because of one phone with an old password. fail2ban guards the logins;
+  without it the slow-down stays.
+
+- A failed webmail sign-in counts only for the web, not for mail programs; so does a failed calendar sign-in (new
+  in this release): a phone with an old calendar password doesn't get its owner's mail programs banned.
+
+- Global Sieve scripts: the slots `sieve_before2` to `sieve_before10` are Flashlight's now; an administrator's own
+  scripts go from `sieve_before11`.
+
+- Quieter logs: scanners' requests for missing PHP files no longer reach PHP and no longer log "Primary script
+  unknown", refused requests by IP address no longer log an error each, and sshd no longer logs
+  "AuthorizedKeysCommand path is not absolute" (EC2 Instance Connect, which the server doesn't use, is removed
+  instead of overridden).
+- Mail storage statistics page: the storage growth figures stand in even columns, so the row no longer shifts as the
+  periods fill in, and the size stored now is set apart from them.
+- amazon-efs-utils 4.0.1 (mounts the mail storage): the encrypted connection to EFS keeps its local port while the
+  EFS proxy restarts, so nothing else can take it and the mail storage stays reachable.
+- Rspamd 4.3.2 (spam filter): a critical memory error in its HTTP handling is fixed, it accepts only well-formed
+  HTTP, and a worker that hangs is restarted after about 4 minutes; PDF attachments are checked faster and more
+  accurately.
+- The users of OpenDKIM, Valkey, Rspamd and ClamAV's updater have fixed IDs (5003 to 5006), like the mail and
+  webmail users: their files on the mail storage keep the right owner whichever release's instance runs on it,
+  also when an instance of the previous release takes over again after a failed upgrade.
+
+### Fixed
+
+- Two installs on the mail storage at once no longer break each other. When the old server is replaced (a Spot
+  interruption) while a stack update installs the new one, the older install now stops as soon as the newer one
+  takes the mail storage over, and leaves the data to it; before, both went on, ran two databases on the same
+  files, and an upgrade could end with data that had to be restored by hand. An upgrade that an interrupted
+  install left unfinished is now undone first and then made afresh.
+- One user's wrong password no longer slows down sign-in to the webmail for everyone: the mail server delayed
+  all sign-ins coming through the webmail after a few failures. fail2ban now sees the real address of each
+  webmail sign-in.
+
 ## [1.3] - 2026-12-02
 
 Upgrades that are all or nothing, ClamAV security fixes as soon as EPEL has them, stricter mailbox passwords,

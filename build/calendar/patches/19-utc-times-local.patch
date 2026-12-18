@@ -1,0 +1,19 @@
+diff --git a/plugins/libcalendaring/libcalendaring.php b/plugins/libcalendaring/libcalendaring.php
+index 5f45e344..65b94b05 100644
+--- a/plugins/libcalendaring/libcalendaring.php
++++ b/plugins/libcalendaring/libcalendaring.php
+@@ -356,6 +356,14 @@ class libcalendaring extends rcube_plugin
+             return $fromto;
+         }
+ 
++        // an event with its times in UTC (as Gmail writes them) is shown in the user's time zone (Flashlight)
++        foreach (['start', 'end'] as $key) {
++            if (empty($event['allday']) && in_array(strtoupper($getTimezone($event[$key])), ['UTC', 'Z', '+00:00', 'GMT', 'ETC/UTC'])) {
++                $event[$key] = clone $event[$key];
++                $event[$key]->setTimezone($this->timezone);
++            }
++        }
++
+         if ($event['allday']) {
+             $fromto = $formatDate($event['start'], $date_format);
+             if (($todate = $formatDate($event['end'], $date_format)) != $fromto) {

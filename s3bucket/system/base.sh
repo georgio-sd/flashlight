@@ -84,12 +84,12 @@ sed -i "s/^udp6\(.*\)/#udp6\1/; s/^tcp6\(.*\)/#tcp6\1/" /etc/netconfig
 # Disabling amazon-ssm-agent
 systemctl disable amazon-ssm-agent
 #
-# Disabling EC2 Instance Connect: the image's package makes sshd look up temporary keys in the instance metadata at
-# every key login, as user ec2-instance-connect, which the metadata rule below refuses (root only), so it only logged
-# "failed to get IMDS token". The server is entered with the stack's key pair. sshd keeps the first value it reads
-# and reads its drop-ins in name order, so this file wins over the package's 60-ec2-instance-connect.conf, also
-# after package updates. To use Instance Connect, delete it (its lookup also needs the metadata).
-echo 'AuthorizedKeysCommand none' > /etc/ssh/sshd_config.d/50-flashlight.conf
+# Removing EC2 Instance Connect: the image's package makes sshd look up temporary keys in the instance metadata at
+# every key login that the key files don't settle, as user ec2-instance-connect, which the metadata rule below
+# refuses (root only). Overriding its setting with "AuthorizedKeysCommand none" only traded that error for another
+# ("AuthorizedKeysCommand path is not absolute"). The server is entered with the stack's key pair; a removed package
+# doesn't come back with updates. The install reboots at the end, so sshd reads its config without it.
+dnf remove -y ec2-instance-connect
 #
 # Disabling nm-cloud-setup: it sets up extra private IPs and network interfaces from the instance metadata, and the
 # server has one interface with one IP (AWS maps the Elastic IP itself). Left on, it polls the metadata every 5
@@ -123,7 +123,7 @@ sed -i 's/^daemon = 1/daemon = 0/' /etc/tuned/tuned-main.conf
 #
 # Installing amazon-efs-utils (prebuilt RPM, see build/efs-utils.md) and mounting EFS
 cd ~
-efs_rpm=amazon-efs-utils-4.0.0-1.el10.x86_64.rpm
+efs_rpm=amazon-efs-utils-4.0.1-1.el10.x86_64.rpm
 aws s3 cp s3://$BUCKET_CONFIG/$efs_rpm .
 dnf install -y ./$efs_rpm
 rm $efs_rpm
@@ -161,15 +161,60 @@ done
 # kept for services-shutdown, which takes the address back if a newer instance fails and is terminated
 echo "$EIP_ID" > /usr/local/etc/eip-allocation-id
 #
-# Creating directories, the vmail user (owner of all mailboxes) and the webmail user (Roundcube's PHP-FPM pool).
-# Their IDs are fixed: EFS keeps file owners as numbers, which every new instance must map to the same users.
+# Creating directories and the users that own files on EFS.
+# Their IDs are fixed: EFS keeps file owners as numbers, which every instance of every release must map to the same
+# users (an instance of another release resumes on the same EFS after a failed upgrade). Packages and the image take
+# system IDs one after another from 999 down, so their numbers move whenever a package or the image adds a user;
+# ours are in 5000+, which no package, image or person gets. A new user that owns files on EFS gets the next number
+# here, kept for good; all are made on every instance, whatever is installed (a user without files costs nothing).
+# Users that own nothing on EFS (unbound, dovenull, olefy, clamscan...) keep the package's number: each instance is
+# installed from scratch. mysql, postfix, apache and dovecot have the distribution's own fixed IDs (27, 89, 48, 97).
+# The packages' users are made as the packages define them; the packages then keep them (systemd-sysusers and
+# rspamd's useradd skip a user that exists).
 # Writing this instance's EFS flag makes the instance that runs now stop its services (double-inst-prot).
 rm -f /mnt/mailserver/flag-ec2id-*
 printf "Do not delete this file" > /mnt/mailserver/flag-ec2id-$instid
+# (install-finish and upgrade-data rollback: this instance wrote its flag, so a missing one means another instance
+# took the EFS over)
+touch /usr/local/etc/efs-flag-written
+#
+# Install guard. While the install runs, another instance may take the EFS over (its flag replaces this one's): an
+# Auto Scaling replacement started during a stack update, for example. Two installs on one EFS break each other (two
+# MariaDB servers on one database), so this install stops at once: base.sh ends with the command it runs, then
+# what it started that writes to the EFS is stopped. install-finish then sees the lost flag and changes nothing
+# more on EFS. The guard ends with base.sh (double-inst-prot watches after the reboot). setsid: the guard has its
+# own process group, base.sh shares its group with the timeout of UserData.
+setsid bash -c '
+  while sleep 5; do
+    kill -0 $0 2> /dev/null || exit 0
+    [ -f /mnt/mailserver/flag-ec2id-$1 ] && continue
+    kill -TERM -- -$(ps -o pgid= -p $0 | tr -d " ")
+    systemctl stop mariadb postfix dovecot httpd php-fpm opendkim valkey rspamd clamav-freshclam 2> /dev/null
+    taker=$(find /mnt/mailserver -maxdepth 1 -name "flag-ec2id-*" -printf "%f" -quit)
+    /usr/local/sbin/instance-log STOP "instance ${taker#flag-ec2id-} took over the EFS during this install: install stopped"
+    exit 0
+  done' $$ $instid < /dev/null > /dev/null 2>&1 &
+# vmail: all mailboxes
 groupadd -g 5000 vmail
 useradd -M -d /mnt/mailserver/mail -g 5000 -u 5000 -s /sbin/nologin vmail
+# webmail: Roundcube's PHP-FPM pool
 groupadd -g 5001 webmail
 useradd -M -d /nonexistent -g 5001 -u 5001 -s /sbin/nologin webmail
+# dav: the CalDAV server's PHP-FPM pool
+groupadd -g 5002 dav
+useradd -M -d /nonexistent -g 5002 -u 5002 -s /sbin/nologin dav
+# opendkim: the DKIM keys (its group; the package adds it to the mail group)
+groupadd -g 5003 opendkim
+useradd -M -d /run/opendkim -g 5003 -u 5003 -s /sbin/nologin -c 'OpenDKIM Milter' opendkim
+# valkey: Rspamd's learning (/mnt/mailserver/valkey)
+groupadd -g 5004 valkey
+useradd -M -d /dev/null -g 5004 -u 5004 -s /sbin/nologin -c 'Valkey Database Server' valkey
+# _rspamd: Rspamd's settings and statistics (/mnt/mailserver/rspamd)
+groupadd -g 5005 _rspamd
+useradd -M -d /var/lib/rspamd -g 5005 -u 5005 -s /bin/false -c 'Rspamd user' _rspamd
+# clamupdate: ClamAV's signatures (/mnt/mailserver/clamav; the package adds it to virusgroup)
+groupadd -g 5006 clamupdate
+useradd -M -d /var/lib/clamav -g 5006 -u 5006 -s /sbin/nologin -c 'Clamav database update user' clamupdate
 if [ ! -f $flag ]; then
   mkdir /mnt/mailserver/root /mnt/mailserver/automation /mnt/mailserver/log /mnt/mailserver/backup
   mkdir /mnt/mailserver/www /mnt/mailserver/etc /mnt/mailserver/mail
@@ -264,17 +309,18 @@ printf '%s\n' "# Flashlight: instance metadata for root only (base.sh). DON'T ED
 echo 'include "/etc/nftables/flashlight-imds.nft"' >> /etc/sysconfig/nftables.conf
 #
 # Webmail's network access, for the webmail user only (Roundcube's PHP-FPM pool). Roundcube needs IMAP (143),
-# sending (587) and ManageSieve (4190) on the server itself (its database is a unix socket, which nftables doesn't
-# see). The rest is refused: a broken-into Roundcube can't reach port 25, the Rspamd controller or Valkey (no
-# password from the server itself), nor the internet.
+# sending (587), ManageSieve (4190) and the CalDAV server of its calendar (8008) on the server itself (its
+# database is a unix socket, which nftables doesn't see). The rest is refused: a broken-into Roundcube can't reach
+# port 25, the Rspamd controller or Valkey (no password from the server itself), nor the internet.
 # The admin's exceptions (etc/nftables/webmail.nft on EFS, see INSTALL.md) go in before the reject. nftables
 # loads at boot, before EFS is mounted, so webmail-firewall copies them to the instance, only after nft checked
 # them (a broken file would stop every rule from loading at the next boot, the IMDS rule included). The rule file
 # starts by deleting its table, so it reloads alone, at once, without touching the other tables (fail2ban's).
 custom_file /mnt/mailserver/etc/nftables/webmail.nft \
-  "# Your exceptions to the network rule of webmail (Roundcube): it may connect only to IMAP (143), sending (587)" \
-  "# and ManageSieve (4190) on the server itself, which is all Roundcube needs. A plugin that connects elsewhere" \
-  "# needs a line here. Flashlight upgrades never change this file. After editing, run:" \
+  "# Your exceptions to the network rule of webmail (Roundcube): it may connect only to IMAP (143), sending (587)," \
+  "# ManageSieve (4190) and the calendar's CalDAV server (8008) on the server itself, which is all Roundcube needs." \
+  "# A plugin that connects elsewhere needs a line here. Flashlight upgrades never change this file. After editing," \
+  "# run:" \
   "#   sudo /usr/local/sbin/webmail-firewall" \
   "# Examples (remove the \"#\" and put in your ports and addresses):" \
   "#   meta skuid webmail tcp dport 443 accept                                  (HTTPS anywhere)" \
@@ -285,7 +331,7 @@ printf '%s\n' "# Flashlight: webmail's network access (base.sh). DON'T EDIT: rew
   "# your exceptions go to /mnt/mailserver/etc/nftables/webmail.nft (then run: sudo /usr/local/sbin/webmail-firewall)" \
   'table inet flashlight_webmail' 'delete table inet flashlight_webmail' \
   'table inet flashlight_webmail {' '  chain output {' '    type filter hook output priority 0; policy accept;' \
-  '    meta skuid webmail ip daddr 127.0.0.1 tcp dport { 143, 587, 4190 } accept' \
+  '    meta skuid webmail ip daddr 127.0.0.1 tcp dport { 143, 587, 4190, 8008 } accept' \
   '    include "/etc/nftables/flashlight-webmail-custom.nft"' '    meta skuid webmail reject' '  }' '}' \
   > /etc/nftables/flashlight-webmail.nft
 : > /etc/nftables/flashlight-webmail-custom.nft
@@ -313,6 +359,16 @@ echo 'include "/etc/nftables/flashlight-webmail.nft"' >> /etc/sysconfig/nftables
 systemctl enable --now nftables
 /usr/local/sbin/webmail-firewall ||
   /usr/local/sbin/instance-log WARN "webmail-firewall: error in etc/nftables/webmail.nft, your exceptions are left out (details in the install log)"
+# The CalDAV server's network access, for the dav user (its PHP-FPM pool): only IMAP on the server itself, where it
+# checks the users' passwords, and the sending port (587), where it sends meeting letters to people outside with
+# the user's own sign-in (its database is a unix socket); nothing else, the internet included
+printf '%s\n' "# Flashlight: the CalDAV server's network access (base.sh). DON'T EDIT: rewritten on every new instance." \
+  'table inet flashlight_dav' 'delete table inet flashlight_dav' \
+  'table inet flashlight_dav {' '  chain output {' '    type filter hook output priority 0; policy accept;' \
+  '    meta skuid dav ip daddr 127.0.0.1 tcp dport { 143, 587 } accept' '    meta skuid dav reject' '  }' '}' \
+  > /etc/nftables/flashlight-dav.nft
+echo 'include "/etc/nftables/flashlight-dav.nft"' >> /etc/sysconfig/nftables.conf
+nft -f /etc/nftables/flashlight-dav.nft
 #
 # Swap: a cushion for short memory peaks (ClamAV holds two copies of its database while it loads new signatures,
 # for example), so the kernel doesn't stop a service when memory runs out for a moment; the server slows down
@@ -575,8 +631,8 @@ fi
 #
 # Spot instances: on the interruption notice and on the weekly price check the instance stops its
 # services and asks the ASG to replace it (replace-instance); events go to /mnt/mailserver/log/instance.log
-for tool in replace-instance rebuild-check mailbox-cleanup db-backup outbound-alert valkey-check storage-stats \
-    forwarding-list; do
+for tool in replace-instance rebuild-check mailbox-cleanup calendar-cleanup db-backup outbound-alert valkey-check \
+    storage-stats forwarding-list; do
   aws s3 cp s3://$BUCKET_CONFIG/$tool /mnt/mailserver/automation/
   chmod 700 /mnt/mailserver/automation/$tool
 done
@@ -689,6 +745,23 @@ mkdir /etc/dovecot
 aws s3 cp s3://$BUCKET_CONFIG/dovecot.conf /etc/dovecot
 # DH parameters for ssl_dh: the standard ffdhe2048 group (written out at once, nothing is computed)
 openssl genpkey -genparam -algorithm DH -pkeyopt group:ffdhe2048 -out /etc/dovecot/dh.pem
+# With fail2ban (Fail2ban=ENABLED) fail2ban guards the logins, and Dovecot's own slow-down after failed logins is
+# off: Dovecot counts failures per address, so one old password on a phone slowed every login (webmail most: it signs
+# in at every click) of an office behind one address, which fail2ban's ignoreip leaves alone. With mode 0 Dovecot
+# doesn't make the socket of its penalty counter, and the auth process runs without the penalty. A socket left from
+# a running Dovecot would make auth log an error and wait 5 s at its start, hence the rm. Without fail2ban it stays on.
+if [ "$FAIL2BAN" = 'ENABLED' ]; then
+  cat > /etc/dovecot/flashlight-penalty.conf <<'EOF'
+# Flashlight: fail2ban guards the logins (stack parameter Fail2ban=ENABLED), so Dovecot's own slow-down after
+# failed logins is off. DON'T EDIT: base.sh rewrites it at every boot.
+service anvil {
+  unix_listener anvil-auth-penalty {
+    mode = 0
+  }
+}
+EOF
+  rm -f /run/dovecot/anvil-auth-penalty
+fi
 # Mail that Rspamd marked as spam goes to the Junk folder; "stop" also keeps the user's own filters (vacation
 # replies, for one) away from it. Without Antispam no message is marked, and the script does nothing.
 mkdir /etc/dovecot/sieve
@@ -702,6 +775,33 @@ EOF
 # compiled now: Dovecot delivers as vmail, which can't write the compiled script next to it. An empty config:
 # compiling needs no users or mail folders (with ours, sievec looks up root in the not yet configured userdb)
 sievec -c /dev/null /etc/dovecot/sieve/spam-to-junk.sieve
+# A letter about a meeting from someone outside (iMIP: an invitation, its change or cancellation, an answer) is handed
+# to the CalDAV server, which puts it into the calendar if the letter is genuine and the admin's settings let it
+# (FlashlightLetters in caldav-server.php). The letter is delivered as always, also if the hand-over fails. The
+# key is written with the CalDAV server's config.
+mkdir /etc/dovecot/sieve/bin
+cat > /etc/dovecot/sieve/imip.sieve <<'EOF'
+require ["mime", "copy", "vnd.dovecot.pipe"];
+if header :mime :anychild :contains "Content-Type" "text/calendar" {
+  pipe :copy :try "imip";
+}
+EOF
+cat > /etc/dovecot/sieve/bin/imip <<'EOF'
+#!/bin/sh
+# Flashlight: hands a delivered letter about a meeting to the CalDAV server ($USER: the mailbox)
+curl -s -o /dev/null -m 20 -H "X-Flashlight-Key: $(cat /etc/dovecot/sieve/imip.key)" -H 'Content-Type: message/rfc822' \
+  --data-binary @- "http://127.0.0.1:8008/dav/imip/$USER"
+exit 0
+EOF
+chmod 755 /etc/dovecot/sieve/bin/imip
+printf '%s\n' 'plugin {' '  sieve_plugins = sieve_extprograms' '  sieve_global_extensions = +vnd.dovecot.pipe' '}' \
+  > /root/sievec.conf
+sievec -c /root/sievec.conf /etc/dovecot/sieve/imip.sieve
+rm /root/sievec.conf
+# the places dovecot.conf reserves for Flashlight's future scripts (sieve_before3-10): a script that does nothing
+echo '# Flashlight: holds a reserved place in the order of the global scripts (dovecot.conf)' \
+  > /etc/dovecot/sieve/reserved.sieve
+sievec -c /dev/null /etc/dovecot/sieve/reserved.sieve
 aws s3 cp s3://$BUCKET_CONFIG/dovecot-mysql.conf /etc/dovecot
 imap_sieve=""
 [ "$ANTISPAM" = 'ENABLED' ] && imap_sieve=" imap_sieve"
@@ -846,6 +946,117 @@ cat > /etc/logrotate.d/roundcube <<'EOF'
 }
 EOF
 #
+# The calendar (always on): Kolab's calendar plugins for Roundcube (built with our patches, build/calendar.md) on
+# Flashlight's own CalDAV server (SabreDAV, /var/www/dav, the dav user's PHP-FPM pool), and the "Colleagues"
+# address book of the user's domain (domain_directory). Their files hold no user data and come from the release at
+# every boot. Events and calendars live in the caldav database, the plugins' own tables in Roundcube's; the
+# schemas are brought up to date at every boot (what is there stays).
+cal_tar=roundcube-kolab-calendar-3.6.1-fl15.tar.gz
+dav_tar=sabredav-4.7.1-fl15.tar.gz
+rc_plugins=/var/www/webmail/plugins
+dav_dir=/var/www/dav
+cd ~
+aws s3 cp s3://$BUCKET_CONFIG/$cal_tar .
+aws s3 cp s3://$BUCKET_CONFIG/$dav_tar .
+rm -rf $rc_plugins/calendar $rc_plugins/libcalendaring $rc_plugins/libkolab $rc_plugins/domain_directory \
+  $rc_plugins/client_address
+# (--touch: the files get this boot's time; the package keeps a fixed one, and Roundcube puts the time into the
+# address of a script, so without it browsers would keep a rebuilt package's old scripts from their cache)
+tar xzf $cal_tar -C $rc_plugins --no-same-owner --touch
+mkdir $rc_plugins/domain_directory
+aws s3 cp s3://$BUCKET_CONFIG/domain_directory.php $rc_plugins/domain_directory/
+aws s3 cp s3://$BUCKET_CONFIG/domain_directory_book.php $rc_plugins/domain_directory/
+# tells Dovecot the address of the person signing in to the webmail (login_trusted_networks in dovecot.conf)
+mkdir $rc_plugins/client_address
+aws s3 cp s3://$BUCKET_CONFIG/client_address.php $rc_plugins/client_address/
+# the plugins' settings: their own defaults, then ours (which include the admin's custom.inc.php again at the end,
+# as a plugin's config is read after Roundcube's)
+for p in calendar libkolab; do
+  aws s3 cp s3://$BUCKET_CONFIG/$p-config.inc.php ~/$p-config.inc.php
+  { cat $rc_plugins/$p/config.inc.php.dist; tail -n +2 ~/$p-config.inc.php; } > $rc_plugins/$p/config.inc.php
+  rm ~/$p-config.inc.php
+done
+mkdir -p $dav_dir/logs
+rm -rf $dav_dir/vendor
+tar xzf $dav_tar -C $dav_dir --no-same-owner
+rm $cal_tar $dav_tar
+aws s3 cp s3://$BUCKET_CONFIG/caldav-server.php $dav_dir/caldav-server.php
+# its PHP errors and failed sign-ins (the fail2ban jail dav-auth needs the file before the first one)
+chown dav: $dav_dir/logs
+[ -f $dav_dir/logs/auth.log ] || install -o dav -g dav -m 640 /dev/null $dav_dir/logs/auth.log
+secret_step set up the CalDAV database user and the key of the CalDAV sign-in cache
+if ! caldav_db_password=$(/usr/local/sbin/secrets get caldav_db_password 2> /dev/null); then
+  caldav_db_password=$(pwgen 32 1)
+  /usr/local/sbin/secrets set caldav_db_password "$caldav_db_password"
+  printf "MariaDB\n   login: caldav\n   password: $caldav_db_password\n\n" >> /root/credentials
+fi
+if ! caldav_cache_key=$(/usr/local/sbin/secrets get caldav_cache_key 2> /dev/null); then
+  caldav_cache_key=$(pwgen 32 1)
+  /usr/local/sbin/secrets set caldav_cache_key "$caldav_cache_key"
+fi
+mysql -u root -e "CREATE DATABASE IF NOT EXISTS caldav CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+  CREATE USER IF NOT EXISTS 'caldav'@'localhost' IDENTIFIED BY '$caldav_db_password';
+  ALTER USER 'caldav'@'localhost' IDENTIFIED BY '$caldav_db_password';
+  GRANT SELECT, INSERT, UPDATE, DELETE ON caldav.* TO 'caldav'@'localhost';"
+# the key of Dovecot's hand-over of letters about meetings (imip above), new at every boot
+imip_key=$(pwgen 32 1)
+printf '<?php\nreturn [%s];\n' \
+  "'db_pass' => '$caldav_db_password', 'cache_key' => '$caldav_cache_key', 'imip_key' => '$imip_key'" > $dav_dir/config.php
+printf '%s' "$imip_key" > /etc/dovecot/sieve/imip.key
+chown root:vmail /etc/dovecot/sieve/imip.key
+chmod 640 /etc/dovecot/sieve/imip.key
+set -x
+# the config holds the database password: readable by the CalDAV server's pool only
+chown root:dav $dav_dir/config.php
+chmod 640 $dav_dir/config.php
+# the admin's calendar settings: created once, read by the CalDAV server (dav) at every delivery, written by root
+custom_file /mnt/mailserver/etc/calendar/custom.ini \
+  "; Flashlight calendar settings. Remove \";\" to change a value; a missing or commented-out" \
+  "; setting keeps its default (shown). Read at every delivery; upgrades never change this file." "" \
+  "; invitations of people outside into the calendar: all, known (people the user wrote to" \
+  "; or has in contacts), no" ";invitations_from_outside = known" "" \
+  "; answers of people outside into the meeting: yes, no" ";answers_from_outside = yes"
+chown root:dav /mnt/mailserver/etc/calendar/custom.ini
+chmod 640 /mnt/mailserver/etc/calendar/custom.ini
+aws s3 cp s3://$BUCKET_CONFIG/caldav.sql ~/caldav.sql
+mysql -u root caldav < ~/caldav.sql
+rm ~/caldav.sql
+# The plugins' tables in Roundcube's database: made from the plugin's initial SQL while its version isn't recorded
+# yet, then brought up to date by Roundcube's own tool, which applies the plugin's newer SQL files (it would apply
+# all of them, from 2012 on, to a database without the plugin's tables)
+for schema in libkolab:libkolab/SQL calendar-caldav:calendar/drivers/caldav/SQL; do
+  name=${schema%%:*} dir=$rc_plugins/${schema#*:}
+  if [ -z "$(mysql -u root -N roundcube -e "SELECT value FROM system WHERE name = '$name-version'")" ]; then
+    mysql -u root roundcube < $dir/mysql.initial.sql
+  # (a plugin without newer SQL files has no mysql/ folder, and the tool fails without one)
+  elif [ -d $dir/mysql ]; then
+    php /var/www/webmail/bin/updatedb.sh --package=$name --dir=$dir
+  fi
+done
+# (Roundcube's tool runs as root: a log it may have started stays the webmail user's)
+chown -R webmail: /var/www/webmail/temp /var/www/webmail/logs
+# what the "Colleagues" address book reads of PostfixAdmin's database (views made by root)
+aws s3 cp s3://$BUCKET_CONFIG/directory-views.sql ~/directory-views.sql
+mysql -u root roundcube < ~/directory-views.sql
+rm ~/directory-views.sql
+# the CalDAV server names calendars after their owners (the mailboxes' addresses and names) and asks whether a
+# user knows the organizer of an invitation from outside (the addresses the user wrote to or has in contacts)
+mysql -u root -e "GRANT SELECT ON roundcube.directory_mailbox TO 'caldav'@'localhost';
+  GRANT SELECT ON roundcube.calendar_known_address TO 'caldav'@'localhost';"
+cat > /etc/logrotate.d/flashlight-dav <<'EOF'
+# Flashlight: the CalDAV server's logs on EFS. DON'T EDIT: rewritten at every boot from the Flashlight release.
+/mnt/mailserver/www/dav/logs/*.log {
+    su dav dav
+    weekly
+    rotate 13
+    compress
+    delaycompress
+    missingok
+    notifempty
+    create 640 dav dav
+}
+EOF
+#
 # PHP settings, rewritten at every boot (the package's php.ini stays untouched):
 # time zone, and attachments up to the 25 MB message limit of Postfix (an 18 MB file is about 25 MB once encoded).
 # The two PHP-FPM pools share one opcache: without validate_permission, Roundcube's pool could include a script of
@@ -955,6 +1166,20 @@ pm.max_children = $php_children
 php_admin_flag[log_errors] = on
 php_value[error_log] = /var/www/webmail/logs/errors.log
 EOF
+# The CalDAV server (calendars of the webmail and of mail programs and phones) in its own pool as the dav user: it
+# reads its config and database only, and the other pools' files stay closed to it. Sized like webmail's.
+cat > /etc/php-fpm.d/dav.conf <<EOF
+; Flashlight: the CalDAV server's pool. DON'T EDIT: rewritten at every boot from the Flashlight release.
+[dav]
+user = dav
+group = dav
+listen = /run/php-fpm/dav.sock
+listen.acl_users = apache
+pm = ondemand
+pm.max_children = $php_children
+php_admin_flag[log_errors] = on
+php_value[error_log] = /var/www/dav/logs/errors.log
+EOF
 sed -i "s/^pm = .*/pm = ondemand/; s/^pm.max_children = .*/pm.max_children = 3/" /etc/php-fpm.d/www.conf
 efs_unit httpd
 efs_unit php-fpm
@@ -1020,7 +1245,7 @@ if [ "$ANTISPAM" = 'ENABLED' ]; then
   # and EPEL. Rspamd's own repository isn't used: it keeps only its newest package, its bug-fix releases have
   # changed what Flashlight relies on (the 4.3.0 package didn't create Rspamd's user, 4.3.1 moved the settings of
   # the web interface), and it is a single slow server. A newer Rspamd comes with a Flashlight release, after testing.
-  rspamd_rpm=rspamd-4.3.1-1.el10.x86_64.rpm
+  rspamd_rpm=rspamd-4.3.2-1.el10.x86_64.rpm
   aws s3 cp s3://$BUCKET_CONFIG/rspamd.asc /etc/pki/rpm-gpg/RPM-GPG-KEY-rspamd
   rpm --import /etc/pki/rpm-gpg/RPM-GPG-KEY-rspamd
   dnf install -y valkey unbound
@@ -1333,9 +1558,8 @@ EOF
   cat > /etc/dovecot/flashlight-antispam.conf <<'EOF'
 # Flashlight: learning of the spam filter (included by dovecot.conf). DON'T EDIT: rewritten at every boot.
 plugin {
+  # (dovecot.conf sets the programs' extensions and folder)
   sieve_plugins = sieve_imapsieve sieve_extprograms
-  sieve_global_extensions = +vnd.dovecot.pipe +vnd.dovecot.environment
-  sieve_pipe_bin_dir = /etc/dovecot/sieve/bin
   # into a spam folder (Junk, or the name another mail program uses: Spam, Junk E-mail, Outlook's Junk Email): spam
   imapsieve_mailbox1_name = Junk
   imapsieve_mailbox1_causes = COPY APPEND
@@ -1460,6 +1684,8 @@ if [ "$FAIL2BAN" = 'ENABLED' ]; then
   # (a v1.0 install has a link to EFS here: replace it, don't write through it)
   rm -f /etc/fail2ban/jail.local
   aws s3 cp s3://$BUCKET_CONFIG/jail.local /etc/fail2ban/jail.local
+  # the filter of the calendar's jail (dav-auth): the CalDAV server's own log of failed sign-ins
+  aws s3 cp s3://$BUCKET_CONFIG/flashlight-dav.conf /etc/fail2ban/filter.d/flashlight-dav.conf
   # the admin's file starts as our commented examples (the office address, milder limits, slow guessing)
   if [ ! -f /mnt/mailserver/etc/fail2ban/custom.local ]; then
     mkdir -p /mnt/mailserver/etc/fail2ban

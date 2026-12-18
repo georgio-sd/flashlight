@@ -143,7 +143,7 @@ resources and costs are easy to tell apart:
 
 | Parameter | Default | What it does |
 |---|---|---|
-| Fail2ban | ENABLED | Bans IP addresses for a while after repeated failed logins (SSH, mail, webmail). If several people connect from one internet address (an office behind one router), one wrong password can get the whole office banned: add that address to fail2ban's exceptions, see [fail2ban](#fail2ban) |
+| Fail2ban | ENABLED | Bans IP addresses for a while after repeated failed logins (SSH, mail, webmail). If several people connect from one internet address (an office behind one router), one wrong password can get the whole office banned: add that address to fail2ban's exceptions, see [fail2ban](#fail2ban). With DISABLED, Dovecot's own slow-down after failed logins stays on instead |
 | Antispam | ENABLED | The spam filter (Rspamd). Spam goes to the Junk folder, obvious spam is refused. Also turns on the limits for outgoing mail and the warnings about compromised mailboxes |
 | SpamhausDQSKey | empty | Your Spamhaus DQS key (hidden in the console). With it, the spam filter checks each message's sending server, domains and links against the Spamhaus blocklists, the most widely used lists of known spam sources. Spamhaus answers servers in AWS only with a key; without one these checks are skipped. Needs Antispam |
 | AttachmentPolicy | Score | Attachments of risky file types. `Score`: they only add to the spam score. `Gmail`: mail with a file type Gmail blocks (exe, js, bat, iso, lnk...) is refused, also inside archives; encrypted archives go to Junk. `Strict`: Gmail plus more Windows file types from Outlook's blocked list (reg, url, inf, vhdx, PowerShell...) |
@@ -382,6 +382,12 @@ your password manager.
 All your mail domains are already in PostfixAdmin, each with the `abuse@` and `postmaster@` aliases. Create
 the mailboxes in PostfixAdmin (**Virtual List**, **Add Mailbox**), and set their quotas there.
 
+**Fill in the Name of every mailbox** (first and last name, "John Smith"). The address book "Colleagues" of
+webmail, phones and computers takes the names from there, and so do the calendars: people then find each other by
+name when they write a letter, invite someone to a meeting or look for a colleague's busy times, and a calendar
+shown to a colleague is named after its owner. A mailbox without a name shows only its address (see
+[Calendars and contacts](CALENDAR.md#fill-in-the-names-of-the-mailboxes)).
+
 **Mailbox passwords.**
 
 - **Requirements.** At least 12 characters, with at least one digit, one upper case and one lower case letter.
@@ -415,7 +421,9 @@ A mailbox can be turned off without deleting it: clear **Active** in its setting
 turn it on again and everything is back. **Active** of a domain does the same for all its mailboxes at once.
 
 A deleted mailbox's mail goes to `/mnt/mailserver/mail/.deleted/` within 10 minutes and is kept there for 30
-days. Before you create a mailbox with the same address again, wait for the move (a `MAILBOX` line in
+days. Its calendars are deleted at the same time, and other people lose their access to them; each calendar
+with events is kept in the same trash folder as an `.ics` file (`calendar/<calendar name>.ics`).
+Before you create a mailbox with the same address again, wait for the move (a `MAILBOX` line in
 `/mnt/mailserver/log/instance.log`): a mailbox created sooner gets the old one's mail.
 
 **Restoring a deleted mailbox** (within the 30 days):
@@ -432,11 +440,17 @@ days. Before you create a mailbox with the same address again, wait for the move
    mv .deleted/<trash folder> restore
    doveadm import -u <address> maildir:/mnt/mailserver/mail/restore/mail "" all
    [ -d restore/sieve ] && mkdir -p sieve/<domain>/<address> && cp -a restore/sieve/. sieve/<domain>/<address>/
+   [ -d restore/calendar ] && cp -r restore/calendar /home/ec2-user/calendar && chown -R ec2-user: /home/ec2-user/calendar
    rm -rf restore
    ```
+3. If the mailbox had calendars, download them to your computer (for example
+   `scp -r ec2-user@<server>:calendar .`), then delete the copy on the server (`rm -rf ~/calendar`). Log in to
+   webmail as the mailbox, open **Calendar**, click **Import** and import each file. Events of the main calendar
+   go into the mailbox's own calendar; for any other, first create a calendar with that name and import into it.
 
 Folders, read flags and filters come back, merged with any mail that arrived since. Webmail settings and
-contacts are not restored: they are only in the nightly database dumps in `/mnt/mailserver/backup/`.
+contacts are not restored: they are only in the nightly database dumps in `/mnt/mailserver/backup/`. Access to
+the calendars given to other people is not restored either: give it again.
 
 ### Webmail
 
@@ -466,7 +480,11 @@ Also worth knowing:
 
 - **Junk** in the toolbar above a message (**Not junk** in the Junk folder) moves it and teaches the spam
   filter, when it is on; see [The spam filter](#the-spam-filter);
-- **Larry**, an older and more compact look: Settings → **Preferences** → **User Interface** → **Interface skin**.
+- **Larry**, an older and more compact look: Settings → **Preferences** → **User Interface** → **Interface skin**;
+- **Calendar** and **Contacts** (BETA): meetings with colleagues and people outside, calendars shown to
+  colleagues, colleagues' busy times, and the "Colleagues" address book of everyone in the domain, with the phone
+  numbers people add themselves, also on phones and computers. The guide for users:
+  [Calendars and contacts](CALENDAR.md).
 
 Roundcube's own help for users: https://docs.roundcube.net/doc/help/1.1/en_US/
 
@@ -489,15 +507,20 @@ server name yourself:
 | iPhone, iPad | Settings → Apps → Mail → Mail Accounts → Add Account → Other → Add Mail Account |
 | Android (Gmail app) | Settings → Add account → Other → Personal (IMAP) |
 
+Calendars and contacts are set up apart, as their own accounts: see
+[Phones and computers](CALENDAR.md#part-3-phones-and-computers).
+
 **One server, several domains.** One Flashlight server can hold mailboxes of several domains, for example
 `john@example.com` and `sam@domain.net`. The first domain of the server is its **main domain**, and the server
 has one name for all of them: `mail.<main domain>`. If `example.com` is the main domain here, both John and Sam
 enter `mail.example.com` as the server, never `mail.domain.net`:
 
 - the server's certificate is issued for `mail.<main domain>` only, so any other name gives a certificate warning;
-- a program that tries to find the settings itself guesses the server from the address: for `john@example.com` it
-  may find `mail.example.com` (Thunderbird does), for `sam@domain.net` it can't. Even when the automatic setup
-  works, check that the server name is `mail.<main domain>`.
+- a program that finds the settings itself reads them from the DNS of the address's domain: Flashlight writes
+  there, for every domain of the server, records that point to `mail.<main domain>` (SRV records for IMAP,
+  sending, calendars and contacts). Programs that don't read them guess the server from the address instead, and
+  for `sam@domain.net` guess wrong. Even when the automatic setup works, check that the server name is
+  `mail.<main domain>`.
 
 **Also supported:**
 
@@ -577,11 +600,13 @@ maintenance mode for a moment (about 15 minutes without mail service; other serv
 3. Update the stage 1 stack with the same `1-dns-preset.yaml`, adding the zone to **ZoneIDs** (or removing it).
 4. Update the stage 2 stack with `2-deployment.yaml`, keeping the parameters.
 
-The new server adds the domain to PostfixAdmin, creates its DKIM key and its MX, SPF, DKIM and DMARC records.
+Stage 1 creates the domain's MX record and the records that let mail programs and phones set themselves up; the
+new server adds the domain to PostfixAdmin, creates its DKIM key and its SPF, DKIM and DMARC records.
 A removed domain loses Flashlight's DNS records and its DKIM key, but stays in PostfixAdmin with its mailboxes:
 delete it there if you no longer need them. Deleting the domain in PostfixAdmin deletes its mailboxes and aliases
-too; their mail goes to `/mnt/mailserver/mail/.deleted/` within 10 minutes and is kept there for 30 days. A domain
-deleted in PostfixAdmin but still in the stack's list comes back, empty, at the next instance install.
+too; their mail and calendars go to `/mnt/mailserver/mail/.deleted/` within 10 minutes and are kept there for 30
+days. A domain deleted in PostfixAdmin but still in the stack's list comes back, empty, at the next instance
+install.
 
 ### Upgrades
 
@@ -635,10 +660,11 @@ upgrades and replacements keep it as it is.
 | Program | Your settings file |
 |---|---|
 | Postfix | `/mnt/mailserver/etc/postfix/main.local.cf` |
-| Dovecot | `/mnt/mailserver/etc/dovecot/custom.conf` |
+| Dovecot | `/mnt/mailserver/etc/dovecot/custom.conf` (global Sieve scripts of yours: from `sieve_before11`; the slots before it are Flashlight's) |
 | Apache | `/mnt/mailserver/etc/httpd/custom.conf`, `custom-mail.conf`, `custom-admin.conf` |
 | MariaDB | `/mnt/mailserver/etc/mariadb/custom.cnf` |
 | fail2ban | `/mnt/mailserver/etc/fail2ban/custom.local` |
+| Calendar | `/mnt/mailserver/etc/calendar/custom.ini` (letters about meetings from people outside, see [Calendars and contacts](CALENDAR.md#switching-letters-into-the-calendar-off)) |
 | Mail storage statistics (admin site) | `/mnt/mailserver/etc/storage-stats/custom.ini` (thresholds of the amber marks) |
 | Roundcube | `/mnt/mailserver/etc/roundcube/custom.inc.php` |
 | PostfixAdmin | `/mnt/mailserver/etc/postfixadmin/custom.php` |
@@ -654,10 +680,10 @@ Flashlight's settings included, so start from a copy of Flashlight's in `/etc/rs
 `webmail`, and can't reach the database of all mailboxes. Its `password` plugin with the `sql` driver would need
 that database's password and so undo the separation; mailbox passwords are changed in PostfixAdmin instead.
 
-Roundcube may connect only to IMAP (143), sending (587) and ManageSieve (4190) on the server itself, which is
-all it needs; everything else is refused, the internet included (a firewall rule for the `webmail` user). A plugin
-of yours that calls a web service or a local service needs an exception. Add a line per rule to
-`/mnt/mailserver/etc/nftables/webmail.nft`, with your ports and addresses:
+Roundcube may connect only to IMAP (143), sending (587), ManageSieve (4190) and the calendar server (8008) on the
+server itself, which is all it needs; everything else is refused, the internet included (a firewall rule for the
+`webmail` user). A plugin of yours that calls a web service or a local service needs an exception. Add a line per
+rule to `/mnt/mailserver/etc/nftables/webmail.nft`, with your ports and addresses:
 
 ```
 # HTTPS to anywhere
@@ -802,8 +828,8 @@ instructions is `s3bucket/system/user-script.sh` in the repository.
 ### fail2ban
 
 fail2ban bans an address after repeated failed logins from it. The ban covers only the service where the
-logins failed: mail programs (IMAP), sending (ports 587 and 465), the web (webmail and the administration
-site) or SSH. Flashlight's limits:
+logins failed: mail programs (IMAP), sending (ports 587 and 465), the web (webmail, calendars and contacts of
+phones and programs, and the administration site) or SSH. Flashlight's limits:
 
 - 5 failed logins within 10 minutes: banned for 1 hour;
 - an address banned again before fail2ban forgets its previous ban (a day plus three times that ban's length)
@@ -811,7 +837,17 @@ site) or SSH. Flashlight's limits:
   SSH bans don't grow.
 
 When sending mail, some mail programs try a wrong password twice, by two login methods, so one mistake
-counts as two failures.
+counts as two failures. A phone that keeps trying one wrong password for its calendar or contacts counts once in
+10 minutes, not at every sync. Webmail and calendar sign-ins are counted for the person's own address, never for
+the server's, so one user's wrong password never bans the others; and they count only for the web: a failed
+webmail or calendar sign-in can get an address banned from the web (webmail, calendars, the administration site),
+not from mail programs.
+
+**Dovecot's own slow-down is off while fail2ban is on.** Without fail2ban, Dovecot makes every login from an
+address wait a few seconds after a failed one (up to 15), and that hits everybody behind the same address, an
+office in fail2ban's exceptions too. fail2ban does that job here, so Flashlight turns Dovecot's slow-down off; a
+failed login is still answered after 2 seconds. With `Fail2ban=DISABLED` the slow-down stays on: it is then the
+only brake on password guessing.
 
 **Right after the install, add the addresses that must never be banned:**
 
@@ -845,7 +881,7 @@ sudo systemctl restart fail2ban
 Who is banned, and unbanning:
 
 ```
-sudo fail2ban-client status dovecot
+sudo fail2ban-client status dovecot          # jails: dovecot, postfix-sasl, roundcube-auth, dav-auth, apache-auth, sshd
 sudo fail2ban-client unban 203.0.113.5     # one address (several: separated by spaces)
 sudo fail2ban-client unban --all           # every banned address
 ```

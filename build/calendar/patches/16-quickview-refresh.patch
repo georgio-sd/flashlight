@@ -1,0 +1,24 @@
+diff --git a/plugins/calendar/calendar_ui.js b/plugins/calendar/calendar_ui.js
+index 03eb2398..b1985dc9 100644
+--- a/plugins/calendar/calendar_ui.js
++++ b/plugins/calendar/calendar_ui.js
+@@ -3320,11 +3320,18 @@ function rcube_calendar_ui(settings)
+       // remove temp events
+       fc.fullCalendar('removeEvents', function(e){ return e.temp; });
+ 
++      // while calendars are shown alone ("eye"), a change of another one waits until it is shown (Flashlight)
++      if (source && p.update && !p.refetch && this.quickview_active
++        && !$.grep(this.quickview_sources, function(src) { return src.id == source.id; }).length
++      ) {
++        return;
++      }
++
+       if (source && (p.refetch || (p.update && !source.active))) {
+         // activate event source if new event was added to an invisible calendar
+         if (this.quickview_active) {
+           // map source to the quickview_sources equivalent
+-          $.each(this.quickview_sources, function(src) {
++          $.each(this.quickview_sources, function(i, src) {
+             if (src.id == source.id) {
+               source = src;
+               return false;

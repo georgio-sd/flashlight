@@ -69,7 +69,7 @@
 #filter = dovecot
 #backend = systemd
 #port = imap,imaps
-#ignoreregex = ^\w[\w-]*\([^)]*\):
+#ignoreregex = ^\w[\w-]*\([^)]*\):|, lip=127\.0\.0\.1,
 #maxretry = 24
 #findtime = 1d
 #bantime = 1d

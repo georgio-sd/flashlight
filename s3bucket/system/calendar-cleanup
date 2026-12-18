@@ -1,0 +1,148 @@
+#!/usr/bin/php
+<?php
+// Copyright 2020-2026 Samson (https://github.com/georgio-sd)
+// SPDX-License-Identifier: LicenseRef-PolyForm-Shield-1.0.0 (see LICENSE)
+//
+// Deletes the calendars of a person whose mailbox was deleted in PostfixAdmin (run by mailbox-cleanup, as root).
+// usage: calendar-cleanup ADDRESS FOLDER
+//   - saves each of the person's own calendars that has events as one .ics file in FOLDER (the trash folder of the
+//     mailbox, mail/.deleted/<date>-<address>/calendar), named after the calendar, for a restore by import;
+//   - then deletes, in one transaction, everything the CalDAV server keeps for the person: their calendars and
+//     events (also where they are shown to colleagues), the calendars of others shown to them, their copies of
+//     meeting messages, subscriptions, properties, group memberships, their principal and sign-in cache;
+//   - and the webmail calendar's cache of those calendars (kolab_folders, its cache tables go with it).
+// Meetings of the person in the calendars of colleagues stay, as those of any attendee from outside.
+// Prints "N calendars, M events" (what was deleted); on an error prints it and exits 1, deleting nothing.
+declare(strict_types=1);
+
+require '/var/www/dav/vendor/autoload.php';
+
+[, $address, $folder] = $argv + [null, null, null];
+if (!$address || !$folder || !str_contains($address, '@')) {
+    fwrite(STDERR, "usage: calendar-cleanup ADDRESS FOLDER\n");
+    exit(2);
+}
+$principal = 'principals/' . $address;
+
+// a LIKE pattern matching $text literally
+function like(string $text): string
+{
+    return addcslashes($text, '\\%_');
+}
+
+// the file name of a calendar: its name with only letters, digits, space, "-", "_" and "." (others become "_", no
+// dot or space at either end, at most 100 characters), else the calendar's own name on the server; "-2", "-3"...
+// for a name already taken
+function file_name(?string $name, string $uri, array &$taken): string
+{
+    $clean = fn(string $text, string $pattern) => mb_substr(trim(preg_replace($pattern, '_', $text) ?? '', ' .'), 0, 100);
+    $base = $clean((string) $name, '/[^\p{L}\p{N} ._-]/u');
+    if ($base === '') {
+        $base = $clean($uri, '/[^A-Za-z0-9._-]/');
+    }
+    if ($base === '') {
+        $base = 'calendar';
+    }
+    $file = $base;
+    for ($i = 2; isset($taken[mb_strtolower($file)]); $i++) {
+        $file = "$base-$i";
+    }
+    $taken[mb_strtolower($file)] = true;
+    return "$file.ics";
+}
+
+try {
+    $db = new PDO('mysql:unix_socket=/var/lib/mysql/mysql.sock;charset=utf8mb4', 'root', '',
+        [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION, PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC]);
+    $query = function (string $sql, array $args = []) use ($db): PDOStatement {
+        $statement = $db->prepare($sql);
+        $statement->execute($args);
+        return $statement;
+    };
+
+    // the person's own calendars
+    $calendars = $query('SELECT calendarid, uri, displayname FROM caldav.calendarinstances
+        WHERE principaluri = ? AND access = 1', [$principal])->fetchAll();
+
+    // the copy: one .ics per calendar with events (the events as they are, each time zone once)
+    $events = 0;
+    $taken = [];
+    $vcalendar = new Sabre\VObject\Component\VCalendar();
+    foreach ($calendars as $calendar) {
+        $parts = [];
+        $zones = [];
+        foreach ($query('SELECT calendardata FROM caldav.calendarobjects WHERE calendarid = ?',
+            [$calendar['calendarid']]) as $row) {
+            $object = Sabre\VObject\Reader::read($row['calendardata'], Sabre\VObject\Reader::OPTION_FORGIVING);
+            foreach ($object->getComponents() as $component) {
+                if ($component->name === 'VTIMEZONE') {
+                    $zone = (string) $component->TZID;
+                    if (isset($zones[$zone])) {
+                        continue;
+                    }
+                    $zones[$zone] = true;
+                }
+                $parts[] = $component->serialize();
+            }
+            $events++;
+        }
+        if (!$parts) {
+            continue;
+        }
+        $head = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Flashlight//calendar-cleanup//EN\r\n";
+        if ($calendar['displayname'] !== null && $calendar['displayname'] !== '') {
+            $head .= $vcalendar->createProperty('X-WR-CALNAME', $calendar['displayname'])->serialize();
+        }
+        if (!is_dir($folder) && !mkdir($folder, 0700, true)) {
+            throw new RuntimeException("can't create $folder");
+        }
+        $file = $folder . '/' . file_name($calendar['displayname'], $calendar['uri'], $taken);
+        if (file_put_contents($file, $head . implode('', $parts) . "END:VCALENDAR\r\n") === false) {
+            throw new RuntimeException("can't write $file");
+        }
+        chmod($file, 0600);
+    }
+
+    // everything of the person in the CalDAV server, and the webmail's cache of it
+    $db->beginTransaction();
+    foreach ($calendars as $calendar) {
+        $id = $calendar['calendarid'];
+        $query('DELETE FROM caldav.flashlight_answer_versions WHERE object_id IN
+            (SELECT id FROM caldav.calendarobjects WHERE calendarid = ?)', [$id]);
+        $query('DELETE FROM caldav.calendarobjects WHERE calendarid = ?', [$id]);
+        $query('DELETE FROM caldav.calendarchanges WHERE calendarid = ?', [$id]);
+        $query('DELETE FROM caldav.flashlight_shares_colored WHERE instance_id IN
+            (SELECT id FROM caldav.calendarinstances WHERE calendarid = ?)', [$id]);
+        $query('DELETE FROM caldav.calendarinstances WHERE calendarid = ?', [$id]);
+        $query('DELETE FROM caldav.calendars WHERE id = ?', [$id]);
+    }
+    $query('DELETE FROM caldav.flashlight_shares_colored WHERE instance_id IN
+        (SELECT id FROM caldav.calendarinstances WHERE principaluri = ? OR share_href = ?)',
+        [$principal, "mailto:$address"]);
+    $query('DELETE FROM caldav.calendarinstances WHERE principaluri = ? OR share_href = ?',
+        [$principal, "mailto:$address"]);
+    $query('DELETE FROM caldav.schedulingobjects WHERE principaluri = ?', [$principal]);
+    $query('DELETE FROM caldav.calendarsubscriptions WHERE principaluri = ?', [$principal]);
+    $query("DELETE FROM caldav.propertystorage WHERE path = ? OR path LIKE ? OR path LIKE ?",
+        [$principal, like($principal) . '/%', 'calendars/' . like($address) . '/%']);
+    $ids = $query("SELECT id FROM caldav.principals WHERE uri = ? OR uri LIKE ?",
+        [$principal, like($principal) . '/%'])->fetchAll(PDO::FETCH_COLUMN);
+    foreach ($ids as $id) {
+        $query('DELETE FROM caldav.groupmembers WHERE principal_id = ? OR member_id = ?', [$id, $id]);
+        $query('DELETE FROM caldav.principals WHERE id = ?', [$id]);
+    }
+    $query('DELETE FROM caldav.flashlight_auth_cache WHERE username = ?', [$address]);
+    // the webmail's cache: of the person's own sign-in, and of others' views of the person's calendars
+    $query("DELETE FROM roundcube.kolab_folders WHERE resource LIKE ? OR resource LIKE ?",
+        ['dav://' . like(rawurlencode($address)) . '@%', '%/dav/calendars/' . like($address) . '/%']);
+    $db->commit();
+
+    $count = count($calendars);
+    printf("%d calendar%s, %d event%s\n", $count, $count === 1 ? '' : 's', $events, $events === 1 ? '' : 's');
+} catch (Throwable $e) {
+    if (isset($db) && $db->inTransaction()) {
+        $db->rollBack();
+    }
+    echo $e->getMessage(), "\n";
+    exit(1);
+}

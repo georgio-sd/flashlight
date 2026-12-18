@@ -1,0 +1,13 @@
+diff --git a/plugins/calendar/calendar_ui.js b/plugins/calendar/calendar_ui.js
+index 6d2c06fd..018d7fc7 100644
+--- a/plugins/calendar/calendar_ui.js
++++ b/plugins/calendar/calendar_ui.js
+@@ -731,7 +731,7 @@ function rcube_calendar_ui(settings)
+         $('#edit-recurring-warning').hide();
+ 
+       // init attendees tab
+-      var organizer = !event.attendees || me.is_organizer(event),
++      var organizer = !event.attendees || !event.attendees.length || me.is_organizer(event),
+         allow_invitations = organizer || (calendar.owner && calendar.owner == 'anonymous') || settings.invite_shared;
+       event_attendees = [];
+       attendees_list = $('#edit-attendees-table > tbody').html('');

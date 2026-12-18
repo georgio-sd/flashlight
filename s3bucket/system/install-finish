@@ -19,6 +19,8 @@
 #   - instance replaced by the ASG (spot, price check, scheduled rebuild, health check): up to 3 installs in
 #     a row are tried on new instances, 5 minutes apart; after that the instance stays up for diagnosis
 #   A failed install isn't rebooted: the services configured before the failure would start half-configured.
+# Install stopped because another instance took the EFS over (base.sh's install guard): nothing is undone (the data
+#   are the other install's), no retry; FAILED, and FAILURE to a stack operation. The instance stays idle.
 # Alert emails (stack parameter AlertEmail, SNS topic ALERT_TOPIC), only for replacements by the ASG, not for
 #   stack operations (the person updating the stack watches them): the first failed install ("retrying"), the
 #   last one ("giving up"), and READY after failures ("recovered"). READY also checks that every AlertEmail
@@ -109,6 +111,12 @@ signal() {
     --unique-id "$id" --status "$1" --region "$AWS_REGION" 2> /dev/null
 }
 
+# Another instance took the EFS over during this install: base.sh wrote this instance's flag, and it is gone (the
+# install guard of base.sh has stopped the install). The data are the other instance's now: nothing is undone.
+efs_lost() {
+  [ -f /usr/local/etc/efs-flag-written ] && mountpoint -q $efs && [ ! -f $efs/flag-ec2id-$id ]
+}
+
 # An upgrade of the data from an older release that this install started (upgrade-data run) and didn't finish:
 # the data go back to that release from the upgrade backup (nothing to do without one)
 rollback_upgrade() {
@@ -121,6 +129,17 @@ rollback_upgrade() {
 
 failed() {
   local reason=$1 status kind where attempts
+  if efs_lost; then
+    # no rollback (the backups and the data are the other install's now) and no retry (a new instance would take
+    # the EFS from the one that has it); a stack operation fails as always
+    where="s3://$BUCKET_CONFIG/install-logs/lost-$(date +%Y%m%d-%H%M%S)-$id.log"
+    aws s3 cp $log "$where" --quiet || where="(upload failed) $log on the instance"
+    event FAILED "another instance took over the EFS during this install, which stopped there ($reason): nothing on EFS changed by this instance after that, and it stays idle; install log: $where"
+    status=${STACK_STATUS:-$(aws cloudformation describe-stacks --stack-name "$STACK" --region "$AWS_REGION" \
+      --query 'Stacks[0].StackStatus' --output text 2> /dev/null)}
+    [[ "$status" == *_IN_PROGRESS ]] && signal FAILURE
+    return
+  fi
   # the data first: before the signal (the stack's rollback terminates this instance soon after it), and before the
   # install log is uploaded, so the upload shows how it went. An older instance waiting for this one then finds the
   # data at its own release and resumes service.
@@ -187,7 +206,7 @@ case "$1" in
       find $efs/log/install -name '*.log' -mtime +90 -delete
     fi
     [ -n "$user_rc" ] && [ "$user_rc" != 0 ] && event USER "user-script.sh failed with code $user_rc (details in the install log)"
-    if [ "$base_rc" = 0 ]; then
+    if [ "$base_rc" = 0 ] && ! efs_lost; then
       # the flag tells the next instances that the first install is done
       printf "Flashlight Mail Server v%s (re)deployed at %s\nDo not delete this file" \
         "$(/usr/local/sbin/upgrade-data release)" "$(date)" > $efs/flag

@@ -14,14 +14,13 @@ and stays:
 | Kept as it is | Replaced by the new release |
 |---|---|
 | Mail, mailboxes, aliases, domains | The instance itself: OS, packages, programs |
-| MariaDB databases (PostfixAdmin, Roundcube, phpMyAdmin) | Flashlight's own config files (Postfix, Dovecot, Apache, OpenDKIM, Rspamd, fail2ban, the web applications) |
+| MariaDB databases (PostfixAdmin, Roundcube, phpMyAdmin, the calendars: `caldav`, the mail storage statistics: `flashlight`) | Flashlight's own config files (Postfix, Dovecot, Apache, OpenDKIM, Rspamd, fail2ban, the web applications) |
 | Certificates, DKIM keys, passwords (`/mnt/mailserver/root`) | The web applications (Roundcube, PostfixAdmin, phpMyAdmin), when the release brings newer versions: updated by their own upgrade steps, after a backup |
 | **Your own settings files for every program**, which upgrades never change (`/mnt/mailserver/etc`, listed in [Customizing the server](INSTALL.md#customizing-the-server)) | Flashlight's scripts (`/mnt/mailserver/automation`) and its block in the same crontab (`# Flashlight begin` ... `# Flashlight end`) |
 | Your own lines in the crontab (`/mnt/mailserver/etc/crontab`, outside Flashlight's block) | The admin site's start page and its Mail storage statistics page |
 | The spam filter's learning, its web interface settings, statistics and the whitelist of partner domains (`/mnt/mailserver/valkey`, `/mnt/mailserver/rspamd`) | |
-| The mail storage statistics and their history (database `flashlight`) | |
 | The event log, install logs, database dumps and upgrade backups (`/mnt/mailserver/log`, `/mnt/mailserver/backup`) | |
-| The mail of deleted mailboxes, for its 30 days (`/mnt/mailserver/mail/.deleted`) | |
+| The mail and calendars of deleted mailboxes, for their 30 days (`/mnt/mailserver/mail/.deleted`) | The calendar's programs (Kolab's plugins for the webmail, the CalDAV and CardDAV server): at every install, they hold no data |
 
 Everything in the left column is what this guide calls **the data**: it lives on EFS and outlives every
 instance. The `flashlight=` line of `/mnt/mailserver/versions` records which release the data belong to. Some
@@ -95,8 +94,8 @@ READY    installed and rebooted, services up
 
 The `UPGRADE data` lines are about [the data](#what-an-upgrade-changes): the release they belong to, each
 release's change to them (`step`), and the release they are at now. A release that doesn't change the data has
-no `step` line. `/mnt/mailserver/versions` now shows the new release. Then send a test message and log in to
-webmail.
+no `step` line. `/mnt/mailserver/versions` now shows the new release. Then send a test message, log in to
+webmail and open the calendar.
 
 ## What happens on the server
 
@@ -158,7 +157,20 @@ Only if the data couldn't be brought back do they still belong to the new releas
 refuses to touch them: the event log shows `FAILED the data couldn't be brought back`, or no `data back at`
 line at all (the instance was gone before it could, after CloudFormation's 30-minute timeout, for example), and
 `/mnt/mailserver/versions` still has `flashlight=` of the new release and an `upgrade_pending=` line with the
-backup. Then fix the cause and run step 3 again, or restore that backup by hand.
+backup. Then run step 3 again, after fixing the cause if you know it. The new install finds the unfinished
+upgrade, brings the data back from its backup first (`UPGRADE an unfinished upgrade to X.Y ...: the data go back
+to its backup first`), and then upgrades them afresh.
+
+If that fails too, restore the backup by hand on an instance of the new release that is still up (a replacement
+that gave up after three attempts stays up for diagnosis). As root:
+
+    /usr/local/sbin/upgrade-data rollback
+
+It does what a failed install does. It stops the services that write to EFS and puts back the databases,
+MariaDB's users, the `etc`, `www`, `root` and `automation` folders and `versions` from the backup named in
+`upgrade_pending=`. Then it writes `data back at Flashlight <old release>` to the event log. An instance of the
+previous release that waits for the data then resumes by itself (`RESUME`); otherwise go back to your previous
+release, or run step 3 again.
 
 ## What's in backup/
 
@@ -176,6 +188,7 @@ ended (finished, or failed and rolled back), and what was packed later. Read it 
 | File | What it is |
 |---|---|
 | `files.tar.gz`, `db-*.sql.gz`, `users.sql.gz`, `versions` | The data before the upgrade: the `etc`, `www`, `root` and `automation` folders, the databases, MariaDB's users and the release of the data |
+| `owners` | The owners of the spam filter's and antivirus's folders (`valkey/`, `rspamd/`, `clamav/`) before the upgrade, given back if it fails |
 | `db-<database>.sql.gz`, `old.tar.gz` | The web application before its update: its database and its folder |
 | `upgrade-<from>-<to>.sh` | The data change of a release, kept where it ran |
 | `install.log` | The install log of an attempt that failed |

@@ -1,0 +1,8 @@
+{
+    "require": {
+        "wikimedia/less.php": "5.5.2"
+    },
+    "config": {
+        "platform": {"php": "8.3.0"}
+    }
+}

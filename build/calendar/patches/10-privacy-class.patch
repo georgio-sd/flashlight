@@ -1,0 +1,74 @@
+diff --git a/plugins/calendar/drivers/caldav/caldav_calendar.php b/plugins/calendar/drivers/caldav/caldav_calendar.php
+index 3c960d98..e488fc74 100644
+--- a/plugins/calendar/drivers/caldav/caldav_calendar.php
++++ b/plugins/calendar/drivers/caldav/caldav_calendar.php
+@@ -767,21 +767,23 @@ class caldav_calendar extends kolab_storage_dav_folder
+      */
+     private function _from_driver_event($event, $old = [])
+     {
+-        // set current user as ORGANIZER
++        // set current user as ORGANIZER (of a meeting only: an event without attendees has none, Flashlight)
+         if ($identity = $this->cal->rc->user->list_emails(true)) {
+             $event['attendees'] = !empty($event['attendees']) ? $event['attendees'] : [];
+             $found = false;
++            $meeting = false;
+ 
+             // there can be only resources on attendees list (T1484)
+             // let's check the existence of an organizer
+             foreach ($event['attendees'] as $attendee) {
+                 if (!empty($attendee['role']) && $attendee['role'] == 'ORGANIZER') {
+                     $found = true;
+-                    break;
++                } else {
++                    $meeting = true;
+                 }
+             }
+ 
+-            if (!$found) {
++            if (!$found && $meeting) {
+                 $event['attendees'][] = ['role' => 'ORGANIZER', 'name' => $identity['name'], 'email' => $identity['email']];
+             }
+ 
+@@ -803,6 +805,13 @@ class caldav_calendar extends kolab_storage_dav_folder
+             $event['comment'] = $old['comment'];
+         }
+ 
++        // keep what the edit dialog doesn't show: the privacy and other programs' properties (Flashlight)
++        foreach (['sensitivity', 'x-custom'] as $key) {
++            if (!isset($event[$key]) && isset($old[$key])) {
++                $event[$key] = $old[$key];
++            }
++        }
++
+         // remove some internal properties which should not be cached
+         $cleanup_fn = function (&$event) {
+             unset($event['_savemode'], $event['_fromcalendar'], $event['_identity'], $event['_folder_id'],
+diff --git a/plugins/libcalendaring/lib/libcalendaring_vcalendar.php b/plugins/libcalendaring/lib/libcalendaring_vcalendar.php
+index 218e3347..550244a1 100644
+--- a/plugins/libcalendaring/lib/libcalendaring_vcalendar.php
++++ b/plugins/libcalendaring/lib/libcalendaring_vcalendar.php
+@@ -446,6 +446,12 @@ class libcalendaring_vcalendar implements Iterator
+                     $event['free_busy'] = strval($prop) == 'TRANSPARENT' ? 'free' : 'busy';
+                     break;
+ 
++                case 'CLASS':
++                    // the event's privacy (Flashlight); a class a program made up counts as private (RFC 5545)
++                    $value = strtolower($value);
++                    $event['sensitivity'] = in_array($value, ['public', 'private', 'confidential']) ? $value : 'private';
++                    break;
++
+                 case 'STATUS':
+                     if ($value == 'TENTATIVE') {
+                         $event['free_busy'] = 'tentative';
+@@ -1193,6 +1199,11 @@ class libcalendaring_vcalendar implements Iterator
+             }
+         }
+ 
++        // the event's privacy (Flashlight)
++        if (!empty($event['sensitivity']) && in_array($event['sensitivity'], ['private', 'confidential'])) {
++            $ve->add('CLASS', strtoupper($event['sensitivity']));
++        }
++
+         if (!empty($event['priority'])) {
+             $ve->add('PRIORITY', $event['priority']);
+         }
