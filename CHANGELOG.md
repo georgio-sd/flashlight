@@ -4,7 +4,7 @@
 All notable changes of Flashlight Mail Server. Each release has a tag (`v1.0`, ...) and a page under GitHub
 Releases with its templates. How to move a server to a newer release: [docs/UPGRADING.md](docs/UPGRADING.md).
 
-## [1.4] - <release date>
+## [1.4] - 2026-12-17
 
 Calendars and contacts (BETA) in the webmail and for phones and computers, mail programs that set themselves up
 from a mail address, upgrades that survive a Spot interruption or a second install at the same time, and
