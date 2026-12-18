@@ -676,7 +676,8 @@ only once in its life, with a 10-minute limit and three nights at most. The EFS 
 applications (`www/`), the database (`mysql/`) and the backups (`backup/`) are measured with `du` (whole blocks,
 as EFS stores them): about 25,000 files and 7 to 17 seconds, the same every night, since their number follows
 upgrades, not mail. What is left of the EFS size is the per-file overhead of EFS (4 KB blocks, metadata of every
-file and folder), Dovecot's indexes, logs and the spam filter's data. A source that fails leaves its fields
+file and folder; a file in Infrequent Access counts as at least 128 KB, so old small messages count up to 128 KB
+each once they move there), Dovecot's indexes, logs and the spam filter's data. A source that fails leaves its fields
 empty; its error goes to `storage_day` and to a `WARN` line. A snapshot without the folder sizes (from before
 1.3) shows them as one "Other".
 

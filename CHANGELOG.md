@@ -24,6 +24,12 @@ folder is frozen.
 | SabreDAV (CalDAV/CardDAV server) | 4.7.1 | 4.7.1 |
 | libphonenumber (phone numbers) | 9.0.45 | 9.0.45 |
 
+### Changed
+
+- Mail storage statistics page: it explains that AWS counts every file in the Infrequent Access class as at
+  least 128 KB. When mail nobody opened for 30 days moves there, the storage size jumps (small messages count up to
+  128 KB each), while the storage costs less.
+
 ## [1.4] - 2026-12-17
 
 Calendars and contacts (BETA) in the webmail and for phones and computers, mail programs that set themselves up

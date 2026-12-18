@@ -642,6 +642,11 @@ the state of that morning; a new server shows it from its first night on.
 - **File overhead**: EFS stores every file in 4 KB blocks and adds metadata for each file and folder. Each
   message is a file, so a message of 1 KB takes over 4 KB. With ordinary mail (tens of KB per message) this adds
   about 5 to 10% to the mail; with many small messages (notifications, short replies) far more.
+- **Infrequent Access minimum**: AWS counts every file in Infrequent Access as at least 128 KB. When mail nobody
+  opened moves there (MailStorageLifecyclePolicy, 30 days by default), the storage grows by up to 128 KB per
+  message in the statistics, at once: a mailbox of 5,000 small messages can count over 600 MB instead of 100 MB.
+  It still costs less than in Standard: Infrequent Access is about a twelfth of the Standard price per GB, small
+  file rounding included.
 
 The first two stay the same as the mail grows, so their share shrinks: on a server with tens of GB of mail they
 are a few percent.
