@@ -4,10 +4,11 @@
 All notable changes of Flashlight Mail Server. Each release has a tag (`v1.0`, ...) and a page under GitHub
 Releases with its templates. How to move a server to a newer release: [docs/UPGRADING.md](docs/UPGRADING.md).
 
-## [Unreleased]
+## [1.4] - <release date>
 
-Changes for the next release (1.4). Its installer files are in the public bucket folder `v1.4/`; the `v1.3/`
-folder is frozen.
+Calendars and contacts (BETA) in the webmail and for phones and computers, mail programs that set themselves up
+from a mail address, upgrades that survive a Spot interruption or a second install at the same time, and
+Rspamd 4.3.2. The data on EFS need no migration.
 
 | Program | 1.3 | 1.4 |
 |---|---|---|
@@ -23,6 +24,29 @@ folder is frozen.
 | Kolab calendar plugins (webmail calendar) | — | **3.6.1** |
 | SabreDAV (CalDAV/CardDAV server) | — | **4.7.1** |
 | libphonenumber (phone numbers) | — | **9.0.45** |
+
+### Upgrading from 1.3
+
+Follow [docs/UPGRADING.md](docs/UPGRADING.md). No parameter needs to change: keep them all as they are.
+
+The data need no migration: the event log shows `UPGRADE data 1.3 -> 1.4` and `UPGRADE data now at 1.4`. The
+new instance makes what the calendar needs: the `caldav` database and the calendar's tables in Roundcube's.
+Each user's calendar is made at their first sign-in. If the install fails before the server is ready, the data
+go back to 1.3 by themselves (`data back at Flashlight 1.3`), as in 1.3.
+
+The calendar is on for everyone at once. It is BETA: to keep it out of the webmail for now, see
+[Turning the calendar off](docs/CALENDAR.md#turning-the-calendar-off).
+
+The stage 1 update adds discovery records to every mail domain's zone: SRV for `_imaps`, `_submission`,
+`_submissions`, `_caldavs` and `_carddavs`, and TXT for the last two. If you made records with these names
+yourself, Flashlight's replace them.
+
+If you have global Sieve scripts of your own in `sieve_before2` to `sieve_before10`
+(`/mnt/mailserver/etc/dovecot/custom.conf`), move them to `sieve_before11` or later before the upgrade: those
+slots are Flashlight's now.
+
+From 1.1 or 1.2, upgrade straight to 1.4 and keep the parameters; read the notes of the releases in between too.
+From 1.0, first change the parameters listed under "Upgrading from 1.0" of 1.1 below.
 
 ### Added
 

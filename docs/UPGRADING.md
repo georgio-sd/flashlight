@@ -157,7 +157,20 @@ Only if the data couldn't be brought back do they still belong to the new releas
 refuses to touch them: the event log shows `FAILED the data couldn't be brought back`, or no `data back at`
 line at all (the instance was gone before it could, after CloudFormation's 30-minute timeout, for example), and
 `/mnt/mailserver/versions` still has `flashlight=` of the new release and an `upgrade_pending=` line with the
-backup. Then fix the cause and run step 3 again, or restore that backup by hand.
+backup. Then run step 3 again, after fixing the cause if you know it. The new install finds the unfinished
+upgrade, brings the data back from its backup first (`UPGRADE an unfinished upgrade to X.Y ...: the data go back
+to its backup first`), and then upgrades them afresh.
+
+If that fails too, restore the backup by hand on an instance of the new release that is still up (a replacement
+that gave up after three attempts stays up for diagnosis). As root:
+
+    /usr/local/sbin/upgrade-data rollback
+
+It does what a failed install does. It stops the services that write to EFS and puts back the databases,
+MariaDB's users, the `etc`, `www`, `root` and `automation` folders and `versions` from the backup named in
+`upgrade_pending=`. Then it writes `data back at Flashlight <old release>` to the event log. An instance of the
+previous release that waits for the data then resumes by itself (`RESUME`); otherwise go back to your previous
+release, or run step 3 again.
 
 ## What's in backup/
 
