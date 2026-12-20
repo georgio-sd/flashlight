@@ -287,6 +287,10 @@ class FlashlightImip
 //   changed the meeting since the program's version (the server remembers each version an answer made, table
 //   flashlight_answer_versions), the change is taken, with those answers copied into it. Other changes in
 //   between (from another device, for example) still refuse it: they would be lost.
+// - The same for an attendee's answer: when someone answers, Sabre sends the other attendees the meeting with that
+//   answer in it, so their copies get a new version too, and an answer made on a phone right after was refused
+//   and dropped the same way. The server remembers each version of an attendee's copy that only others' answers
+//   made; an answer to such an older version is taken, with the other attendees' answers as on the server.
 // - A change of a meeting's time or repetition sets the attendees' answers back to "waiting" (the webmail and
 //   Apple's programs do it themselves, Android's calendar doesn't): they answer again for the new time.
 // The program gets no ETag for a meeting changed here, so it downloads it again. Each case: logs/meetings.log.
@@ -294,20 +298,23 @@ class FlashlightMeetings
 {
     // the paths whose change is taken although the program's version is older (before_put -> change)
     private static array $merge = [];
-    // the organizer's meeting before an answer is written into it: [object id, etag], by UID and organizer
+    // the organizer's meeting before an answer is written into it, or an attendee's copy before the organizer's
+    // meeting comes to it: [object id, etag, data], by UID and recipient
     private static array $before = [];
 
     public function __construct(private PDO $pdo, private Sabre\DAV\Server $server, private FlashlightNames $names)
     {
     }
 
-    // before Sabre delivers an answer to the organizer: the version of the organizer's meeting
+    // before Sabre delivers an answer to the organizer, or the meeting to an attendee: the version of the
+    // recipient's copy
     public function answer_before(Sabre\VObject\ITip\Message $message): void
     {
-        if (strtoupper((string) $message->method) !== 'REPLY' || stripos((string) $message->recipient, 'mailto:') !== 0) {
+        if (!in_array(strtoupper((string) $message->method), ['REPLY', 'REQUEST'], true)
+            || stripos((string) $message->recipient, 'mailto:') !== 0) {
             return;
         }
-        $object = $this->pdo->prepare('SELECT o.id, o.etag FROM calendarobjects o
+        $object = $this->pdo->prepare('SELECT o.id, o.etag, o.calendardata FROM calendarobjects o
             JOIN calendarinstances i ON i.calendarid = o.calendarid AND i.access = 1
             JOIN principals p ON p.uri = i.principaluri
             WHERE p.email = ? AND o.uid = ? LIMIT 1');
@@ -315,7 +322,7 @@ class FlashlightMeetings
         self::$before[$message->uid . ' ' . $message->recipient] = $object->fetch(PDO::FETCH_NUM) ?: null;
     }
 
-    // after it: the version the answer made
+    // after it: the version the answer made (for an attendee's copy: only if nothing but others' answers changed)
     public function answer_after(Sabre\VObject\ITip\Message $message): void
     {
         $key = $message->uid . ' ' . $message->recipient;
@@ -324,13 +331,45 @@ class FlashlightMeetings
         if (!$before || strncmp((string) $message->scheduleStatus, '1.2', 3) !== 0) {
             return;
         }
-        $etag = $this->pdo->prepare('SELECT etag FROM calendarobjects WHERE id = ?');
-        $etag->execute([$before[0]]);
-        $after = $etag->fetchColumn();
-        if ($after !== false && $after !== $before[1]) {
-            $this->pdo->prepare('REPLACE INTO flashlight_answer_versions (object_id, etag_before, etag_after, created)
-                VALUES (?, ?, ?, ?)')->execute([$before[0], $before[1], $after, time()]);
+        $now = $this->pdo->prepare('SELECT etag, calendardata FROM calendarobjects WHERE id = ?');
+        $now->execute([$before[0]]);
+        [$after, $data] = $now->fetch(PDO::FETCH_NUM) ?: [false, ''];
+        if ($after === false || $after === $before[1]) {
+            return;
         }
+        if (strtoupper((string) $message->method) === 'REQUEST'
+            && !self::only_answers($before[2], $data, self::address($message->recipient))) {
+            return;
+        }
+        $this->pdo->prepare('REPLACE INTO flashlight_answer_versions (object_id, etag_before, etag_after, created)
+            VALUES (?, ?, ?, ?)')->execute([$before[0], $before[1], $after, time()]);
+    }
+
+    // two versions of a copy that differ only in the answers of attendees other than its owner (and in the
+    // stamps a program or Sabre writes with every save)
+    private static function only_answers(string $old, string $new, string $owner): bool
+    {
+        $plain = function (string $data) use ($owner): ?string {
+            try {
+                $calendar = Sabre\VObject\Reader::read($data);
+            } catch (Throwable $e) {
+                return null;
+            }
+            unset($calendar->PRODID);
+            foreach ($calendar->select('VEVENT') as $event) {
+                unset($event->DTSTAMP, $event->{'LAST-MODIFIED'});
+                foreach ($event->select('ATTENDEE') as $attendee) {
+                    if (self::address($attendee) !== $owner) {
+                        unset($attendee['PARTSTAT'], $attendee['RSVP'], $attendee['SCHEDULE-STATUS']);
+                    }
+                }
+            }
+            $text = $calendar->serialize();
+            $calendar->destroy();
+            return $text;
+        };
+        $a = $plain($old);
+        return $a !== null && $a === $plain($new);
     }
 
     // a change to an older version of an event: taken if only answers came in since that version (and the meeting
@@ -393,7 +432,26 @@ class FlashlightMeetings
             strlen('principals/')));
         $old = Sabre\VObject\Reader::read($this->server->tree->getNodeForPath($path)->get());
         $reset = $kept = [];
+        $answer = false;
         foreach ($vCal->select('VEVENT') as $event) {
+            if ($merge && isset($event->ORGANIZER) && self::address($event->ORGANIZER) !== $owner && $was = self::same($old, $event)) {
+                // an attendee's answer to an older version of the invitation: the others' answers as on the server
+                // (Sabre takes only the attendee's own answer from it, and sends that to the organizer)
+                $answer = true;
+                $answers = [];
+                foreach ($was->select('ATTENDEE') as $attendee) {
+                    $answers[self::address($attendee)] = strtoupper((string) ($attendee['PARTSTAT'] ?? ''));
+                }
+                foreach ($event->select('ATTENDEE') as $attendee) {
+                    $theirs = $answers[self::address($attendee)] ?? '';
+                    if (self::address($attendee) !== $owner && $theirs !== ''
+                        && $theirs !== strtoupper((string) ($attendee['PARTSTAT'] ?? ''))) {
+                        $attendee['PARTSTAT'] = $theirs;
+                        $kept[] = self::address($attendee);
+                    }
+                }
+                continue;
+            }
             if (!isset($event->ORGANIZER) || self::address($event->ORGANIZER) !== $owner || !$was = self::same($old, $event)) {
                 continue;
             }
@@ -426,7 +484,7 @@ class FlashlightMeetings
         }
         if ($reset || $kept || $merge) {
             $summary = preg_replace('/[^\x20-\x7e]/', '?', substr((string) ($vCal->VEVENT->SUMMARY ?? ''), 0, 60));
-            $what = array_filter([$merge ? 'change to an older version taken' : '',
+            $what = array_filter([$merge ? ($answer ? 'answer to an older version taken' : 'change to an older version taken') : '',
                 $kept ? 'answers kept: ' . implode(', ', array_unique($kept)) : '',
                 $reset ? 'new time, answers back to waiting: ' . implode(', ', array_unique($reset)) : '']);
             @file_put_contents(__DIR__ . '/logs/meetings.log', sprintf("%s %s by %s: %s\n", date('Y-m-d H:i:s'),

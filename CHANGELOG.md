@@ -30,6 +30,12 @@ folder is frozen.
   least 128 KB. When mail nobody opened for 30 days moves there, the storage size jumps (small messages count up to
   128 KB each), while the storage costs less.
 
+### Fixed
+
+- Calendar: an answer to a meeting given on an Android phone (DAVx⁵) was lost without a word when another
+  attendee had answered since the phone's last sync: the phone showed the answer, then took it back. The server
+  now takes such an answer, and keeps the other attendees' answers.
+
 ## [1.4] - 2026-12-17
 
 Calendars and contacts (BETA) in the webmail and for phones and computers, mail programs that set themselves up

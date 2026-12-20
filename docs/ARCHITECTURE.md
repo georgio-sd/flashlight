@@ -571,6 +571,11 @@ flowchart LR
   (`logs/imip.log`). Outlook with CalDav Synchronizer sends its own letters and marks the people of its meetings
   `SCHEDULE-AGENT=CLIENT`; for requests with its User-Agent the server drops the mark for the people of the
   owner's domain, so colleagues are scheduled by the server and people outside get only Outlook's letters.
+  A program saves a meeting only over the version it has (`If-Match`), and every answer makes a new version of
+  the organizer's meeting and (Sabre passes the answer on) of the other attendees' copies. When only answers came
+  in since the program's version, the server takes its change or answer anyway, with those answers kept (the
+  versions answers made: table `flashlight_answer_versions`; each case in `logs/meetings.log`); after any other
+  change it refuses (412), and DAVx5 then drops the program's change.
 - **Busy times.** `/dav/freebusy/<address>.ifb` gives a person's busy times, without titles, to people of the same
   domain: from their own calendars whose `schedule-calendar-transp` is `opaque` (the webmail's "Count in my busy
   time", on by default), not from calendars shared with them; events marked free and cancelled ones don't count.
