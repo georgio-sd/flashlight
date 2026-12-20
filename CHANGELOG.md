@@ -39,6 +39,10 @@ folder is frozen.
   first version (`SEQUENCE`), and so did the letters to people outside about the change; a cancellation letter
   went with the number of the last update. Mail programs use the number to tell an update from an old letter. The
   webmail now counts it up for both.
+- Calendar with Outlook (CalDav Synchronizer): an answer to a colleague's meeting was sometimes lost, and Outlook
+  could drop the other attendees from the user's copy of a meeting or undo its cancellation (seen then on the
+  user's phone or in the webmail). The server now takes only the attendee's own part from a program: the answer,
+  alarms, free/busy; the meeting itself stays as the organizer made it.
 
 ## [1.4] - 2026-12-17
 

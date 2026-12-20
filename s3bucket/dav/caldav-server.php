@@ -431,27 +431,14 @@ class FlashlightMeetings
         $owner = strtolower(substr(FlashlightSchedule::owner($this->server->tree->getNodeForPath($calendarPath), $this->names),
             strlen('principals/')));
         $old = Sabre\VObject\Reader::read($this->server->tree->getNodeForPath($path)->get());
-        $reset = $kept = [];
-        $answer = false;
-        foreach ($vCal->select('VEVENT') as $event) {
-            if ($merge && isset($event->ORGANIZER) && self::address($event->ORGANIZER) !== $owner && $was = self::same($old, $event)) {
-                // an attendee's answer to an older version of the invitation: the others' answers as on the server
-                // (Sabre takes only the attendee's own answer from it, and sends that to the organizer)
-                $answer = true;
-                $answers = [];
-                foreach ($was->select('ATTENDEE') as $attendee) {
-                    $answers[self::address($attendee)] = strtoupper((string) ($attendee['PARTSTAT'] ?? ''));
-                }
-                foreach ($event->select('ATTENDEE') as $attendee) {
-                    $theirs = $answers[self::address($attendee)] ?? '';
-                    if (self::address($attendee) !== $owner && $theirs !== ''
-                        && $theirs !== strtoupper((string) ($attendee['PARTSTAT'] ?? ''))) {
-                        $attendee['PARTSTAT'] = $theirs;
-                        $kept[] = self::address($attendee);
-                    }
-                }
-                continue;
-            }
+        $reset = $kept = $left = [];
+        // an attendee's copy of someone else's meeting: only the attendee's own part is taken from the program
+        $organizer = isset($old->VEVENT->ORGANIZER) ? self::address($old->VEVENT->ORGANIZER) : '';
+        $attending = $organizer !== '' && $organizer !== $owner && self::attends($old, $owner);
+        if ($attending) {
+            [$kept, $left] = self::protect($old, $vCal, $owner);
+        }
+        foreach ($attending ? [] : $vCal->select('VEVENT') as $event) {
             if (!isset($event->ORGANIZER) || self::address($event->ORGANIZER) !== $owner || !$was = self::same($old, $event)) {
                 continue;
             }
@@ -479,13 +466,14 @@ class FlashlightMeetings
             }
         }
         $old->destroy();
-        if ($reset || $kept) {
+        if ($reset || $kept || $left || $attending) {
             $modified = true;
         }
-        if ($reset || $kept || $merge) {
+        if ($reset || $kept || $left || $merge) {
             $summary = preg_replace('/[^\x20-\x7e]/', '?', substr((string) ($vCal->VEVENT->SUMMARY ?? ''), 0, 60));
-            $what = array_filter([$merge ? ($answer ? 'answer to an older version taken' : 'change to an older version taken') : '',
+            $what = array_filter([$merge ? ($attending ? 'answer to an older version taken' : 'change to an older version taken') : '',
                 $kept ? 'answers kept: ' . implode(', ', array_unique($kept)) : '',
+                $left ? "the organizer's part kept, not the program's: " . implode(', ', array_unique($left)) : '',
                 $reset ? 'new time, answers back to waiting: ' . implode(', ', array_unique($reset)) : '']);
             @file_put_contents(__DIR__ . '/logs/meetings.log', sprintf("%s %s by %s: %s\n", date('Y-m-d H:i:s'),
                 $summary, FlashlightImip::$login[0] ?? '-', implode('; ', $what)), FILE_APPEND | LOCK_EX);
@@ -495,6 +483,211 @@ class FlashlightMeetings
     private static function address($property): string
     {
         return strtolower(preg_replace('/^mailto:/i', '', trim((string) $property)));
+    }
+
+    // the owner is an attendee of some event of the meeting
+    private static function attends(Sabre\VObject\Document $calendar, string $owner): bool
+    {
+        foreach ($calendar->select('VEVENT') as $event) {
+            foreach ($event->select('ATTENDEE') as $attendee) {
+                if (self::address($attendee) === $owner) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    // An attendee's copy of a meeting is the organizer's version with the attendee's own part (RFC 6638 3.2.2.1):
+    // their answer (PARTSTAT, a delegation), alarms, free/busy (TRANSP), a task's progress, the stamps, their
+    // programs' X- properties, EXDATEs (declined occurrences) and new occurrences of their own with only such changes.
+    // The rest comes from the server's copy: a program that saves the whole meeting (Outlook's CalDav Synchronizer
+    // writes it as Outlook keeps it: a Windows time zone, only the organizer and the user as attendees, no
+    // STATUS:CANCELLED) can't change it for the other attendees' answers, the organizer's time or a cancellation.
+    // RFC 6638 refuses other changes (403); the server takes the allowed part instead, as programs drop a refused
+    // change whole, the answer with it. $vCal becomes the result; returns [others' answers kept, what was left out].
+    private static function protect(Sabre\VObject\Document $old, Sabre\VObject\Component\VCalendar $vCal, string $owner): array
+    {
+        $result = clone $old;
+        $mine = [];
+        foreach ($vCal->select('VEVENT') as $event) {
+            $mine[self::key($event)] = $event;
+        }
+        $master = null;
+        $kept = $left = [];
+        foreach ($result->select('VEVENT') as $event) {
+            $key = self::key($event);
+            if ($key === '') {
+                $master = $event;
+            }
+            if (isset($mine[$key])) {
+                self::own_part($event, $mine[$key], $owner, $kept, $left);
+                unset($mine[$key]);
+            }
+        }
+        // occurrences the attendee answered apart: built from the organizer's event, with the attendee's part
+        foreach ($mine as $key => $event) {
+            if ($key === '' || !$master) {
+                $left[] = 'events of its own';
+                continue;
+            }
+            $occurrence = clone $master;
+            foreach (['RRULE', 'RDATE', 'EXDATE', 'DTSTART', 'DTEND', 'DURATION', 'RECURRENCE-ID'] as $name) {
+                $occurrence->remove($name);
+            }
+            foreach (['RECURRENCE-ID', 'DTSTART', 'DTEND', 'DURATION'] as $name) {
+                foreach ($event->select($name) as $property) {
+                    $occurrence->add(clone $property);
+                }
+            }
+            self::own_part($occurrence, $event, $owner, $kept, $left, false);
+            $result->add($occurrence);
+        }
+        // the time zones the attendee's own occurrences or EXDATEs use (Outlook writes its own TZID)
+        $zones = array_map(fn($zone) => (string) $zone->TZID, $result->select('VTIMEZONE'));
+        $used = [];
+        foreach ($result->select('VEVENT') as $event) {
+            foreach ($event->children() as $property) {
+                if ($property instanceof Sabre\VObject\Property && isset($property['TZID'])) {
+                    $used[(string) $property['TZID']] = true;
+                }
+            }
+        }
+        foreach ($vCal->select('VTIMEZONE') as $zone) {
+            if (isset($used[(string) $zone->TZID]) && !in_array((string) $zone->TZID, $zones, true)) {
+                $result->add(clone $zone);
+            }
+        }
+        foreach ($vCal->children() as $child) {
+            $vCal->remove($child);
+        }
+        foreach ($result->children() as $child) {
+            $vCal->add(clone $child);
+        }
+        $result->destroy();
+        return [array_values(array_unique($kept)), array_values(array_unique($left))];
+    }
+
+    // the attendee's own part of an event, from their program's version ($mine) into the organizer's ($event)
+    private static function own_part(Sabre\VObject\Component $event, Sabre\VObject\Component $mine, string $owner,
+        array &$kept, array &$left, bool $compare = true): void
+    {
+        $allowed = ['TRANSP', 'PERCENT-COMPLETE', 'COMPLETED', 'CREATED', 'DTSTAMP', 'LAST-MODIFIED'];
+        if ($compare) {
+            $left = array_merge($left, self::differences($event, $mine, $owner, $kept));
+        }
+        // the answer, a delegation, the attendee's X- parameters
+        $theirs = null;
+        foreach ($mine->select('ATTENDEE') as $attendee) {
+            if (self::address($attendee) === $owner) {
+                $theirs = $attendee;
+            }
+        }
+        foreach ($event->select('ATTENDEE') as $attendee) {
+            if ($theirs && self::address($attendee) === $owner) {
+                foreach ($theirs->parameters() as $name => $parameter) {
+                    if (in_array($name, ['PARTSTAT', 'DELEGATED-TO'], true) || str_starts_with($name, 'X-')) {
+                        $attendee[$name] = $parameter->getParts();
+                    }
+                }
+            }
+        }
+        $there = array_map([self::class, 'address'], $event->select('ATTENDEE'));
+        foreach ($mine->select('ATTENDEE') as $attendee) {
+            $from = array_map([self::class, 'address'], isset($attendee['DELEGATED-FROM']) ? $attendee['DELEGATED-FROM']->getParts() : []);
+            if (in_array($owner, $from, true) && !in_array(self::address($attendee), $there, true)) {
+                $event->add(clone $attendee);
+            }
+        }
+        // alarms, free/busy, progress, stamps: the attendee's as they are
+        foreach ($event->select('VALARM') as $alarm) {
+            $event->remove($alarm);
+        }
+        foreach ($mine->select('VALARM') as $alarm) {
+            $event->add(clone $alarm);
+        }
+        foreach ($allowed as $name) {
+            $event->remove($name);
+            foreach ($mine->select($name) as $property) {
+                $event->add(clone $property);
+            }
+        }
+        // their programs' X- properties (those the program sends replace the server's of the same name)
+        foreach ($mine->children() as $property) {
+            if ($property instanceof Sabre\VObject\Property && str_starts_with($property->name, 'X-')) {
+                $event->remove($property->name);
+            }
+        }
+        foreach ($mine->children() as $property) {
+            if ($property instanceof Sabre\VObject\Property && str_starts_with($property->name, 'X-')) {
+                $event->add(clone $property);
+            }
+        }
+        // occurrences the attendee declined by an EXDATE (the organizer's EXDATEs stay)
+        if (!isset($event->{'RECURRENCE-ID'})) {
+            $have = [];
+            foreach ($event->select('EXDATE') as $exdate) {
+                foreach ($exdate->getDateTimes() as $moment) {
+                    $have[] = $moment->getTimestamp();
+                }
+            }
+            foreach ($mine->select('EXDATE') as $exdate) {
+                $new = array_filter($exdate->getDateTimes(), fn($moment) => !in_array($moment->getTimestamp(), $have, true));
+                if ($new) {
+                    $event->add(clone $exdate);
+                }
+            }
+        }
+    }
+
+    // what the program's version changed beyond the attendee's part (for the log), and the attendees whose answers
+    // differ in it (the server's are kept)
+    private static function differences(Sabre\VObject\Component $event, Sabre\VObject\Component $mine, string $owner,
+        array &$kept): array
+    {
+        $own = ['TRANSP', 'PERCENT-COMPLETE', 'COMPLETED', 'CREATED', 'DTSTAMP', 'LAST-MODIFIED', 'EXDATE', 'ATTENDEE',
+            'VALARM', 'SEQUENCE'];
+        $plain = function (Sabre\VObject\Component $component, string $name): array {
+            $values = [];
+            foreach ($component->select($name) as $property) {
+                $values[] = $property instanceof Sabre\VObject\Property\ICalendar\DateTime
+                    ? implode(',', array_map(fn($moment) => $moment->getTimestamp(), $property->getDateTimes())) . ($property->hasTime() ? '' : 'D')
+                    : $property->getValue();
+            }
+            sort($values);
+            return $values;
+        };
+        $names = [];
+        foreach ([$event, $mine] as $component) {
+            foreach ($component->children() as $child) {
+                if ($child instanceof Sabre\VObject\Property && !in_array($child->name, $own, true) && !str_starts_with($child->name, 'X-')) {
+                    $names[$child->name] = true;
+                }
+            }
+        }
+        $differ = [];
+        foreach (array_keys($names) as $name) {
+            if ($plain($event, $name) !== $plain($mine, $name)) {
+                $differ[] = $name;
+            }
+        }
+        $answers = [];
+        foreach ($event->select('ATTENDEE') as $attendee) {
+            $answers[self::address($attendee)] = strtoupper((string) ($attendee['PARTSTAT'] ?? 'NEEDS-ACTION'));
+        }
+        $theirs = [];
+        foreach ($mine->select('ATTENDEE') as $attendee) {
+            $address = self::address($attendee);
+            $theirs[] = $address;
+            if ($address !== $owner && isset($answers[$address])
+                && $answers[$address] !== strtoupper((string) ($attendee['PARTSTAT'] ?? 'NEEDS-ACTION'))) {
+                $kept[] = $address;
+            }
+        }
+        if (array_diff(array_keys($answers), $theirs, array_map([self::class, 'address'], $mine->select('ATTENDEE')))) {
+            $differ[] = 'attendees missing';
+        }
+        return $differ;
     }
 
     // an event's own occurrence key: its RECURRENCE-ID, or '' for the event itself

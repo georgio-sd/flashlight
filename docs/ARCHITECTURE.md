@@ -576,6 +576,13 @@ flowchart LR
   in since the program's version, the server takes its change or answer anyway, with those answers kept (the
   versions answers made: table `flashlight_answer_versions`; each case in `logs/meetings.log`); after any other
   change it refuses (412), and DAVx5 then drops the program's change.
+  An attendee's copy of a meeting stays the organizer's version: from a program that saves it, the server takes
+  only the attendee's own part (RFC 6638 3.2.2.1: their answer, alarms, free/busy, declined occurrences, a
+  delegation, the programs' `X-` properties) and keeps the rest (the time, the other attendees and their answers,
+  a cancellation). Outlook's CalDav Synchronizer saves the whole meeting as Outlook keeps it (a Windows time zone,
+  only the organizer and the user as attendees, no cancellation). Where RFC 6638 refuses other changes (403), the
+  server takes the allowed part instead: programs drop a refused change whole, the answer with it.
+  `logs/meetings.log` names what it left out.
 - **Busy times.** `/dav/freebusy/<address>.ifb` gives a person's busy times, without titles, to people of the same
   domain: from their own calendars whose `schedule-calendar-transp` is `opaque` (the webmail's "Count in my busy
   time", on by default), not from calendars shared with them; events marked free and cancelled ones don't count.
