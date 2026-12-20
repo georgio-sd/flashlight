@@ -294,6 +294,27 @@ class FlashlightImip
 // - A change of a meeting's time or repetition sets the attendees' answers back to "waiting" (the webmail and
 //   Apple's programs do it themselves, Android's calendar doesn't): they answer again for the new time.
 // The program gets no ETag for a meeting changed here, so it downloads it again. Each case: logs/meetings.log.
+// - A second event with the UID of one already in the calendar is refused (RFC 4791 5.3.2.1, CALDAV:no-uid-conflict,
+//   with the existing one's address), which Sabre doesn't check: Outlook can keep two copies of a meeting (one it
+//   took from the invitation letter), and CalDav Synchronizer saved the second as a new event. The plugin gives
+//   such an event Outlook's meeting ID as its UID, with the meeting's UID inside it; that second copy isn't refused
+//   but taken into the first (the plugin would try again every minute), and the plugin then deletes it in Outlook.
+class FlashlightUidConflict extends Sabre\DAV\Exception\Forbidden
+{
+    public function __construct(private string $href)
+    {
+        parent::__construct('The calendar has an event with this UID already: ' . $href);
+    }
+
+    public function serialize(Sabre\DAV\Server $server, DOMElement $errorNode)
+    {
+        $doc = $errorNode->ownerDocument;
+        $conflict = $doc->createElementNS('urn:ietf:params:xml:ns:caldav', 'cal:no-uid-conflict');
+        $conflict->appendChild($doc->createElementNS('DAV:', 'd:href', htmlspecialchars($this->href, ENT_XML1)));
+        $errorNode->appendChild($conflict);
+    }
+}
+
 class FlashlightMeetings
 {
     // the paths whose change is taken although the program's version is older (before_put -> change)
@@ -304,6 +325,114 @@ class FlashlightMeetings
 
     public function __construct(private PDO $pdo, private Sabre\DAV\Server $server, private FlashlightNames $names)
     {
+    }
+
+    // a new event whose UID the calendar has under another name already: refused (see FlashlightUidConflict), or
+    // Outlook's second copy of a meeting taken into the first (see outlook_twin); runs before Sabre's checks and
+    // scheduling (100), which would take the second copy as a new meeting
+    public function uid_conflict(string $path, &$data, Sabre\DAV\ICollection $parent, &$modified)
+    {
+        if (!$parent instanceof Sabre\CalDAV\Calendar) {
+            return;
+        }
+        $text = is_resource($data) ? stream_get_contents($data) : (string) $data;
+        if (is_resource($data)) {
+            $data = $text;
+        }
+        if (!preg_match('/^UID:(.*?)\r?$/mi', preg_replace('/\r?\n[ \t]/', '', $text), $uid)) {
+            return;
+        }
+        $uid = trim($uid[1]);
+        // CalDav Synchronizer gives an Outlook item it has no server copy for the item's GlobalObjectId as its UID;
+        // for a meeting from another program's invitation that hex wraps the meeting's own UID ("vCal-Uid", 1, UID, 0)
+        $wrapped = preg_match('/^040000008200E00074C5B7101A82E008[0-9A-F]{40}[0-9A-F]{8}7643616C2D55696401000000((?:[0-9A-F]{2})+?)00$/i',
+            $uid, $m) ? hex2bin($m[1]) : null;
+        $id = (int) substr($parent->getShareResourceUri(), strlen('/ns/share/'));
+        $other = $this->pdo->prepare('SELECT uri FROM calendarobjects WHERE calendarid = ? AND uid = ? LIMIT 1');
+        $other->execute([$id, $uid]);
+        if ($uri = $other->fetchColumn()) {
+            throw new FlashlightUidConflict($this->server->getBaseUri() . Sabre\Uri\split($path)[0] . '/' . $uri);
+        }
+        if ($wrapped === null) {
+            return;
+        }
+        $other->execute([$id, $wrapped]);
+        if ($uri = $other->fetchColumn()) {
+            return $this->outlook_twin($path, $text, $parent, Sabre\Uri\split($path)[0] . '/' . $uri, $wrapped);
+        }
+    }
+
+    // Outlook's second copy of a meeting deleted or changed in Outlook before the plugin deleted it there: the
+    // plugin deletes it (or saves its change) at its address with If-Match, which fails for no event (412) and is
+    // tried again every minute. Deleting it is done already; a change is taken as the second copy anew.
+    public function outlook_gone(RequestInterface $request, ResponseInterface $response)
+    {
+        $path = $request->getPath();
+        if (strncasecmp((string) $request->getHeader('User-Agent'), 'CalDavSynchronizer/', 19) !== 0
+            || !preg_match('/^040000008200E00074C5B7101A82E008[0-9A-F]+\.ics$/i', Sabre\Uri\split($path)[1])
+            || $this->server->tree->nodeExists($path)
+            || !$this->server->tree->getNodeForPath(Sabre\Uri\split($path)[0]) instanceof Sabre\CalDAV\Calendar) {
+            return;
+        }
+        if ($request->getMethod() === 'PUT') {
+            $request->removeHeader('If-Match');
+            return;
+        }
+        $response->setStatus(204);
+        $response->setHeader('Content-Length', '0');
+        return false;
+    }
+
+    // Outlook's second copy of a meeting (one it made from the invitation letter without seeing the synced copy):
+    // refusing it makes CalDav Synchronizer try again every minute with an error. So the server answers "created"
+    // but keeps no second event: the attendee's answer in it, if it has one the server copy hasn't, goes into the
+    // server copy (as a change of that copy, with the attendee copy protection); the calendar's list of changes
+    // says the second copy's address was deleted, so at its next sync the plugin deletes that copy from Outlook, as
+    // one deleted on the server.
+    private function outlook_twin(string $path, string $text, Sabre\CalDAV\Calendar $parent, string $first, string $uid): bool
+    {
+        $owner = strtolower(substr(FlashlightSchedule::owner($parent, $this->names), strlen('principals/')));
+        $node = $this->server->tree->getNodeForPath($first);
+        $old = Sabre\VObject\Reader::read($node->get());
+        $twin = Sabre\VObject\Reader::read($text);
+        $answer = fn($cal) => array_values(array_map(fn($a) => strtoupper((string) ($a['PARTSTAT'] ?? 'NEEDS-ACTION')),
+            array_filter($cal->getBaseComponent('VEVENT')?->select('ATTENDEE') ?? [],
+                fn($a) => self::address($a) === $owner)))[0] ?? '';
+        $organizer = isset($old->VEVENT->ORGANIZER) ? self::address($old->VEVENT->ORGANIZER) : '';
+        $mine = $answer($twin);
+        $what = 'dropped, the server copy has all of it';
+        if ($organizer !== '' && $organizer !== $owner && in_array($mine, ['ACCEPTED', 'TENTATIVE', 'DECLINED'], true)
+            && $mine !== $answer($old)) {
+            foreach ($twin->select('VEVENT') as $event) {
+                $event->UID = $uid;
+            }
+            // the change goes through the server's usual steps for the first copy's address
+            $request = $this->server->httpRequest;
+            $url = $request->getUrl();
+            $request->setUrl($this->server->getBaseUri() . Sabre\HTTP\encodePath($first));
+            try {
+                $this->server->updateFile($first, $twin->serialize());
+            } finally {
+                $request->setUrl($url);
+            }
+            $what = 'its answer ' . $mine . ' taken into the server copy';
+        }
+        $summary = preg_replace('/[^\x20-\x7e]/', '?', substr((string) ($old->VEVENT->SUMMARY ?? ''), 0, 60));
+        @file_put_contents(__DIR__ . '/logs/meetings.log', sprintf("%s %s by %s: Outlook's second copy of the meeting %s\n",
+            date('Y-m-d H:i:s'), $summary, FlashlightImip::$login[0] ?? '-', $what), FILE_APPEND | LOCK_EX);
+        $old->destroy();
+        $twin->destroy();
+        // the plugin learns of deletions from the calendar's list of changes (sync-collection): the second copy's
+        // address goes there as deleted, as Sabre writes it (operation 3)
+        $id = (int) substr($parent->getShareResourceUri(), strlen('/ns/share/'));
+        $this->pdo->prepare('INSERT INTO calendarchanges (uri, synctoken, calendarid, operation) SELECT ?, synctoken, id, 3 FROM calendars WHERE id = ?')
+            ->execute([Sabre\Uri\split($path)[1], $id]);
+        $this->pdo->prepare('UPDATE calendars SET synctoken = synctoken + 1 WHERE id = ?')->execute([$id]);
+        $response = $this->server->httpResponse;
+        $response->setStatus(201);
+        $response->setHeader('Content-Length', '0');
+        $response->setHeader('ETag', '"' . md5($text) . '"');
+        return false;
     }
 
     // before Sabre delivers an answer to the organizer, or the meeting to an attendee: the version of the
@@ -1980,6 +2109,9 @@ $server->on('schedule', [FlashlightImip::class, 'schedule'], 120);
 // and the access check (10, 20), and before Sabre sends a change (100) or delivers an answer (100)
 $meetings = new FlashlightMeetings($pdo, $server, $names);
 $server->on('beforeMethod:PUT', [$meetings, 'before_put']);
+$server->on('beforeCreateFile', [$meetings, 'uid_conflict'], 50);
+$server->on('beforeMethod:DELETE', [$meetings, 'outlook_gone'], 40);
+$server->on('beforeMethod:PUT', [$meetings, 'outlook_gone'], 40);
 $server->on('calendarObjectChange', [$meetings, 'change'], 90);
 $server->on('schedule', [$meetings, 'answer_before'], 90);
 $server->on('schedule', [$meetings, 'answer_after'], 115);

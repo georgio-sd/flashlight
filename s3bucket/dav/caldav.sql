@@ -4,12 +4,15 @@
 -- properties (its examples/sql/mysql.*.sql, as they are), and the sign-in cache of caldav-server.php.
 -- base.sh runs this file at every boot: every table is created only if it is missing.
 -- Wider than Sabre's: the fields that hold a mail address or a principal (principals/<address>), so that any valid
--- address fits (Sabre has 80 and 100 bytes).
+-- address fits (Sabre has 80 and 100 bytes); and an event's file name and UID (Sabre has 200 bytes): Outlook's
+-- CalDav Synchronizer names a meeting Outlook took from an invitation letter after its GlobalAppointmentID, with the
+-- organizer's UID inside (230 bytes and more), and a longer name failed the whole save (500, again at every sync).
+-- The ALTER TABLE lines at the end widen them in a database made before (a no-op once done).
 
 CREATE TABLE IF NOT EXISTS calendarobjects (
     id INT(11) UNSIGNED NOT NULL PRIMARY KEY AUTO_INCREMENT,
     calendardata MEDIUMBLOB,
-    uri VARBINARY(200),
+    uri VARBINARY(1024),
     calendarid INTEGER UNSIGNED NOT NULL,
     lastmodified INT(11) UNSIGNED,
     etag VARBINARY(32),
@@ -17,7 +20,7 @@ CREATE TABLE IF NOT EXISTS calendarobjects (
     componenttype VARBINARY(8),
     firstoccurence INT(11) UNSIGNED,
     lastoccurence INT(11) UNSIGNED,
-    uid VARBINARY(200),
+    uid VARBINARY(1024),
     UNIQUE(calendarid, uri),
     INDEX calendarid_time (calendarid, firstoccurence)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
@@ -50,7 +53,7 @@ CREATE TABLE IF NOT EXISTS calendarinstances (
 
 CREATE TABLE IF NOT EXISTS calendarchanges (
     id INT(11) UNSIGNED NOT NULL PRIMARY KEY AUTO_INCREMENT,
-    uri VARBINARY(200) NOT NULL,
+    uri VARBINARY(1024) NOT NULL,
     synctoken INT(11) UNSIGNED NOT NULL,
     calendarid INT(11) UNSIGNED NOT NULL,
     operation TINYINT(1) NOT NULL,
@@ -77,7 +80,7 @@ CREATE TABLE IF NOT EXISTS schedulingobjects (
     id INT(11) UNSIGNED NOT NULL PRIMARY KEY AUTO_INCREMENT,
     principaluri VARBINARY(275),
     calendardata MEDIUMBLOB,
-    uri VARBINARY(200),
+    uri VARBINARY(1024),
     lastmodified INT(11) UNSIGNED,
     etag VARBINARY(32),
     size INT(11) UNSIGNED NOT NULL
@@ -113,8 +116,9 @@ CREATE TABLE IF NOT EXISTS flashlight_shares_colored (
     instance_id INTEGER UNSIGNED NOT NULL PRIMARY KEY
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
--- caldav-server.php: each version of an organizer's meeting that an attendee's answer made (the version before ->
--- after), so a phone's change to a version from before those answers can still be taken; kept 30 days
+-- caldav-server.php: each version of a meeting that only answers made (the version before -> after): of the
+-- organizer's meeting by an attendee's answer, of an attendee's copy by the others' answers; so a program's change
+-- or answer to a version from before those answers can still be taken; kept 30 days
 CREATE TABLE IF NOT EXISTS flashlight_answer_versions (
     object_id INTEGER UNSIGNED NOT NULL,
     etag_before VARBINARY(32) NOT NULL,
@@ -135,3 +139,8 @@ CREATE TABLE IF NOT EXISTS flashlight_auth_failures (
     mac BINARY(32) NOT NULL PRIMARY KEY,
     expires INT UNSIGNED NOT NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- Databases made before 1.5 had Sabre's 200 bytes for an event's file name and UID (see the top)
+ALTER TABLE calendarobjects MODIFY uri VARBINARY(1024), MODIFY uid VARBINARY(1024);
+ALTER TABLE calendarchanges MODIFY uri VARBINARY(1024) NOT NULL;
+ALTER TABLE schedulingobjects MODIFY uri VARBINARY(1024);

@@ -411,6 +411,8 @@ What to know:
   at the new time: answer again from the letter ("... has been updated") in the Inbox.
 - **A colleague's meeting cancelled.** Outlook marks it "Canceled:"; remove it from the calendar yourself, as
   Outlook asks.
+- **A meeting twice.** When Outlook makes a second copy of a meeting from the invitation letter, the server takes
+  your answer from it, and the add-in removes that copy at the next sync.
 - **Busy times.** Outlook doesn't show colleagues' busy times from the server: use the webmail.
 
 ### What works where

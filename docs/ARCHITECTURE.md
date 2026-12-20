@@ -583,6 +583,15 @@ flowchart LR
   only the organizer and the user as attendees, no cancellation). Where RFC 6638 refuses other changes (403), the
   server takes the allowed part instead: programs drop a refused change whole, the answer with it.
   `logs/meetings.log` names what it left out.
+  A UID is one event in a calendar (RFC 4791 `no-uid-conflict`, which Sabre doesn't check): a second event with
+  the UID of one already there is refused (403, with the address of the first). Outlook can keep a second copy of
+  a meeting, made from the invitation letter without seeing the synced one; CalDav Synchronizer saves it under
+  Outlook's meeting ID (`040000008200E000…`, over 200 characters, with the meeting's UID inside: hence the
+  1024-byte file names and UIDs in `caldav.sql`) and would try again every minute after a refusal. So the server
+  answers "created" without keeping it: an answer in it that the server copy hasn't goes into that copy (as a
+  change of it, with the protection above), the calendar's list of changes says the second copy's address was
+  deleted, and the add-in deletes the copy in Outlook at its next sync. A delete or change of that address the
+  add-in sends meanwhile is taken without an error.
 - **Busy times.** `/dav/freebusy/<address>.ifb` gives a person's busy times, without titles, to people of the same
   domain: from their own calendars whose `schedule-calendar-transp` is `opaque` (the webmail's "Count in my busy
   time", on by default), not from calendars shared with them; events marked free and cancelled ones don't count.

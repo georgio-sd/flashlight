@@ -43,6 +43,10 @@ folder is frozen.
   could drop the other attendees from the user's copy of a meeting or undo its cancellation (seen then on the
   user's phone or in the webmail). The server now takes only the attendee's own part from a program: the answer,
   alarms, free/busy; the meeting itself stays as the organizer made it.
+- Calendar with Outlook (CalDav Synchronizer): a meeting Outlook kept twice (a second copy made from the
+  invitation letter) made the add-in fail at every sync with an error, until the copy was deleted by hand. The
+  server now takes the answer given in the second copy into the meeting, and the add-in removes the copy from
+  Outlook at the next sync. Events whose file name or UID is longer than 200 characters are taken too.
 
 ## [1.4] - 2026-12-17
 
