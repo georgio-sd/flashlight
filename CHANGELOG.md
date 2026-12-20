@@ -35,6 +35,10 @@ folder is frozen.
 - Calendar: an answer to a meeting given on an Android phone (DAVx⁵) was lost without a word when another
   attendee had answered since the phone's last sync: the phone showed the answer, then took it back. The server
   now takes such an answer, and keeps the other attendees' answers.
+- Calendar: a meeting moved in the webmail (or with a new place, repetition or status) kept the number of its
+  first version (`SEQUENCE`), and so did the letters to people outside about the change; a cancellation letter
+  went with the number of the last update. Mail programs use the number to tell an update from an old letter. The
+  webmail now counts it up for both.
 
 ## [1.4] - 2026-12-17
 

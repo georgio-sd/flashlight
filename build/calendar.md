@@ -8,12 +8,12 @@ too), so use a temporary EC2 instance, or a stand's server as a normal user:
 the script writes only to the folder it is given (the build changes nothing else there, except git, which is
 installed for it and removed after).
 
-Current build `fl15`, built 2026-12-17 on AlmaLinux 10.3 with PHP 8.3.37 and Composer 2.11.3:
+Current build `fl16`, built 2026-12-20 on AlmaLinux 10.3 with PHP 8.3.38 and Composer 2.11.3:
 
 | Package | Contents | SHA-256 |
 |---|---|---|
-| `roundcube-kolab-calendar-3.6.1-fl15.tar.gz` | Kolab's plugins calendar, libcalendaring and libkolab at release 3.6.1 (commit `ca804db0`) with our patches; their libraries in `libkolab/vendor/`, with libphonenumber for the phone numbers of the "Colleagues" address book (Roundcube loads them all); the compiled Elastic styles | `90a06826fa3de153b96f15220d9afd13e8ac3a0de09f91b6549025df708d5892` |
-| `sabredav-4.7.1-fl15.tar.gz` | `vendor/` of the CalDAV server: SabreDAV 4.7.1 and its libraries | `630689d3ced3b578a07c56c3151ae0703f5438815f3f737757255af01689b5c8` |
+| `roundcube-kolab-calendar-3.6.1-fl16.tar.gz` | Kolab's plugins calendar, libcalendaring and libkolab at release 3.6.1 (commit `ca804db0`) with our patches; their libraries in `libkolab/vendor/`, with libphonenumber for the phone numbers of the "Colleagues" address book (Roundcube loads them all); the compiled Elastic styles | `1f6bf57465452788e4bf26d5f68d2575bc76682b6d91eb9f9596098dea7d3202` |
+| `sabredav-4.7.1-fl16.tar.gz` | `vendor/` of the CalDAV server: SabreDAV 4.7.1 and its libraries | `630689d3ced3b578a07c56c3151ae0703f5438815f3f737757255af01689b5c8` |
 
 Published in `packages/` of the release folder (`s3://flashlight-mail-server/vX.Y/packages/`). A rebuild from the
 same files gives the same archives (fixed owners, order and times), so the checksums show that a package is the
@@ -127,6 +127,13 @@ one this folder describes.
     added while the list was filtered; switching a search result on while calendars were shown alone showed it
     twice; a change of the calendars' switches is saved only when something changed (Roundcube saves all the
     preferences as the request read them, so an unchanged repeat could undo another request's change).
+  - `24-dav-sequence.patch`: a change of a meeting's time, repetition, place or status didn't count its
+    `SEQUENCE` up (RFC 5545): the Kolab format does it itself when it writes an event, the CalDAV storage writes
+    the sequence it gets, and nothing set it. The stored meeting and the letters to people outside kept the first
+    invitation's number, by which mail programs tell an update from an old letter. Now the CalDAV driver counts it
+    up where it sets the answers back to "waiting" (a change of one occurrence: Kolab's own count, as before), and
+    the letter about a deleted meeting (`CANCEL`) counts it up too (RFC 5546: a cancellation is a significant
+    revision; it went with the number of the last update).
 - `kolab/`: the plugins' libraries: sabre/vobject 4.5.9 and PEAR HTTP_Request2 2.7.0 (with their dependencies),
   and Flashlight's own: libphonenumber-for-php-lite 9.0.45 (Google's phone number rules, for the phone numbers
   users give for the "Colleagues" address book; with symfony/polyfill-mbstring).
@@ -171,7 +178,7 @@ Upload them to `s3://flashlight-mail-server/vX.Y/packages/` and update their nam
 - **Roundcube**: when the release takes a newer Roundcube package, set `RC_TAR`, `RC_URL` and `RC_SHA256` in
   `build.sh` and rebuild: the styles are compiled against Roundcube's own sources.
 
-Raise `BUILD` (`fl15`, ...) for a rebuild of the same versions with other patches or libraries. Test a fresh
+Raise `BUILD` (`fl16`, ...) for a rebuild of the same versions with other patches or libraries. Test a fresh
 install and an instance replacement with the new packages: webmail calendar, a phone or Thunderbird over CalDAV,
 an invitation, sharing a calendar, a phone number in Settings > Preferences > Phone numbers, a colleague's busy
 times (search, switch on, remove from list) and a calendar's "Count in my busy time".

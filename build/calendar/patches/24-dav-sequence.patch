@@ -1,0 +1,33 @@
+diff --git a/plugins/calendar/calendar.php b/plugins/calendar/calendar.php
+index 11d94b87..00643a9b 100644
+--- a/plugins/calendar/calendar.php
++++ b/plugins/calendar/calendar.php
+@@ -2512,6 +2512,11 @@ $("#rcmfd_new_category").keypress(function(event) {
+         // set a valid recurrence-id if this is a recurrence instance
+         libcalendaring::identify_recurrence_instance($event);
+ 
++        // cancelling a meeting is a significant revision too: its letter counts the sequence up (RFC 5546 2.1.4)
++        if ($action == 'remove') {
++            $event['sequence'] = intval($event['sequence'] ?? 0) + 1;
++        }
++
+         // compose multipart message using PEAR:Mail_Mime
+         $method  = $action == 'remove' ? 'CANCEL' : 'REQUEST';
+         $message = $itip->compose_itip_message($event, $method, $rsvp);
+diff --git a/plugins/calendar/drivers/caldav/caldav_driver.php b/plugins/calendar/drivers/caldav/caldav_driver.php
+index 97b3ef54..c6a38f38 100644
+--- a/plugins/calendar/drivers/caldav/caldav_driver.php
++++ b/plugins/calendar/drivers/caldav/caldav_driver.php
+@@ -825,6 +825,12 @@ class caldav_driver extends kolab_driver
+         // iterate through the list of properties considered 'significant' for scheduling
+         $reschedule = $this->is_rescheduling_needed($event, $old);
+ 
++        // a significant revision counts the sequence up (RFC 5545 3.8.7.4): the Kolab format does it itself when
++        // it writes an event, the DAV storage writes the sequence it gets
++        if ($reschedule && $old) {
++            $event['sequence'] = intval($old['sequence'] ?? 0) + 1;
++        }
++
+         // reset all attendee status to needs-action (#4360)
+         if ($update && $reschedule && !empty($event['attendees'])) {
+             $is_organizer = false;
