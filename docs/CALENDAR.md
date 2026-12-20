@@ -406,6 +406,11 @@ What to know:
   server at the next sync.
 - **Answers.** Outlook's **Tracking** shows an answer once Outlook has read the answer letter in the Inbox; the
   webmail and phones show it at once.
+- **A colleague's meeting moved.** Your answer goes back to "waiting" on the server, and the organizer sees that.
+  If the add-in brings the new time before Outlook reads the letter about it, Outlook still shows your old answer
+  at the new time: answer again from the letter ("... has been updated") in the Inbox.
+- **A colleague's meeting cancelled.** Outlook marks it "Canceled:"; remove it from the calendar yourself, as
+  Outlook asks.
 - **Busy times.** Outlook doesn't show colleagues' busy times from the server: use the webmail.
 
 ### What works where
