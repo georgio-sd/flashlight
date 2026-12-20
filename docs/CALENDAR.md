@@ -333,6 +333,8 @@ calendars into the phone's calendar app and the Colleagues address book into its
    **Colleagues**.
 5. In DAVx⁵'s settings, set the sync of calendars to every 15 minutes, and in Android's battery settings let DAVx⁵
    run **Unrestricted**.
+6. In **Google Calendar** (if that is your calendar app): **Settings** → **Manage accounts** → under **Non-Google
+   accounts**, switch on your account. Until then Google Calendar doesn't show the calendars of DAVx⁵.
 
 Your changes reach the server within a minute or two; changes of others reach the phone at the next sync (every
 15 minutes at most often: an Android limit). **Refresh** in the calendar app syncs at once.
