@@ -420,8 +420,21 @@ class FlashlightMeetings
     public function outlook_etag(RequestInterface $request, ResponseInterface $response): void
     {
         $sent = self::$sent[$request->getPath()] ?? null;
-        if ($sent !== null && in_array($response->getStatus(), [201, 204], true) && !$response->hasHeader('ETag')) {
-            $response->setHeader('ETag', '"' . $sent . '"');
+        if ($sent === null || !in_array($response->getStatus(), [201, 204], true) || $response->hasHeader('ETag')) {
+            return;
+        }
+        $response->setHeader('ETag', '"' . $sent . '"');
+        // a save the plugin makes with that ETag before it fetched the server's version (Outlook changed again
+        // meanwhile) is a save over the version it saved: that ETag leads to the event's own, as an answer's version
+        [$parentPath, $name] = Sabre\Uri\split($request->getPath());
+        $calendar = $this->server->tree->getNodeForPath($parentPath);
+        if ($calendar instanceof Sabre\CalDAV\SharedCalendar) {
+            $row = $this->pdo->prepare('SELECT id, etag FROM calendarobjects WHERE calendarid = ? AND uri = ?');
+            $row->execute([(int) substr($calendar->getShareResourceUri(), strlen('/ns/share/')), $name]);
+            if (($row = $row->fetch(PDO::FETCH_ASSOC)) && $row['etag'] !== $sent) {
+                $this->pdo->prepare('REPLACE INTO flashlight_answer_versions (object_id, etag_before, etag_after, created) VALUES (?, ?, ?, ?)')
+                    ->execute([$row['id'], $sent, $row['etag'], time()]);
+            }
         }
     }
 
@@ -642,6 +655,10 @@ class FlashlightMeetings
         $attending = $organizer !== '' && $organizer !== $owner && self::attends($old, $owner);
         if ($attending) {
             [$kept, $left] = self::protect($old, $vCal, $owner);
+            if (strncasecmp((string) $request->getHeader('User-Agent'), 'CalDavSynchronizer/', 19) === 0
+                && self::outlook_placeholder($old, $vCal, $owner)) {
+                $left[] = "Outlook's tentative for the series";
+            }
         }
         foreach ($attending ? [] : $vCal->select('VEVENT') as $event) {
             if (!isset($event->ORGANIZER) || self::address($event->ORGANIZER) !== $owner || !$was = self::same($old, $event)) {
@@ -901,6 +918,53 @@ class FlashlightMeetings
         return isset($event->{'RECURRENCE-ID'}) ? (string) $event->{'RECURRENCE-ID'}->getDateTime()->getTimestamp() : '';
     }
 
+    // Outlook marks a repeating meeting nobody answered "tentative" as soon as one occurrence is answered (its own
+    // placeholder: its letter to the organizer has the occurrence's answer only), and CalDav Synchronizer saves that
+    // as the attendee's answer for the series. Kept "waiting" when the series was waiting and the attendee has
+    // answers for occurrences; a real "tentative" for the series comes as Outlook's letter (FlashlightLetters).
+    private static function outlook_placeholder(Sabre\VObject\Document $old, Sabre\VObject\Component\VCalendar $new, string $owner): bool
+    {
+        $master = function (Sabre\VObject\Document $calendar): ?Sabre\VObject\Component {
+            foreach ($calendar->select('VEVENT') as $event) {
+                if (!isset($event->{'RECURRENCE-ID'})) {
+                    return $event;
+                }
+            }
+            return null;
+        };
+        $mine = function (?Sabre\VObject\Component $event) use ($owner): ?Sabre\VObject\Property {
+            foreach ($event ? $event->select('ATTENDEE') : [] as $attendee) {
+                if (self::address($attendee) === $owner) {
+                    return $attendee;
+                }
+            }
+            return null;
+        };
+        $was = $master($old);
+        $now = $master($new);
+        $before = $mine($was);
+        $after = $mine($now);
+        if (!$was || !$now || !isset($now->RRULE) || !$after || !$before
+            || strtoupper((string) ($before['PARTSTAT'] ?? 'NEEDS-ACTION')) !== 'NEEDS-ACTION'
+            || strtoupper((string) ($after['PARTSTAT'] ?? '')) !== 'TENTATIVE') {
+            return false;
+        }
+        // the attendee's answers for occurrences: taken out (Outlook's decline) or answered apart
+        $answered = isset($now->EXDATE);
+        foreach ($new->select('VEVENT') as $event) {
+            $answer = isset($event->{'RECURRENCE-ID'}) ? $mine($event) : null;
+            if ($answer && strtoupper((string) ($answer['PARTSTAT'] ?? 'NEEDS-ACTION')) !== 'NEEDS-ACTION') {
+                $answered = true;
+            }
+        }
+        if (!$answered) {
+            return false;
+        }
+        $after['PARTSTAT'] = 'NEEDS-ACTION';
+        $after['RSVP'] = 'TRUE';
+        return true;
+    }
+
     // removes the occurrences of their own that differ from the repeating event only in answers: the same time,
     // the same title, place, attendees and the rest
     private static function drop_answer_occurrences(Sabre\VObject\Document $calendar): void
@@ -919,8 +983,15 @@ class FlashlightMeetings
         $plain = function (Sabre\VObject\Component $e): array {
             $e = clone $e;
             foreach (['UID', 'DTSTAMP', 'LAST-MODIFIED', 'CREATED', 'SEQUENCE', 'DTSTART', 'DTEND', 'DURATION', 'RECURRENCE-ID',
-                'RRULE', 'RDATE', 'EXDATE', 'EXRULE'] as $name) {
+                'RRULE', 'RDATE', 'EXDATE', 'EXRULE', 'TRANSP', 'VALARM'] as $name) {
                 unset($e->$name);
+            }
+            // (the attendee's own part, see own_part(): free/busy, alarms and the programs' X- properties, which a
+            // program writes into the series only, Outlook's X-MICROSOFT-CDO-BUSYSTATUS for one)
+            foreach ($e->children() as $child) {
+                if ($child instanceof Sabre\VObject\Property && str_starts_with(strtoupper($child->name), 'X-')) {
+                    $e->remove($child);
+                }
             }
             // the people by their addresses only: programs write an occurrence's attendees with other parameters
             // than the series (DAVx5: an empty CN=, no PARTSTAT for the others)

@@ -590,7 +590,11 @@ flowchart LR
   `logs/meetings.log` names what it left out. A program whose save the server changed gets no ETag and
   downloads the meeting again; CalDav Synchronizer keeps what it downloads then as the version Outlook has, so it
   gets the ETag of what it sent instead: the event's own differs, and at its next sync the add-in brings the
-  server's version into Outlook.
+  server's version into Outlook (a save it makes with that ETag before, when Outlook changed again, counts as made
+  over the server's version). Outlook marks a repeating meeting "tentative" as soon as one occurrence is answered
+  (its letter to the organizer has only that occurrence), and the add-in saves it as the answer for the series:
+  while the series waits for an answer and the attendee has answers for occurrences, it stays "waiting" (a real
+  answer for the series comes as Outlook's letter, see below).
   A UID is one event in a calendar (RFC 4791 `no-uid-conflict`, which Sabre doesn't check): a second event with
   the UID of one already there is refused (403, with the address of the first). Outlook can keep a second copy of
   a meeting, made from the invitation letter without seeing the synced one; CalDav Synchronizer saves it under

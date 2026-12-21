@@ -61,6 +61,9 @@ folder is frozen.
 - Calendar with Outlook (CalDav Synchronizer): a meeting its organizer had deleted could come back from Outlook
   when the user's copy was deleted on another device while Outlook changed it. The server no longer keeps it, and
   the add-in removes it from Outlook at the next sync.
+- Calendar with Outlook (CalDav Synchronizer): answering one occurrence of a repeating meeting in Outlook showed
+  the organizer "tentative" for the whole series, which Outlook sets by itself. The series now stays waiting for
+  an answer until one is given for it.
 
 ## [1.4] - 2026-12-17
 
