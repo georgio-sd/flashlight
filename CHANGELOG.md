@@ -29,6 +29,8 @@ folder is frozen.
 - Mail storage statistics page: it explains that AWS counts every file in the Infrequent Access class as at
   least 128 KB. When mail nobody opened for 30 days moves there, the storage size jumps (small messages count up to
   128 KB each), while the storage costs less.
+- Webmail: its scripts, styles and images come straight from the web server, not through PHP. A page opens
+  faster the first time, and several users logging in at once no longer keep each other waiting.
 
 ### Fixed
 

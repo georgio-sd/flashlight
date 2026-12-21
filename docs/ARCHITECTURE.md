@@ -379,7 +379,9 @@ most 4 GB) absorbs short peaks, such as ClamAV holding two copies of its databas
 The template's rules make the disk big enough for it; only if it is still short of space (a much bigger operating
 system image, for example) the swap file is made smaller, or not at all, with a `WARN` line. PHP-FPM's webmail pool
 and the CalDAV server's are sized by memory, about 10 processes per 2 GB each; the admin site's pool has 3.
-Processes start on demand and exit when idle, so no pool reserves memory.
+Processes start on demand and exit when idle, so no pool reserves memory. Roundcube's scripts, styles, images and
+fonts, which it links as `/static.php/<file>`, come from Apache itself (only the file types and folders static.php
+serves, cached for a week): through PHP, each page load took some twenty webmail processes at once.
 
 MariaDB logs with `log_warnings = 1` instead of its default 2: Postfix's lookups go through proxymap, which ends
 its database connections without a goodbye when it exits (after 100 clients, like every Postfix process), and
