@@ -47,6 +47,14 @@ folder is frozen.
   invitation letter) made the add-in fail at every sync with an error, until the copy was deleted by hand. The
   server now takes the answer given in the second copy into the meeting, and the add-in removes the copy from
   Outlook at the next sync. Events whose file name or UID is longer than 200 characters are taken too.
+- Calendar: deleting one occurrence of a repeating meeting set every attendee's answer for the whole series back
+  to "waiting". Now only a new time or repetition does.
+- Calendar: an answer for one occurrence of a repeating meeting, given on an Android phone (DAVx⁵) after another
+  attendee had answered for another occurrence, was refused and lost. The server now takes it.
+- Calendar with Outlook (CalDav Synchronizer): what the server kept of a meeting when Outlook saved it (the
+  organizer's part, such as a deleted occurrence) reached Outlook only with the next change on the server. It now
+  comes at the next sync. The setup in docs/CALENDAR.md adds "Conflict resolution: Outlook wins", so that an
+  answer given in Outlook while the meeting changed on the server isn't overwritten.
 
 ## [1.4] - 2026-12-17
 

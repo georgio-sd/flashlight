@@ -575,14 +575,22 @@ flowchart LR
   the organizer's meeting and (Sabre passes the answer on) of the other attendees' copies. When only answers came
   in since the program's version, the server takes its change or answer anyway, with those answers kept (the
   versions answers made: table `flashlight_answer_versions`; each case in `logs/meetings.log`); after any other
-  change it refuses (412), and DAVx5 then drops the program's change.
+  change it refuses (412), and DAVx5 then drops the program's change. An answer for a single occurrence of a
+  repeating meeting is an answer too: Sabre gives that occurrence an entry of its own in the organizer's meeting
+  and in the other attendees' copies, which differs from the series only in the answers (the people compared by
+  address: programs write them with other parameters). A new time or repetition sets the attendees' answers back
+  to "waiting" (the webmail and Apple's programs do it themselves, Android's calendar doesn't); occurrences taken
+  out (`EXDATE`) don't.
   An attendee's copy of a meeting stays the organizer's version: from a program that saves it, the server takes
   only the attendee's own part (RFC 6638 3.2.2.1: their answer, alarms, free/busy, declined occurrences, a
   delegation, the programs' `X-` properties) and keeps the rest (the time, the other attendees and their answers,
   a cancellation). Outlook's CalDav Synchronizer saves the whole meeting as Outlook keeps it (a Windows time zone,
   only the organizer and the user as attendees, no cancellation). Where RFC 6638 refuses other changes (403), the
   server takes the allowed part instead: programs drop a refused change whole, the answer with it.
-  `logs/meetings.log` names what it left out.
+  `logs/meetings.log` names what it left out. A program whose save the server changed gets no ETag and
+  downloads the meeting again; CalDav Synchronizer keeps what it downloads then as the version Outlook has, so it
+  gets the ETag of what it sent instead: the event's own differs, and at its next sync the add-in brings the
+  server's version into Outlook.
   A UID is one event in a calendar (RFC 4791 `no-uid-conflict`, which Sabre doesn't check): a second event with
   the UID of one already there is refused (403, with the address of the first). Outlook can keep a second copy of
   a meeting, made from the invitation letter without seeing the synced one; CalDav Synchronizer saves it under

@@ -383,6 +383,10 @@ take it: use the webmail, or the calendars and contacts of the system (see above
    - **DAV URL** `https://mail.<main domain>/dav/`, **Username** and **Email address** your e-mail address,
      **Use IMAP/POP3 account password** on;
    - **Show Advanced Settings:** **Use WebDAV collection sync** on, **Synchronization interval** 5 minutes;
+   - **Conflict resolution:** **Outlook wins**. When a meeting changes in Outlook and on the server between two
+     syncs (you answer while a colleague answers too), the add-in otherwise keeps the newer version and your
+     answer can be lost. The server takes only your own part from Outlook anyway: the meeting stays as the
+     organizer made it;
    - **Test or discover settings**, and choose your calendar;
    - **Event Mapping Configuration** (under the profile on the left): **Use GlobalAppointmentID for UID
      attribute** on; keep **Set SCHEDULE-AGENT=CLIENT** on (the default).

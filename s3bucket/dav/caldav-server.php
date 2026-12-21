@@ -292,8 +292,10 @@ class FlashlightImip
 //   and dropped the same way. The server remembers each version of an attendee's copy that only others' answers
 //   made; an answer to such an older version is taken, with the other attendees' answers as on the server.
 // - A change of a meeting's time or repetition sets the attendees' answers back to "waiting" (the webmail and
-//   Apple's programs do it themselves, Android's calendar doesn't): they answer again for the new time.
-// The program gets no ETag for a meeting changed here, so it downloads it again. Each case: logs/meetings.log.
+//   Apple's programs do it themselves, Android's calendar doesn't): they answer again for the new time. Taking
+//   single occurrences out (EXDATE) is no new time.
+// The program gets no ETag for a meeting changed here, so it downloads it again (CalDav Synchronizer gets an
+// ETag that isn't the event's, see outlook_etag). Each case: logs/meetings.log.
 // - A second event with the UID of one already in the calendar is refused (RFC 4791 5.3.2.1, CALDAV:no-uid-conflict,
 //   with the existing one's address), which Sabre doesn't check: Outlook can keep two copies of a meeting (one it
 //   took from the invitation letter), and CalDav Synchronizer saved the second as a new event. The plugin gives
@@ -359,6 +361,30 @@ class FlashlightMeetings
         $other->execute([$id, $wrapped]);
         if ($uri = $other->fetchColumn()) {
             return $this->outlook_twin($path, $text, $parent, Sabre\Uri\split($path)[0] . '/' . $uri, $wrapped);
+        }
+    }
+
+    // CalDav Synchronizer takes a missing ETag after a save as "fetch it" (GET) and keeps the version it gets as the
+    // one Outlook has: a change the server made (the organizer's part of an attendee's copy kept, answers kept, the
+    // SCHEDULE-AGENT mark dropped) stayed out of Outlook until the next change on the server. So it gets the ETag
+    // of what it sent instead: the event's own differs, and at its next sync the plugin brings the server's
+    // version into Outlook.
+    private static array $sent = [];
+
+    public function outlook_sent(RequestInterface $request, ResponseInterface $response): void
+    {
+        if (strncasecmp((string) $request->getHeader('User-Agent'), 'CalDavSynchronizer/', 19) === 0) {
+            $body = $request->getBodyAsString();
+            $request->setBody($body);
+            self::$sent[$request->getPath()] = md5($body);
+        }
+    }
+
+    public function outlook_etag(RequestInterface $request, ResponseInterface $response): void
+    {
+        $sent = self::$sent[$request->getPath()] ?? null;
+        if ($sent !== null && in_array($response->getStatus(), [201, 204], true) && !$response->hasHeader('ETag')) {
+            $response->setHeader('ETag', '"' . $sent . '"');
         }
     }
 
@@ -475,7 +501,9 @@ class FlashlightMeetings
     }
 
     // two versions of a copy that differ only in the answers of attendees other than its owner (and in the
-    // stamps a program or Sabre writes with every save)
+    // stamps a program or Sabre writes with every save); an occurrence of its own that only answers made counts
+    // as answers too: when someone answers for one occurrence of a repeating meeting, Sabre gives that occurrence
+    // its own entry in the organizer's meeting and in the other attendees' copies
     private static function only_answers(string $old, string $new, string $owner): bool
     {
         $plain = function (string $data) use ($owner): ?string {
@@ -485,6 +513,7 @@ class FlashlightMeetings
                 return null;
             }
             unset($calendar->PRODID);
+            self::drop_answer_occurrences($calendar);
             foreach ($calendar->select('VEVENT') as $event) {
                 unset($event->DTSTAMP, $event->{'LAST-MODIFIED'});
                 foreach ($event->select('ATTENDEE') as $attendee) {
@@ -540,6 +569,10 @@ class FlashlightMeetings
         } catch (Throwable $e) {
             return;
         }
+        // (occurrences of their own that only answers made don't count: the program's own answer for one
+        // occurrence makes one, and so do the others' answers on the server)
+        self::drop_answer_occurrences($mine);
+        self::drop_answer_occurrences($theirs);
         if (self::occurrences($mine) !== self::occurrences($theirs)) {
             return;
         }
@@ -825,6 +858,50 @@ class FlashlightMeetings
         return isset($event->{'RECURRENCE-ID'}) ? (string) $event->{'RECURRENCE-ID'}->getDateTime()->getTimestamp() : '';
     }
 
+    // removes the occurrences of their own that differ from the repeating event only in answers: the same time,
+    // the same title, place, attendees and the rest
+    private static function drop_answer_occurrences(Sabre\VObject\Document $calendar): void
+    {
+        $master = null;
+        foreach ($calendar->select('VEVENT') as $event) {
+            if (!isset($event->{'RECURRENCE-ID'})) {
+                $master = $event;
+            }
+        }
+        if ($master === null || !isset($master->DTSTART)) {
+            return;
+        }
+        $length = fn($e) => isset($e->DTEND) ? $e->DTEND->getDateTime()->getTimestamp() - $e->DTSTART->getDateTime()->getTimestamp()
+            : (isset($e->DURATION) ? Sabre\VObject\DateTimeParser::parseDuration((string) $e->DURATION, true) : null);
+        $plain = function (Sabre\VObject\Component $e): array {
+            $e = clone $e;
+            foreach (['UID', 'DTSTAMP', 'LAST-MODIFIED', 'CREATED', 'SEQUENCE', 'DTSTART', 'DTEND', 'DURATION', 'RECURRENCE-ID',
+                'RRULE', 'RDATE', 'EXDATE', 'EXRULE'] as $name) {
+                unset($e->$name);
+            }
+            // the people by their addresses only: programs write an occurrence's attendees with other parameters
+            // than the series (DAVx5: an empty CN=, no PARTSTAT for the others)
+            foreach ([...$e->select('ATTENDEE'), ...$e->select('ORGANIZER')] as $person) {
+                foreach (array_keys($person->parameters()) as $name) {
+                    unset($person[$name]);
+                }
+                $person->setValue(self::address($person));
+            }
+            $lines = explode("\n", str_replace("\r\n ", '', $e->serialize()));
+            $lines = array_values(array_filter(array_map('trim', $lines), fn($l) => $l !== ''));
+            sort($lines);
+            return $lines;
+        };
+        $base = $plain($master);
+        foreach ($calendar->select('VEVENT') as $event) {
+            if (isset($event->{'RECURRENCE-ID'}, $event->DTSTART)
+                && $event->DTSTART->getDateTime()->getTimestamp() === $event->{'RECURRENCE-ID'}->getDateTime()->getTimestamp()
+                && $length($event) === $length($master) && $plain($event) === $base) {
+                $calendar->remove($event);
+            }
+        }
+    }
+
     private static function occurrences(Sabre\VObject\Document $calendar): array
     {
         $keys = array_map([self::class, 'key'], $calendar->select('VEVENT'));
@@ -859,17 +936,14 @@ class FlashlightMeetings
         }
         $rule = isset($event->RRULE) ? $event->RRULE->getParts() : [];
         ksort($rule);
+        // occurrences taken out (EXDATE) don't count: the others keep their time, so the answers stay
         $dates = [];
-        foreach (['RDATE', 'EXDATE'] as $name) {
-            $list = [];
-            foreach ($event->select($name) as $property) {
-                foreach ($property->getDateTimes() as $date) {
-                    $list[] = $date->getTimestamp();
-                }
+        foreach ($event->select('RDATE') as $property) {
+            foreach ($property->getDateTimes() as $date) {
+                $dates[] = $date->getTimestamp();
             }
-            sort($list);
-            $dates[$name] = $list;
         }
+        sort($dates);
         return json_encode([$start->getTimestamp(), $event->DTSTART->hasTime(), $end->getTimestamp(), $rule, $dates]);
     }
 }
@@ -2112,6 +2186,8 @@ $server->on('beforeMethod:PUT', [$meetings, 'before_put']);
 $server->on('beforeCreateFile', [$meetings, 'uid_conflict'], 50);
 $server->on('beforeMethod:DELETE', [$meetings, 'outlook_gone'], 40);
 $server->on('beforeMethod:PUT', [$meetings, 'outlook_gone'], 40);
+$server->on('beforeMethod:PUT', [$meetings, 'outlook_sent'], 45);
+$server->on('afterMethod:PUT', [$meetings, 'outlook_etag']);
 $server->on('calendarObjectChange', [$meetings, 'change'], 90);
 $server->on('schedule', [$meetings, 'answer_before'], 90);
 $server->on('schedule', [$meetings, 'answer_after'], 115);
