@@ -16,7 +16,7 @@ folder is frozen.
 | Roundcube skin Larry | 03ccd35 | 03ccd35 |
 | PostfixAdmin | 4.0.7 | 4.0.7 |
 | phpMyAdmin | 5.2.3 | 5.2.3 |
-| Rspamd (spam filter) | 4.3.2 | 4.3.2 |
+| Rspamd (spam filter) | 4.3.2 | **4.3.4** |
 | oletools (macro check in attachments) | 0.60.2 | 0.60.2 |
 | olefy (connects oletools to Rspamd) | 9c01c57 | 9c01c57 |
 | amazon-efs-utils (EFS client) | 4.0.1 | 4.0.1 |
@@ -31,6 +31,11 @@ folder is frozen.
   128 KB each), while the storage costs less.
 - Webmail: its scripts, styles and images come straight from the web server, not through PHP. A page opens
   faster the first time, and several users logging in at once no longer keep each other waiting.
+- Rspamd 4.3.4 (spam filter, with the fixes of 4.3.3): a crafted From address can no longer make the DMARC check
+  look at another domain; attachments hidden by unusual MIME markup or encodings are found and checked; crafted
+  messages can no longer crash or stall it; SPF checks no longer fail for a while on some short DNS answers; fewer
+  false hidden-text marks on newsletters. A message that stalls the filter twice within an hour is refused for a
+  day with a temporary error (Rspamd's new protection).
 
 ### Fixed
 
