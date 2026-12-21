@@ -599,21 +599,30 @@ flowchart LR
   answers "created" without keeping it: an answer in it that the server copy hasn't goes into that copy (as a
   change of it, with the protection above), the calendar's list of changes says the second copy's address was
   deleted, and the add-in deletes the copy in Outlook at its next sync. A delete or change of that address the
-  add-in sends meanwhile is taken without an error.
+  add-in sends meanwhile is taken without an error. The same for Outlook's copy of a meeting whose organizer, a
+  user of this server, has deleted it: when the server copy went (deleted on a phone or in the webmail) while
+  Outlook changed its own, the add-in saves Outlook's as new, and keeping it would bring the meeting back.
 - **Busy times.** `/dav/freebusy/<address>.ifb` gives a person's busy times, without titles, to people of the same
   domain: from their own calendars whose `schedule-calendar-transp` is `opaque` (the webmail's "Count in my busy
   time", on by default), not from calendars shared with them; events marked free and cancelled ones don't count.
   Sabre's scheduling uses the same rule. The webmail shows it in the attendees' availability and as a colleague's
   busy-time calendar (the calendar list's search finds people in "Colleagues"; the added ones are kept in the
   user's Roundcube preferences, `calendar_colleagues`).
-- **Letters from outside.** Dovecot hands every letter about a meeting that isn't spam to the server (a global
+- **Letters about meetings.** Dovecot hands every letter about a meeting that isn't spam to the server (a global
   Sieve script, `sieve_before2`, with a key made at every boot). The server takes it into the calendar only if
   it is genuine: received by this server's Postfix from another server (not sent by a user of the server), with
   Rspamd's (or, without the spam filter, OpenDKIM's) DMARC or DKIM check passed for the sender's domain. What
   it takes is the admin's choice (`etc/calendar/custom.ini`): answers to the user's meetings
   (`answers_from_outside`, `yes` by default) and invitations (`invitations_from_outside`: `all`, `known` by
   default, or `no`; `known` is from people the user wrote to, has in contacts or has a meeting with). The letter
-  is always delivered too.
+  is always delivered too. A colleague's answer by letter is taken as well: Outlook with CalDav Synchronizer
+  answers by letter at once, and the add-in brings the answer only at a later sync, or never (an answer given
+  before the add-in linked Outlook's copy of the invitation to the server's). It counts when it came in through
+  this server's Postfix with a sign-in (ESMTPSA) and the envelope sender, which Postfix lets a user give only as
+  one of their own addresses, is its `From` and the answering attendee (Dovecot's LMTP `Received` header, written
+  above Postfix's). It goes into the organizer's meeting and into the attendees' copies here, the answering one's
+  own among them; an answer already there changes nothing. Colleagues' other letters about meetings aren't needed:
+  the server delivers those meetings itself.
 - **Colleagues.** The webmail's address book "Colleagues" and the programs' read-only CardDAV book
   "Colleagues (*domain*)" list the active mailboxes of the user's own domain, with the names from PostfixAdmin
   and the phone numbers users give themselves (webmail: Settings → Preferences → Phone numbers; table

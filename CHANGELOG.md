@@ -55,6 +55,12 @@ folder is frozen.
   organizer's part, such as a deleted occurrence) reached Outlook only with the next change on the server. It now
   comes at the next sync. The setup in docs/CALENDAR.md adds "Conflict resolution: Outlook wins", so that an
   answer given in Outlook while the meeting changed on the server isn't overwritten.
+- Calendar with Outlook (CalDav Synchronizer): an answer given in Outlook right after the invitation came, before
+  the add-in's next sync, never reached the organizer's meeting (Outlook's letter to a colleague wasn't taken). The
+  server now takes a colleague's answer letter into the meeting and into the attendees' copies.
+- Calendar with Outlook (CalDav Synchronizer): a meeting its organizer had deleted could come back from Outlook
+  when the user's copy was deleted on another device while Outlook changed it. The server no longer keeps it, and
+  the add-in removes it from Outlook at the next sync.
 
 ## [1.4] - 2026-12-17
 
