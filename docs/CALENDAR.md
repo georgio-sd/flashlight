@@ -341,13 +341,21 @@ Your changes reach the server within a minute or two; changes of others reach th
 
 ### iPhone and iPad
 
-Calendars and contacts are two accounts:
+Calendars and contacts are two accounts, each with server `mail.<main domain>`, user name your e-mail address and
+your password:
 
 1. **Calendars:** Settings → Apps → Calendar → Calendar Accounts → Add Account → Other → **Add CalDAV Account**.
-2. **Contacts:** Settings → Apps → Contacts → Accounts → Add Account → Other → **Add CardDAV Account**.
+   After **Next** comes a screen with **Calendars** and **Reminders**: keep **Calendars** on and tap **Save**. (An
+   account saved without that screen shows "Inactive" and doesn't sync: delete it and add it again.)
+2. **Contacts:** Settings → Apps → Contacts → Contacts Accounts → Add Account → **Add Other Account…** (at the
+   bottom of the list) → **CardDAV Account**. After **Next**, the phone asks about the contacts already on it:
+   **Keep on My iPhone** (or iPad). The Colleagues address book appears in Contacts.
 
-For each: server `mail.<main domain>`, user name your e-mail address, your password. The calendar refreshes when
-you open it.
+Your changes reach the server at once; changes of others reach the phone at its next sync. Opening Calendar
+doesn't always sync: to sync at once, tap **Calendars** at the bottom and pull the list down.
+
+To answer one meeting of a repeating series, open that day's meeting, answer, and choose **Save for This Event
+Only**: the organizer sees your answer for that day only.
 
 The default calendar for new events is in Settings → Apps → Calendar → **Default Calendar**.
 
