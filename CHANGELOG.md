@@ -85,6 +85,12 @@ folder is frozen.
   New York from 7 PM the evening before to 7 PM), and so did an event written without a time zone. The busy times
   now follow the server's time zone (TimeZone), in the webmail and in the availability phones and mail programs ask
   for.
+- Calendar: in a calendar shared with the right to change it, the webmail offered **Edit** and **Delete** for the
+  owner's private events (shown as "Busy"), then failed to save. Such an event can only be looked at now.
+- Calendar with Outlook (CalDav Synchronizer): when an assistant moved a manager's meeting in Outlook, the manager
+  appeared among the participants of their own meeting, waiting for an answer.
+- Calendar guide (docs/CALENDAR.md): what an assistant can do in each program, and how to add a shared calendar on
+  Android and in Outlook.
 
 ## [1.4] - 2026-12-17
 

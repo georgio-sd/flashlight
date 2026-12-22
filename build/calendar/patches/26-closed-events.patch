@@ -1,0 +1,17 @@
+diff --git a/plugins/calendar/drivers/kolab/kolab_driver.php b/plugins/calendar/drivers/kolab/kolab_driver.php
+index e8bc38b3..dd19f0b2 100644
+--- a/plugins/calendar/drivers/kolab/kolab_driver.php
++++ b/plugins/calendar/drivers/kolab/kolab_driver.php
+@@ -2225,6 +2225,12 @@ class kolab_driver extends calendar_driver
+             });
+         }
+ 
++        // an event the user sees only as "Busy" (private, in a calendar shared with them): the server lets no one but its
++        // owner change it, so the user can only look at it (Flashlight)
++        if (!empty($record['x-custom']) && in_array('X-FLASHLIGHT-BUSY', array_column((array) $record['x-custom'], 0))) {
++            $record['editable'] = false;
++        }
++
+         unset($record['_mailbox'], $record['_msguid'], $record['_type'], $record['_size'],
+             $record['_formatobj'], $record['_attachments'], $record['exceptions'], $record['x-custom']
+         );

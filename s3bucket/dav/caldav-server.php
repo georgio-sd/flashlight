@@ -1264,6 +1264,9 @@ class FlashlightSchedule extends Sabre\CalDAV\Schedule\Plugin
     // the meeting into their calendars and brings their answers back, as for meetings of the webmail and phones (the
     // organizer's mark goes too: Sabre copies it into the colleagues' meetings, where it would stop their answers).
     // People outside keep it and get only Outlook's letters.
+    // In a manager's calendar Outlook takes the meeting an assistant made there for a received one, and lists its
+    // organizer, the manager, among the attendees too, waiting for an answer. The manager stays as the server has them:
+    // not listed, or with their answer.
     public function outlook(RequestInterface $request, ResponseInterface $response, Sabre\VObject\Component\VCalendar $vCal,
         $calendarPath, &$modified, $isNew): void
     {
@@ -1272,7 +1275,31 @@ class FlashlightSchedule extends Sabre\CalDAV\Schedule\Plugin
         }
         $owner = substr(self::owner($this->server->tree->getNodeForPath($calendarPath), $this->names), strlen('principals/'));
         $domain = strtolower((string) strrchr($owner, '@'));
+        $address = fn($person) => strtolower(preg_replace('/^mailto:/i', '', trim((string) $person)));
+        $listed = null;
         foreach ($vCal->select('VEVENT') as $event) {
+            foreach (isset($event->ORGANIZER) && $address($event->ORGANIZER) === $owner ? $event->select('ATTENDEE') : [] as $attendee) {
+                if ($address($attendee) !== $owner || !in_array(strtoupper((string) ($attendee['PARTSTAT'] ?? '')), ['', 'NEEDS-ACTION'], true)) {
+                    continue;
+                }
+                if ($listed === null) {
+                    $listed = false;
+                    if (!$isNew) {
+                        $old = Sabre\VObject\Reader::read($this->server->tree->getNodeForPath($request->getPath())->get());
+                        foreach ($old->select('VEVENT') as $was) {
+                            $listed = $listed || in_array($owner, array_map($address, $was->select('ATTENDEE')), true);
+                        }
+                        $old->destroy();
+                    }
+                }
+                if ($listed) {
+                    $attendee['PARTSTAT'] = 'ACCEPTED';
+                    unset($attendee['RSVP']);
+                } else {
+                    $event->remove($attendee);
+                }
+                $modified = true;
+            }
             foreach ([...$event->select('ORGANIZER'), ...$event->select('ATTENDEE')] as $person) {
                 if (isset($person['SCHEDULE-AGENT']) && strtoupper((string) $person['SCHEDULE-AGENT']) === 'CLIENT'
                     && strtolower((string) strrchr(trim((string) $person), '@')) === $domain) {

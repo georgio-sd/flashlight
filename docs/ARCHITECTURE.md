@@ -564,7 +564,8 @@ flowchart LR
   server checks it on every request, and calendars and events someone may not see aren't even listed to them.
   Events marked private, or confidential to those who may only read, are given to the others as a copy that
   says "Busy" with the time only, so their programs never receive the details; a program's "Busy" copy can't go
-  over the real event, and an event someone sees as "Busy" can't be changed or deleted by them.
+  over the real event, and an event someone sees as "Busy" can't be changed or deleted by them (the webmail
+  offers neither).
 - **Meetings.** The server schedules them (RFC 6638): colleagues find a meeting in their calendar at once, and
   their answers update the organizer's meeting. Work in a calendar someone may change is done for its owner (an
   assistant's work): the owner is the organizer, the user is `SENT-BY`, and the answers come back to the owner.
@@ -576,7 +577,8 @@ flowchart LR
   answer without letters (the webmail and Outlook send their own). Outlook with CalDav Synchronizer sends its own
   letters and marks the people of its meetings `SCHEDULE-AGENT=CLIENT`; for requests with its User-Agent the
   server drops the mark for the people of the owner's domain, so colleagues are scheduled by the server and people
-  outside get only Outlook's letters.
+  outside get only Outlook's letters. In a manager's calendar Outlook also lists the manager, the organizer, among the
+  attendees, waiting for an answer: the server leaves that entry out (or keeps the manager's answer it has).
   A program saves a meeting only over the version it has (`If-Match`), and every answer makes a new version of
   the organizer's meeting and (Sabre passes the answer on) of the other attendees' copies. When only answers came
   in since the program's version, the server takes its change or answer anyway, with those answers kept (the

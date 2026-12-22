@@ -8,12 +8,12 @@ too), so use a temporary EC2 instance, or a stand's server as a normal user:
 the script writes only to the folder it is given (the build changes nothing else there, except git, which is
 installed for it and removed after).
 
-Current build `fl18`, built 2026-12-22 on AlmaLinux 10.3 with PHP 8.3.38 and Composer 2.11.3:
+Current build `fl19`, built 2026-12-22 on AlmaLinux 10.3 with PHP 8.3.38 and Composer 2.11.3:
 
 | Package | Contents | SHA-256 |
 |---|---|---|
-| `roundcube-kolab-calendar-3.6.1-fl18.tar.gz` | Kolab's plugins calendar, libcalendaring and libkolab at release 3.6.1 (commit `ca804db0`) with our patches; their libraries in `libkolab/vendor/`, with libphonenumber for the phone numbers of the "Colleagues" address book (Roundcube loads them all); the compiled Elastic styles | `5d229a18a3154b1a871e0d06b94f425bb5d08826bea7c5e1284a0088b56d99bf` |
-| `sabredav-4.7.1-fl18.tar.gz` | `vendor/` of the CalDAV server: SabreDAV 4.7.1 and its libraries | `630689d3ced3b578a07c56c3151ae0703f5438815f3f737757255af01689b5c8` |
+| `roundcube-kolab-calendar-3.6.1-fl19.tar.gz` | Kolab's plugins calendar, libcalendaring and libkolab at release 3.6.1 (commit `ca804db0`) with our patches; their libraries in `libkolab/vendor/`, with libphonenumber for the phone numbers of the "Colleagues" address book (Roundcube loads them all); the compiled Elastic styles | `1cb7e185d139a1caf72a5e1441c68e813511efa296f13c7d09dcb22e80a78423` |
+| `sabredav-4.7.1-fl19.tar.gz` | `vendor/` of the CalDAV server: SabreDAV 4.7.1 and its libraries | `630689d3ced3b578a07c56c3151ae0703f5438815f3f737757255af01689b5c8` |
 
 Published in `packages/` of the release folder (`s3://flashlight-mail-server/vX.Y/packages/`). A rebuild from the
 same files gives the same archives (fixed owners, order and times), so the checksums show that a package is the
@@ -140,6 +140,9 @@ one this folder describes.
     wall time anywhere, RFC 5545) was taken for UTC, as sabre/vobject does when it is given no zone. The webmail
     showed such an event hours off (9:00 as 4:00 in New York), and saving it for any reason moved it there on every
     device. Now it is read in the user's own zone, and saved with that zone. All-day dates aren't touched.
+  - `26-closed-events.patch`: an event the user sees only as "Busy" (the owner's private one, in a calendar the user
+    may change; the server marks it `X-FLASHLIGHT-BUSY`) had **Edit** and **Delete** in its dialog, and the server
+    refused the change ("Failed to save changes"). It can only be looked at now.
 - `kolab/`: the plugins' libraries: sabre/vobject 4.5.9 and PEAR HTTP_Request2 2.7.0 (with their dependencies),
   and Flashlight's own: libphonenumber-for-php-lite 9.0.45 (Google's phone number rules, for the phone numbers
   users give for the "Colleagues" address book; with symfony/polyfill-mbstring).
@@ -184,7 +187,7 @@ Upload them to `s3://flashlight-mail-server/vX.Y/packages/` and update their nam
 - **Roundcube**: when the release takes a newer Roundcube package, set `RC_TAR`, `RC_URL` and `RC_SHA256` in
   `build.sh` and rebuild: the styles are compiled against Roundcube's own sources.
 
-Raise `BUILD` (`fl18`, ...) for a rebuild of the same versions with other patches or libraries. Test a fresh
+Raise `BUILD` (`fl19`, ...) for a rebuild of the same versions with other patches or libraries. Test a fresh
 install and an instance replacement with the new packages: webmail calendar, a phone or Thunderbird over CalDAV,
 an invitation, sharing a calendar, a phone number in Settings > Preferences > Phone numbers, a colleague's busy
 times (search, switch on, remove from list) and a calendar's "Count in my busy time".

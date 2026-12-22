@@ -163,8 +163,9 @@ confidential events stay closed (see [Part 1, 8](#8-private-and-confidential-eve
 
 Your colleague finds your calendar in their list as "Your Name (you@yourdomain)", or "Your Name
 (you@yourdomain): Calendar name" for another calendar of yours, switched off at first: they switch it on to see
-your events. Their phone shows it after its next sync, read-only; there the address is short: "Your Name (you@):
-Calendar name".
+your events. An iPhone or iPad shows it after its next sync; on Android it is switched on in DAVx⁵ first, and
+Outlook needs a profile for it (see [Part 3](#part-3-phones-and-computers)). There the address is short: "Your Name
+(you@): Calendar name".
 
 To stop sharing, remove the person in the same tab.
 
@@ -199,8 +200,23 @@ A meeting the assistant makes in their own calendar stays the assistant's.
 3. To answer an invitation of the manager, open it in the manager's calendar and click **Accept**, **Maybe** or
    **Decline**: the answer goes as the manager's.
 
-> On iPhone, iPad and Android, choose the manager's calendar for the new meeting: the server makes the manager its
+> In the other programs, choose the manager's calendar for the new meeting: the server makes the manager its
 > organizer, as in the webmail.
+
+**What an assistant can do in each program:**
+
+| In the manager's calendar | Webmail | iPhone, iPad | Android (Google Calendar) | Outlook (classic) |
+|---|---|---|---|---|
+| Make and change events without participants | yes | yes | yes | yes |
+| Make a meeting | yes | yes | yes | yes |
+| Move a meeting | yes | yes | no | yes, with colleagues only |
+| Delete (cancel) a meeting | yes | yes | yes | yes, with colleagues only |
+| Answer an invitation for the manager | yes | yes | no | no |
+
+Google Calendar and Outlook take the manager's meetings for someone else's. Outlook therefore sends no letters when
+the assistant moves or deletes one: colleagues see the change in their calendars, people outside don't learn of
+it. An answer given for the manager in Outlook stays in Outlook. Use the webmail for what the table says "no" to, and
+for meetings with people outside.
 
 ### 8. Private and confidential events
 
@@ -338,6 +354,10 @@ calendars into the phone's calendar app and the Colleagues address book into its
 6. In **Google Calendar** (if that is your calendar app): **Settings** → **Manage accounts** → under **Non-Google
    accounts**, switch on your account. Until then Google Calendar doesn't show the calendars of DAVx⁵.
 
+**A calendar shown to you later:** in DAVx⁵, open your account, tap **Refresh list** on the **CalDAV** tab, switch
+the calendar on and tap **Synchronize now**. Tap **Refresh list** also when you were given the right to change a
+calendar (or it was taken away): until then the phone keeps the old right.
+
 Your changes reach the server within a minute or two; changes of others reach the phone at the next sync (every
 15 minutes at most often: an Android limit). **Refresh** in the calendar app syncs at once.
 
@@ -405,8 +425,15 @@ take it: use the webmail, or the calendars and contacts of the system (see above
    and **Synchronization mode: Outlook ← Server (Replicate)** (the book can only be read).
 
 A calendar shown to you is one more profile, with a calendar folder of its own (**Add multiple profiles**, the
-second button in the profiles window, makes the profiles of all your calendars at once). When a calendar is
-no longer shown to you, its profile fails to sync: delete it.
+second button in the profiles window, makes the profiles of all your calendars at once):
+
+- **Shown to you to read only:** set the profile's **Synchronization mode** to **Outlook ← Server (Replicate)**. Then
+  a change made in Outlook by mistake is undone at the next sync. Otherwise it stays in Outlook, though the server
+  refused it.
+- **Now you may change it, too:** set the mode of the same profile back to **Outlook ←→ Server (Two-Way)**. Don't make
+  a new profile for the same folder: it would put the folder's old "Busy" entries on the server as new events.
+- **A private event of the owner ("Busy"):** the server refuses a change of it, but Outlook keeps showing yours.
+- **No longer shown to you:** its profile fails to sync, delete it.
 
 What to know:
 
