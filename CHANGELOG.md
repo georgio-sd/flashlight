@@ -81,6 +81,10 @@ folder is frozen.
 - Calendar: an event written without a time zone (some programs and imported files do that) showed at the wrong
   time in the webmail, by the user's distance from UTC (9:00 as 4:00 in New York), and saving it there moved it on
   every device. The webmail now shows it at its own time, as phones and Outlook do.
+- Calendar: an all-day event made its owner busy for colleagues at the wrong hours, by the distance from UTC (in
+  New York from 7 PM the evening before to 7 PM), and so did an event written without a time zone. The busy times
+  now follow the server's time zone (TimeZone), in the webmail and in the availability phones and mail programs ask
+  for.
 
 ## [1.4] - 2026-12-17
 

@@ -1124,8 +1124,23 @@ class FlashlightMeetings
 // user as SENT-BY (RFC 5545). (Sabre itself schedules as the one who saves: their copy of the calendar.)
 class FlashlightSchedule extends Sabre\CalDAV\Schedule\Plugin
 {
-    public function __construct(private FlashlightNames $names)
+    public function __construct(private FlashlightNames $names, private FlashlightCalendars $calendars)
     {
+    }
+
+    // the busy times programs ask for (an attendee's, when a meeting is planned on an iPhone), in the person's zone
+    protected function getFreeBusyForEmail($email, DateTimeInterface $start, DateTimeInterface $end, Sabre\VObject\Component $request)
+    {
+        $this->calendars->busyTimes = true;
+        try {
+            $answer = parent::getFreeBusyForEmail($email, $start, $end, $request);
+        } finally {
+            $this->calendars->busyTimes = false;
+        }
+        if (isset($answer['calendar-data'])) {
+            FlashlightCalendars::dropEmptyTimes($answer['calendar-data']);
+        }
+        return $answer;
     }
 
     public function initialize(Sabre\DAV\Server $server)
@@ -1650,8 +1665,63 @@ class FlashlightCalendars extends Sabre\CalDAV\Backend\PDO
         return array_map(fn($object) => $this->shown($calendarId, $object), parent::getMultipleCalendarObjects($calendarId, $uris));
     }
 
+    // Busy times are moments, but an all-day event is only a date, and some events have a time without a time zone:
+    // when they are depends on where the person is. The standard's answer is the calendar's own zone
+    // (calendar-timezone, RFC 4791), which hardly any program sets; Sabre then takes UTC, and an all-day event would
+    // make a person in New York busy from 7 PM the evening before. Here it is the zone of the person's main calendar,
+    // else the server's (the template's TimeZone). True while busy times are worked out:
+    public bool $busyTimes = false;
+    private const ZONE = '{' . Sabre\CalDAV\Plugin::NS_CALDAV . '}calendar-timezone';
+
+    public function zone(array $calendars): DateTimeZone
+    {
+        foreach ($calendars as $calendar) {
+            if ($calendar['uri'] === 'default' && ($calendar['share-access'] ?? 1) == 1 && !empty($calendar[self::ZONE])) {
+                try {
+                    return Sabre\VObject\Reader::read($calendar[self::ZONE])->VTIMEZONE->getTimeZone();
+                } catch (Throwable) {
+                    // not a time zone: the server's
+                }
+            }
+        }
+        return new DateTimeZone(date_default_timezone_get());
+    }
+
+    // for Sabre, which takes the zone from the calendars
+    public function getCalendarsForUser($principalUri)
+    {
+        $calendars = parent::getCalendarsForUser($principalUri);
+        if ($this->busyTimes) {
+            $zone = "BEGIN:VCALENDAR\r\nBEGIN:VTIMEZONE\r\nTZID:" . $this->zone($calendars)->getName()
+                . "\r\nEND:VTIMEZONE\r\nEND:VCALENDAR\r\n";
+            foreach ($calendars as &$calendar) {
+                $calendar[self::ZONE] = $zone;
+            }
+        }
+        return $calendars;
+    }
+
+    // A busy time without length: an event that ends when the asked time begins, or begins when it ends
+    public static function dropEmptyTimes(Sabre\VObject\Component\VCalendar $calendar): void
+    {
+        foreach ($calendar->VFREEBUSY->select('FREEBUSY') as $time) {
+            [$from, $to] = explode('/', (string) $time);
+            if ($from === $to) {
+                $calendar->VFREEBUSY->remove($time);
+            }
+        }
+    }
+
     public function calendarQuery($calendarId, array $filters)
     {
+        // Sabre searches all-day events in UTC: for busy times a day more on both sides, so that none is missed (what
+        // is outside the asked time is left out when the times are put together)
+        if ($this->busyTimes && isset($filters['comp-filters'][0]['time-range'])) {
+            $range = &$filters['comp-filters'][0]['time-range'];
+            $range['start'] = DateTimeImmutable::createFromInterface($range['start'])->modify('-1 day');
+            $range['end'] = DateTimeImmutable::createFromInterface($range['end'])->modify('+1 day');
+            unset($range);
+        }
         $this->query = $calendarId;
         try {
             return parent::calendarQuery($calendarId, $filters);
@@ -2329,6 +2399,7 @@ function freebusy(string $email, FlashlightAuth $auth, Sabre\CalDAV\Backend\PDO 
     }
     $user = substr($principal, strlen('principals/'));
     $email = strtolower(rawurldecode($email));
+    $calendars->busyTimes = true;
     $own = array_filter($calendars->getCalendarsForUser('principals/' . $email), fn($c) => ($c['share-access'] ?? 1) == 1);
     // only people of the user's own mail domain who have a calendar or an active mailbox
     if (strrchr($email, '@') !== strrchr($user, '@') || (!$own && !$principals->active_mailbox($email))) {
@@ -2355,7 +2426,8 @@ function freebusy(string $email, FlashlightAuth $auth, Sabre\CalDAV\Backend\PDO 
             $objects[] = Sabre\VObject\Reader::read($o['calendardata']);
         }
     }
-    $result = (new Sabre\VObject\FreeBusyGenerator($start, $end, $objects, $utc))->getResult();
+    $result = (new Sabre\VObject\FreeBusyGenerator($start, $end, $objects, $calendars->zone($own)))->getResult();
+    FlashlightCalendars::dropEmptyTimes($result);
     $result->VFREEBUSY->add('ORGANIZER', 'mailto:' . $email);
     header('Content-Type: text/calendar; charset=utf-8');
     echo $result->serialize();
@@ -2439,7 +2511,7 @@ $server->addPlugin(new Sabre\CardDAV\Plugin());
 // meetings (RFC 6638): when the organizer saves a meeting, the server puts it in the calendars of the people of its
 // domain it invites (waiting for their answer), and their answers, changes and cancellations go back and forth by
 // themselves; people outside get the webmail's invitation letters
-$server->addPlugin(new FlashlightSchedule($names));
+$server->addPlugin(new FlashlightSchedule($names, $calendars));
 // people the server couldn't deliver to get a letter (FlashlightImip)
 FlashlightImip::$pdo = $pdo;
 $server->on('schedule', [FlashlightImip::class, 'schedule'], 120);

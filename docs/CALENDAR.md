@@ -264,7 +264,9 @@ The webmail remembers both for your next visit.
 calendar.
 
 **How it works:** their busy times show as grey **Busy** blocks, without titles or details. Which of their
-calendars count is their choice (see **Count in my busy time** in [Who sees what](#who-sees-what)).
+calendars count is their choice (see **Count in my busy time** in [Who sees what](#who-sees-what)). An all-day event
+makes them busy from midnight to midnight by the server's clock. If they work in another time zone, those hours are
+off by the difference.
 
 **Steps:**
 
