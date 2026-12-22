@@ -1,0 +1,34 @@
+diff --git a/plugins/libcalendaring/lib/libcalendaring_vcalendar.php b/plugins/libcalendaring/lib/libcalendaring_vcalendar.php
+index 550244a1..bfc7ef4f 100644
+--- a/plugins/libcalendaring/lib/libcalendaring_vcalendar.php
++++ b/plugins/libcalendaring/lib/libcalendaring_vcalendar.php
+@@ -881,17 +881,26 @@ class libcalendaring_vcalendar implements Iterator
+         }
+ 
+         if ($prop instanceof VObject\Property\ICalendar\DateTime) {
+-            if (count($prop->getDateTimes()) > 1) {
++            // a floating time (without a zone and not UTC) is the same wall time anywhere: the user's own (given no
++            // zone, Sabre takes UTC: the event showed hours off, and a save moved it so)
++            $floating = null;
++            if ($prop->hasTime() && $prop->isFloating() && class_exists('libcalendaring', false)
++                && ($lib = libcalendaring::get_instance()) && !empty($lib->timezone)
++            ) {
++                $floating = $lib->timezone;
++            }
++
++            if (count($prop->getDateTimes($floating)) > 1) {
+                 $dt = [];
+                 $dateonly = !$prop->hasTime();
+ 
+-                foreach ($prop->getDateTimes() as $item) {
++                foreach ($prop->getDateTimes($floating) as $item) {
+                     $item = self::toDateTime($item);
+                     $item->_dateonly = $dateonly;
+                     $dt[] = $item;
+                 }
+             } else {
+-                $dt = self::toDateTime($prop->getDateTime());
++                $dt = self::toDateTime($prop->getDateTime($floating));
+                 if (!$prop->hasTime()) {
+                     $dt->_dateonly = true;
+                 }

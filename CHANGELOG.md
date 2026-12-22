@@ -78,6 +78,9 @@ folder is frozen.
   saved the meeting with the phones' answers as "waiting", and the server set them back in every copy, on the
   phones too; a phone that answered at that moment lost its answer. The server now keeps the answers it has, and
   such a save changes the attendees' copies only in the answers.
+- Calendar: an event written without a time zone (some programs and imported files do that) showed at the wrong
+  time in the webmail, by the user's distance from UTC (9:00 as 4:00 in New York), and saving it there moved it on
+  every device. The webmail now shows it at its own time, as phones and Outlook do.
 
 ## [1.4] - 2026-12-17
 
