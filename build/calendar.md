@@ -8,12 +8,12 @@ too), so use a temporary EC2 instance, or a stand's server as a normal user:
 the script writes only to the folder it is given (the build changes nothing else there, except git, which is
 installed for it and removed after).
 
-Current build `fl16`, built 2026-12-20 on AlmaLinux 10.3 with PHP 8.3.38 and Composer 2.11.3:
+Current build `fl17`, built 2026-12-22 on AlmaLinux 10.3 with PHP 8.3.38 and Composer 2.11.3:
 
 | Package | Contents | SHA-256 |
 |---|---|---|
-| `roundcube-kolab-calendar-3.6.1-fl16.tar.gz` | Kolab's plugins calendar, libcalendaring and libkolab at release 3.6.1 (commit `ca804db0`) with our patches; their libraries in `libkolab/vendor/`, with libphonenumber for the phone numbers of the "Colleagues" address book (Roundcube loads them all); the compiled Elastic styles | `1f6bf57465452788e4bf26d5f68d2575bc76682b6d91eb9f9596098dea7d3202` |
-| `sabredav-4.7.1-fl16.tar.gz` | `vendor/` of the CalDAV server: SabreDAV 4.7.1 and its libraries | `630689d3ced3b578a07c56c3151ae0703f5438815f3f737757255af01689b5c8` |
+| `roundcube-kolab-calendar-3.6.1-fl17.tar.gz` | Kolab's plugins calendar, libcalendaring and libkolab at release 3.6.1 (commit `ca804db0`) with our patches; their libraries in `libkolab/vendor/`, with libphonenumber for the phone numbers of the "Colleagues" address book (Roundcube loads them all); the compiled Elastic styles | `dc2577929e3e6f80343449f38f18b1d7cc4a05ad5ea671bb6ea4dffa034a7279` |
+| `sabredav-4.7.1-fl17.tar.gz` | `vendor/` of the CalDAV server: SabreDAV 4.7.1 and its libraries | `630689d3ced3b578a07c56c3151ae0703f5438815f3f737757255af01689b5c8` |
 
 Published in `packages/` of the release folder (`s3://flashlight-mail-server/vX.Y/packages/`). A rebuild from the
 same files gives the same archives (fixed owners, order and times), so the checksums show that a package is the
@@ -53,7 +53,9 @@ one this folder describes.
     `Trying to access array offset on null` for the name of a calendar the server sent no properties for. The
     plugins read fields an event, participant or calendar may not have. Now a missing field counts as empty, as
     before but without the warning; an answer request without its list of participants no longer stops with a
-    fatal error.
+    fatal error. `"_instance"` and `"thisandfuture"` when a series with changed or separately answered occurrences
+    is answered for all occurrences: Kolab finds the occurrences to take the answer by a field only its IMAP storage
+    fills. Now it goes by the occurrences' dates (all of them for an answer to the whole series, as before).
   - `09-dav-file-names.patch`: the plugins took an event's file name on the server for its UID (Kolab's own
     comment: "for now we assume object's href is <calendar-href>/<uid>.ics") and wrote the file name into the
     event as its UID when saving it. A meeting the server delivers (`sabredav-<random>.ics`), or an event moved on
@@ -178,7 +180,7 @@ Upload them to `s3://flashlight-mail-server/vX.Y/packages/` and update their nam
 - **Roundcube**: when the release takes a newer Roundcube package, set `RC_TAR`, `RC_URL` and `RC_SHA256` in
   `build.sh` and rebuild: the styles are compiled against Roundcube's own sources.
 
-Raise `BUILD` (`fl16`, ...) for a rebuild of the same versions with other patches or libraries. Test a fresh
+Raise `BUILD` (`fl17`, ...) for a rebuild of the same versions with other patches or libraries. Test a fresh
 install and an instance replacement with the new packages: webmail calendar, a phone or Thunderbird over CalDAV,
 an invitation, sharing a calendar, a phone number in Settings > Preferences > Phone numbers, a colleague's busy
 times (search, switch on, remove from list) and a calendar's "Count in my busy time".

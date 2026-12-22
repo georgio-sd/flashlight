@@ -60,10 +60,31 @@ index fd3e2ec2..277c7be5 100644
                      || in_array(strtolower($attendee['email']), $current)
                  ) {
 diff --git a/plugins/calendar/drivers/kolab/kolab_driver.php b/plugins/calendar/drivers/kolab/kolab_driver.php
-index 13348d2a..48acecbd 100644
+index 13348d2a..e8bc38b3 100644
 --- a/plugins/calendar/drivers/kolab/kolab_driver.php
 +++ b/plugins/calendar/drivers/kolab/kolab_driver.php
-@@ -1123,8 +1123,8 @@ class kolab_driver extends calendar_driver
+@@ -756,13 +756,18 @@ class kolab_driver extends calendar_driver
+             // apply attendee update to each existing exception
+             if (!empty($master['recurrence']) && !empty($master['recurrence']['EXCEPTIONS'])) {
+                 $saved = false;
++                // (the CalDAV storage gives a master and its exceptions no "_instance": their dates tell it; all
++                // exceptions when the master itself is given)
++                $allday = !empty($master['allday']);
++                $instance = empty($event['recurrence_id']) ? '' : strval(libcalendaring::recurrence_instance_identifier($event, $allday));
+                 foreach ($master['recurrence']['EXCEPTIONS'] as $i => $exception) {
++                    $exception_instance = strval(libcalendaring::recurrence_instance_identifier($exception, $allday));
+                     // merge the new event properties onto future exceptions
+-                    if ($exception['_instance'] >= strval($event['_instance'])) {
++                    if ($exception_instance >= $instance) {
+                         calendar::merge_attendee_data($master['recurrence']['EXCEPTIONS'][$i], $attendees);
+                     }
+                     // update a specific instance
+-                    if ($exception['_instance'] == $event['_instance'] && $exception['thisandfuture']) {
++                    if ($exception_instance === $instance && !empty($exception['thisandfuture'])) {
+                         $saved = true;
+                     }
+                 }
+@@ -1123,8 +1128,8 @@ class kolab_driver extends calendar_driver
  
              case 'future':
                  // create a new recurring event
@@ -74,7 +95,7 @@ index 13348d2a..48acecbd 100644
                  $event['uid']       = $this->cal->generate_uid();
  
                  unset($event['recurrence_id'], $event['recurrence_date'], $event['_instance'], $event['id']);
-@@ -1160,7 +1160,7 @@ class kolab_driver extends calendar_driver
+@@ -1160,7 +1165,7 @@ class kolab_driver extends calendar_driver
                  }
  
                  // compute remaining occurrences
