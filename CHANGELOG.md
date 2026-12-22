@@ -19,10 +19,10 @@ folder is frozen.
 | Rspamd (spam filter) | 4.3.2 | **4.3.4** |
 | oletools (macro check in attachments) | 0.60.2 | 0.60.2 |
 | olefy (connects oletools to Rspamd) | 9c01c57 | 9c01c57 |
-| amazon-efs-utils (EFS client) | 4.0.1 | 4.0.1 |
+| amazon-efs-utils (EFS client) | 4.0.1 | **4.0.2** |
 | Kolab calendar plugins (webmail calendar) | 3.6.1 | 3.6.1 |
 | SabreDAV (CalDAV/CardDAV server) | 4.7.1 | 4.7.1 |
-| libphonenumber (phone numbers) | 9.0.45 | 9.0.45 |
+| libphonenumber (phone numbers) | 9.0.45 | **9.0.46** |
 
 ### Changed
 
@@ -36,6 +36,10 @@ folder is frozen.
   messages can no longer crash or stall it; SPF checks no longer fail for a while on some short DNS answers; fewer
   false hidden-text marks on newsletters. A message that stalls the filter twice within an hour is refused for a
   day with a temporary error (Rspamd's new protection).
+- amazon-efs-utils 4.0.2 (mounts the mail storage): the current release of the EFS client. Its fixes are for ways of
+  mounting that Flashlight doesn't use.
+- libphonenumber 9.0.46 (the rules for phone numbers in the webmail's settings): new number ranges in Austria,
+  Brazil, Germany, Iran, Norway, Pakistan, Taiwan, Turkey and some smaller countries.
 
 ### Fixed
 
