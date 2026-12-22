@@ -71,6 +71,13 @@ folder is frozen.
 - Calendar with Outlook (CalDav Synchronizer): answering one occurrence of a repeating meeting in Outlook showed
   the organizer "tentative" for the whole series, which Outlook sets by itself. The series now stays waiting for
   an answer until one is given for it.
+- Calendar with Outlook (CalDav Synchronizer): in a meeting organized in Outlook, Outlook never showed the answers
+  given on phones (iPhone, Android): it shows only the answers that come by letter, and phones answer through the
+  server. The server now also sends the organizer a phone's answer as a letter.
+- Calendar with Outlook (CalDav Synchronizer): when Outlook took an answer letter for a meeting it organized, it
+  saved the meeting with the phones' answers as "waiting", and the server set them back in every copy, on the
+  phones too; a phone that answered at that moment lost its answer. The server now keeps the answers it has, and
+  such a save changes the attendees' copies only in the answers.
 
 ## [1.4] - 2026-12-17
 

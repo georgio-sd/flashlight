@@ -416,8 +416,9 @@ What to know:
   **Send Update** in the meeting that opens. Keep "Synchronize items immediately after change" off: with it on,
   the add-in rewrites the meeting while Outlook prepares the letter, and no letter goes out. The change reaches the
   server at the next sync.
-- **Answers.** Outlook's **Tracking** shows an answer once Outlook has read the answer letter in the Inbox; the
-  webmail and phones show it at once.
+- **Answers.** Outlook's **Tracking** shows an answer once Outlook has read the answer letter in the Inbox (the
+  server sends one for answers given on phones too; **Send/Receive** fetches the letters at once); the webmail and
+  phones show it at once.
 - **A colleague's meeting moved.** Your answer goes back to "waiting" on the server, and the organizer sees that.
   If the add-in brings the new time before Outlook reads the letter about it, Outlook still shows your old answer
   at the new time: answer again from the letter ("... has been updated") in the Inbox.

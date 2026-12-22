@@ -570,9 +570,13 @@ flowchart LR
   assistant's work): the owner is the organizer, the user is `SENT-BY`, and the answers come back to the owner.
   People outside get letters (iMIP): the webmail sends its own, and the server sends those of changes made in
   programs and phones, through port 587 with the user's own sign-in, as any letter of the user
-  (`logs/imip.log`). Outlook with CalDav Synchronizer sends its own letters and marks the people of its meetings
-  `SCHEDULE-AGENT=CLIENT`; for requests with its User-Agent the server drops the mark for the people of the
-  owner's domain, so colleagues are scheduled by the server and people outside get only Outlook's letters.
+  (`logs/imip.log`). For a meeting made in Outlook (its UID is Outlook's meeting ID) the server also sends a
+  colleague organizer the answers given in other programs as letters (besides putting them into the meeting):
+  Outlook shows the attendees' answers only from letters, CalDav Synchronizer doesn't bring them, and phones
+  answer without letters (the webmail and Outlook send their own). Outlook with CalDav Synchronizer sends its own
+  letters and marks the people of its meetings `SCHEDULE-AGENT=CLIENT`; for requests with its User-Agent the
+  server drops the mark for the people of the owner's domain, so colleagues are scheduled by the server and people
+  outside get only Outlook's letters.
   A program saves a meeting only over the version it has (`If-Match`), and every answer makes a new version of
   the organizer's meeting and (Sabre passes the answer on) of the other attendees' copies. When only answers came
   in since the program's version, the server takes its change or answer anyway, with those answers kept (the
@@ -582,7 +586,10 @@ flowchart LR
   and in the other attendees' copies, which differs from the series only in the answers (the people compared by
   address: programs write them with other parameters). A new time or repetition sets the attendees' answers back
   to "waiting" (the webmail and Apple's programs do it themselves, Android's calendar doesn't); occurrences taken
-  out (`EXDATE`) don't.
+  out (`EXDATE`) don't. Otherwise an organizer's save keeps the attendees' answers on the server where the program
+  has none: Outlook knows only the answers that came by letter, saves the others as "waiting" and counts the
+  `SEQUENCE` up; when nothing but answers changed, the `SEQUENCE` stays, so the attendees' copies differ only in
+  answers and a phone's answer to the version before is still taken.
   An attendee's copy of a meeting stays the organizer's version: from a program that saves it, the server takes
   only the attendee's own part (RFC 6638 3.2.2.1: their answer, alarms, free/busy, declined occurrences, a
   delegation, the programs' `X-` properties) and keeps the rest (the time, the other attendees and their answers,

@@ -157,15 +157,24 @@ class FlashlightPrincipalCollection extends Sabre\CalDAV\Principal\Collection
 // letters). A letter goes from the user's own address, signed in to the server's sending port (587) with the user's
 // own address and password, as any letter the user sends; it carries the meeting as text/calendar, which mail
 // programs show as an invitation (or answer, or cancellation). Each letter is logged in logs/imip.log.
+// Also an answer letter to a colleague whose meeting was made in Outlook, besides the answer the server puts into
+// their meeting: Outlook shows the attendees' answers only from answer letters (CalDav Synchronizer doesn't bring
+// them), and phones answer without letters. Not for answers from Outlook itself or the webmail: they send their own.
 class FlashlightImip
 {
     public static ?array $login = null;
     public static ?PDO $pdo = null;
 
+    // Outlook's meetings: CalDav Synchronizer gives them Outlook's meeting ID as the UID
+    private const OUTLOOK_UID = '040000008200E00074C5B7101A82E008';
+
     public static function schedule(Sabre\VObject\ITip\Message $message): void
     {
         $status = (string) $message->scheduleStatus;
-        if (($_SERVER['SERVER_PORT'] ?? '') === '8008' || strncmp($status, '3.7', 3) !== 0 || !$message->significantChange
+        $for_outlook = strtoupper((string) $message->method) === 'REPLY' && strncmp($status, '1.2', 3) === 0
+            && strncasecmp((string) $message->uid, self::OUTLOOK_UID, strlen(self::OUTLOOK_UID)) === 0
+            && strncasecmp((string) ($_SERVER['HTTP_USER_AGENT'] ?? ''), 'CalDavSynchronizer/', 19) !== 0;
+        if (($_SERVER['SERVER_PORT'] ?? '') === '8008' || (strncmp($status, '3.7', 3) !== 0 && !$for_outlook) || !$message->significantChange
             || stripos((string) $message->sender, 'mailto:') !== 0 || stripos((string) $message->recipient, 'mailto:') !== 0
             || self::$login === null) {
             return;
@@ -212,10 +221,13 @@ class FlashlightImip
             . '--' . $boundary . "--\r\n";
         // the envelope is the user's own (the mail server takes only the signed-in user's address there)
         $error = self::send(self::$login[0], self::$login[1], self::$login[0], $to, $data);
-        $message->scheduleStatus = $error === null ? '1.1;Sent by mail' : '5.1;Could not send the letter';
+        if (!$for_outlook) {                                   // (delivered here already: that status stays)
+            $message->scheduleStatus = $error === null ? '1.1;Sent by mail' : '5.1;Could not send the letter';
+        }
         @file_put_contents(__DIR__ . '/logs/imip.log', sprintf("%s %s %s from %s to %s: %s\n", date('Y-m-d H:i:s'),
             strtoupper($message->method), preg_replace('/[^\x20-\x7e]/', '?', substr($summary, 0, 60)), $from, $to,
-            $error ?? 'sent'), FILE_APPEND | LOCK_EX);
+            ($error ?? 'sent') . ($for_outlook ? ' (also delivered here; for Outlook, which shows answers from letters)' : '')),
+            FILE_APPEND | LOCK_EX);
     }
 
     // whether the user may change a calendar of this person (works in it for them: FlashlightSchedule)
@@ -294,6 +306,11 @@ class FlashlightImip
 // - A change of a meeting's time or repetition sets the attendees' answers back to "waiting" (the webmail and
 //   Apple's programs do it themselves, Android's calendar doesn't): they answer again for the new time. Taking
 //   single occurrences out (EXDATE) is no new time.
+// - Otherwise an attendee's answer on the server stays where the organizer's program saves none ("waiting"):
+//   Outlook knows only the answers that came by letter, and when it takes one it saves the meeting with the
+//   phones' answers as "waiting". It also counts the SEQUENCE up then; when nothing but answers changed, the
+//   SEQUENCE stays, so the attendees' copies change only in answers and a phone's answer to the version before
+//   is still taken.
 // The program gets no ETag for a meeting changed here, so it downloads it again (CalDav Synchronizer gets an
 // ETag that isn't the event's, see outlook_etag). Each case: logs/meetings.log.
 // - A second event with the UID of one already in the calendar is refused (RFC 4791 5.3.2.1, CALDAV:no-uid-conflict,
@@ -650,6 +667,7 @@ class FlashlightMeetings
             strlen('principals/')));
         $old = Sabre\VObject\Reader::read($this->server->tree->getNodeForPath($path)->get());
         $reset = $kept = $left = [];
+        $same_sequence = false;
         // an attendee's copy of someone else's meeting: only the attendee's own part is taken from the program
         $organizer = isset($old->VEVENT->ORGANIZER) ? self::address($old->VEVENT->ORGANIZER) : '';
         $attending = $organizer !== '' && $organizer !== $owner && self::attends($old, $owner);
@@ -672,34 +690,67 @@ class FlashlightMeetings
                         $reset[] = self::address($attendee);
                     }
                 }
-            } elseif ($merge) {
+            } else {
+                // the attendees' answers on the server stay where the program has none: a program that doesn't
+                // know an answer (Outlook knows only the answers that came by letter) saves "waiting" for it. A
+                // change to an older version keeps every answer on the server; the program's own answers of others
+                // (from letters) are taken otherwise.
                 $answers = [];
                 foreach ($was->select('ATTENDEE') as $attendee) {
-                    $answers[self::address($attendee)] = strtoupper((string) ($attendee['PARTSTAT'] ?? ''));
+                    $answers[self::address($attendee)] = [strtoupper((string) ($attendee['PARTSTAT'] ?? '')), $attendee];
                 }
                 foreach ($event->select('ATTENDEE') as $attendee) {
-                    $answer = $answers[self::address($attendee)] ?? '';
-                    if (self::address($attendee) !== $owner && $answer !== ''
-                        && $answer !== strtoupper((string) ($attendee['PARTSTAT'] ?? ''))) {
+                    [$answer, $theirs] = $answers[self::address($attendee)] ?? ['', null];
+                    $mine = strtoupper((string) ($attendee['PARTSTAT'] ?? ''));
+                    if (self::address($attendee) !== $owner && $answer !== '' && $answer !== $mine
+                        && ($merge || ($answer !== 'NEEDS-ACTION' && ($mine === '' || $mine === 'NEEDS-ACTION')))) {
                         $attendee['PARTSTAT'] = $answer;
+                        if (isset($theirs['RSVP'])) {
+                            $attendee['RSVP'] = (string) $theirs['RSVP'];
+                        } else {
+                            unset($attendee['RSVP']);
+                        }
                         $kept[] = self::address($attendee);
                     }
+                }
+                // nothing but answers changed: the SEQUENCE stays (Outlook counts it up when it takes an answer
+                // letter; the attendees' copies would change with it, and an answer a phone sends meanwhile, for
+                // the version before, would be refused)
+                $sequence = (int) (string) ($was->SEQUENCE ?? 0);
+                if ((int) (string) ($event->SEQUENCE ?? 0) > $sequence && self::same_but_answers($was, $event)) {
+                    $event->SEQUENCE->setValue($sequence);     // (in its place: a copy must stay the same text)
+                    $same_sequence = true;
                 }
             }
         }
         $old->destroy();
-        if ($reset || $kept || $left || $attending) {
+        if ($reset || $kept || $left || $attending || $same_sequence) {
             $modified = true;
         }
-        if ($reset || $kept || $left || $merge) {
+        if ($reset || $kept || $left || $merge || $same_sequence) {
             $summary = preg_replace('/[^\x20-\x7e]/', '?', substr((string) ($vCal->VEVENT->SUMMARY ?? ''), 0, 60));
             $what = array_filter([$merge ? ($attending ? 'answer to an older version taken' : 'change to an older version taken') : '',
                 $kept ? 'answers kept: ' . implode(', ', array_unique($kept)) : '',
                 $left ? "the organizer's part kept, not the program's: " . implode(', ', array_unique($left)) : '',
-                $reset ? 'new time, answers back to waiting: ' . implode(', ', array_unique($reset)) : '']);
+                $reset ? 'new time, answers back to waiting: ' . implode(', ', array_unique($reset)) : '',
+                $same_sequence ? 'only answers changed: SEQUENCE kept' : '']);
             @file_put_contents(__DIR__ . '/logs/meetings.log', sprintf("%s %s by %s: %s\n", date('Y-m-d H:i:s'),
                 $summary, FlashlightImip::$login[0] ?? '-', implode('; ', $what)), FILE_APPEND | LOCK_EX);
         }
+    }
+
+    // two versions of an event that differ only in the attendees' answers, the stamps and the SEQUENCE
+    private static function same_but_answers(Sabre\VObject\Component $a, Sabre\VObject\Component $b): bool
+    {
+        $plain = function (Sabre\VObject\Component $event): string {
+            $copy = clone $event;
+            unset($copy->DTSTAMP, $copy->{'LAST-MODIFIED'}, $copy->SEQUENCE);
+            foreach ($copy->select('ATTENDEE') as $attendee) {
+                unset($attendee['PARTSTAT'], $attendee['RSVP'], $attendee['SCHEDULE-STATUS']);
+            }
+            return $copy->serialize();
+        };
+        return $plain($a) === $plain($b);
     }
 
     private static function address($property): string
