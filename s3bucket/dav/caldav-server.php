@@ -200,6 +200,15 @@ class FlashlightImip
             $text .= 'Where: ' . $event->LOCATION . "\r\n";
         }
         $text .= 'Organizer: ' . ($event && isset($event->ORGANIZER) ? substr((string) $event->ORGANIZER, 7) : $from) . "\r\n";
+        foreach ($message->message->select('VEVENT') as $part) {      // (what programs and their server tell each other)
+            foreach ([...$part->select('ORGANIZER'), ...$part->select('ATTENDEE')] as $person) {
+                unset($person['SCHEDULE-AGENT'], $person['SCHEDULE-STATUS']);
+            }
+            // (an invitation accepted in Outlook from its letter: the organizer knows it only by its own UID)
+            if (strtoupper($message->method) === 'REPLY' && ($uid = FlashlightMeetings::wrapped_uid((string) $part->UID)) !== null) {
+                $part->UID = $uid;
+            }
+        }
         $boundary = 'flashlight-' . bin2hex(random_bytes(12));
         // the sender's name: as the program wrote it, else from PostfixAdmin (an iPhone writes none, or the address)
         $name = trim((string) $message->senderName);
@@ -354,6 +363,14 @@ class FlashlightMeetings
     {
     }
 
+    // CalDav Synchronizer gives an Outlook item it has no server copy for the item's GlobalObjectId as its UID;
+    // for a meeting from another program's invitation that hex wraps the meeting's own UID ("vCal-Uid", 1, UID, 0)
+    public static function wrapped_uid(string $uid): ?string
+    {
+        return preg_match('/^040000008200E00074C5B7101A82E008[0-9A-F]{40}[0-9A-F]{8}7643616C2D55696401000000((?:[0-9A-F]{2})+?)00$/i',
+            $uid, $m) ? hex2bin($m[1]) : null;
+    }
+
     // a new event whose UID the calendar has under another name already: refused (see FlashlightUidConflict), or
     // Outlook's second copy of a meeting taken into the first (see outlook_twin); runs before Sabre's checks and
     // scheduling (100), which would take the second copy as a new meeting
@@ -370,10 +387,7 @@ class FlashlightMeetings
             return;
         }
         $uid = trim($uid[1]);
-        // CalDav Synchronizer gives an Outlook item it has no server copy for the item's GlobalObjectId as its UID;
-        // for a meeting from another program's invitation that hex wraps the meeting's own UID ("vCal-Uid", 1, UID, 0)
-        $wrapped = preg_match('/^040000008200E00074C5B7101A82E008[0-9A-F]{40}[0-9A-F]{8}7643616C2D55696401000000((?:[0-9A-F]{2})+?)00$/i',
-            $uid, $m) ? hex2bin($m[1]) : null;
+        $wrapped = self::wrapped_uid($uid);
         $id = (int) substr($parent->getShareResourceUri(), strlen('/ns/share/'));
         $other = $this->pdo->prepare('SELECT uri FROM calendarobjects WHERE calendarid = ? AND uid = ? LIMIT 1');
         $other->execute([$id, $uid]);
@@ -1270,10 +1284,68 @@ class FlashlightSchedule extends Sabre\CalDAV\Schedule\Plugin
         if (!$this->scheduleReply($this->server->httpRequest)) {
             return;
         }
-        $addresses = $this->getAddressesForPrincipal(self::owner($this->server->tree->getNodeForPath($calendarPath), $this->names));
+        $owner = self::owner($this->server->tree->getNodeForPath($calendarPath), $this->names);
         $old = $isNew ? null : Sabre\VObject\Reader::read($this->server->tree->getNodeForPath($request->getPath())->get());
-        $this->processICalendarChange($old, $vCal, $addresses, [], $modified);
+        $this->letters_of_outlook($owner, $old, $vCal);
+        $this->every_letter = $this->sends_no_letters($vCal);
+        if (!$this->answered_in_outlook($owner, $vCal)) {
+            $this->processICalendarChange($old, $vCal, $this->getAddressesForPrincipal($owner), [], $modified);
+        }
         $old?->destroy();
+    }
+
+    // Who writes to the people outside about a meeting (FlashlightImip or the program itself):
+    // - Outlook writes itself about every change made in it, whoever made the meeting. The server then leaves these people
+    //   out: marked SCHEDULE-AGENT=CLIENT in the meeting before and after the change. (Marked by Outlook only after it,
+    //   in a meeting made in the webmail or changed on a phone, they looked removed from it, and the server sent them
+    //   a cancellation.)
+    // - Phones and Macs never write. The mark Outlook has left in a meeting means nothing for a change made on them:
+    //   the server writes (a cancellation or a new time didn't reach the people outside).
+    // - Other programs (Thunderbird) write themselves if they mark the organizer; else the server does.
+    private bool $every_letter = false;
+
+    private function letters_of_outlook(string $owner, ?Sabre\VObject\Component\VCalendar ...$meetings): void
+    {
+        if (strncasecmp((string) $this->server->httpRequest->getHeader('User-Agent'), 'CalDavSynchronizer/', 19) !== 0) {
+            return;
+        }
+        $domain = strtolower((string) strrchr($owner, '@'));
+        foreach (array_filter($meetings) as $meeting) {
+            foreach ($meeting->select('VEVENT') as $event) {
+                foreach ($event->select('ATTENDEE') as $attendee) {
+                    if (strtolower((string) strrchr(trim((string) $attendee), '@')) !== $domain) {
+                        $attendee['SCHEDULE-AGENT'] = 'CLIENT';
+                    }
+                }
+            }
+        }
+    }
+
+    // an answer to an organizer outside, given in Outlook: its letter is Outlook's too
+    private function answered_in_outlook(string $owner, Sabre\VObject\Component\VCalendar $meeting): bool
+    {
+        $organizer = strtolower((string) strrchr(trim((string) ($meeting->VEVENT->ORGANIZER ?? '')), '@'));
+        return strncasecmp((string) $this->server->httpRequest->getHeader('User-Agent'), 'CalDavSynchronizer/', 19) === 0
+            && $organizer !== '' && $organizer !== strtolower((string) strrchr($owner, '@'));
+    }
+
+    private function sends_no_letters(Sabre\VObject\Component\VCalendar $meeting): bool
+    {
+        $agent = (string) $this->server->httpRequest->getHeader('User-Agent');
+        if (($_SERVER['SERVER_PORT'] ?? '') === '8008' || strncasecmp($agent, 'CalDavSynchronizer/', 19) === 0) {
+            return false;
+        }
+        return preg_match('~^(iOS|iPadOS|macOS|Mac[ _+]OS[ _+]X|DAVx5)/~i', $agent)
+            || strtoupper((string) ($meeting->VEVENT->ORGANIZER['SCHEDULE-AGENT'] ?? '')) !== 'CLIENT';
+    }
+
+    // for the change itself only, not for what its delivery to colleagues sets off
+    protected function createITipBroker(): Sabre\VObject\ITip\Broker
+    {
+        $broker = parent::createITipBroker();
+        $broker->scheduleAgentServerRules = !$this->every_letter;
+        $this->every_letter = false;
+        return $broker;
     }
 
     // Sabre's (a deleted meeting is cancelled, a deleted invitation declined), as the calendar's owner
@@ -1288,10 +1360,14 @@ class FlashlightSchedule extends Sabre\CalDAV\Schedule\Plugin
             return;
         }
         $calendar = $this->server->tree->getNodeForPath(Sabre\Uri\split($path)[0]);
-        $addresses = $this->getAddressesForPrincipal(self::owner($calendar, $this->names));
-        foreach ($this->createITipBroker()->parseEvent(null, $addresses, $node->get()) as $message) {
+        $owner = self::owner($calendar, $this->names);
+        $meeting = Sabre\VObject\Reader::read($node->get());
+        $this->letters_of_outlook($owner, $meeting);
+        $this->every_letter = $this->sends_no_letters($meeting);
+        foreach ($this->createITipBroker()->parseEvent(null, $this->getAddressesForPrincipal($owner), $meeting) as $message) {
             $this->deliver($message);
         }
+        $meeting->destroy();
     }
 
     // a meeting saved in the owner's calendar with the user as its organizer: the owner's, sent by the user
@@ -1364,7 +1440,7 @@ class FlashlightSchedule extends Sabre\CalDAV\Schedule\Plugin
     // takes only letters from outside). The mark is dropped for the people of the owner's own domain: the server puts
     // the meeting into their calendars and brings their answers back, as for meetings of the webmail and phones (the
     // organizer's mark goes too: Sabre copies it into the colleagues' meetings, where it would stop their answers).
-    // People outside keep it and get only Outlook's letters.
+    // People outside keep it and get only Outlook's letters (letters_of_outlook).
     // In a manager's calendar Outlook takes the meeting an assistant made there for a received one, and lists its
     // organizer, the manager, among the attendees too, waiting for an answer. The manager stays as the server has them:
     // not listed, or with their answer.

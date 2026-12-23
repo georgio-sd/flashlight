@@ -453,8 +453,9 @@ second button in the profiles window, makes the profiles of all your calendars a
 
 What to know:
 
-- **Meetings.** Outlook sends the letters of its meetings itself: invitations, changes, cancellations and
-  answers. People outside get one letter, from Outlook. Colleagues get it too, and the server puts the meeting
+- **Meetings.** Outlook sends the letters of what you do in it itself: invitations, changes, cancellations and
+  answers. People outside get one letter, from Outlook. When you move, cancel or answer the same meeting on your
+  phone or in the webmail, the letter goes from there. Colleagues get Outlook's letters too, and the server puts the meeting
   into their calendars at once, as for meetings of the webmail. An invitation from a colleague is one meeting in
   Outlook, and your answer reaches the organizer's meeting at the next sync.
 - **A changed meeting.** When you move a meeting, Outlook asks whether to send an update: choose it, and press

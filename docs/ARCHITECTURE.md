@@ -579,7 +579,9 @@ flowchart LR
   answer without letters (the webmail and Outlook send their own). Outlook with CalDav Synchronizer sends its own
   letters and marks the people of its meetings `SCHEDULE-AGENT=CLIENT`; for requests with its User-Agent the
   server drops the mark for the people of the owner's domain, so colleagues are scheduled by the server and people
-  outside get only Outlook's letters. In a manager's calendar Outlook also lists the manager, the organizer, among the
+  outside get only Outlook's letters. For a change made in another program the mark counts only if that program sends
+  letters itself: never for phones and Macs, for others (Thunderbird) if the organizer carries the mark too. So a
+  meeting made in Outlook and moved or cancelled on a phone reaches people outside through the server. In a manager's calendar Outlook also lists the manager, the organizer, among the
   attendees, waiting for an answer: the server leaves that entry out (or keeps the manager's answer it has).
   A program saves a meeting only over the version it has (`If-Match`), and every answer makes a new version of
   the organizer's meeting and (Sabre passes the answer on) of the other attendees' copies. When only answers came
