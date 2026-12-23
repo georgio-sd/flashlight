@@ -104,6 +104,9 @@ folder is frozen.
   themselves when they move a series.)
 - Calendar: when "this and all later" occurrences were changed in the webmail, in a series with deleted or moved ones,
   deleted ones came back, moved ones could show twice, and the series got one more at its end.
+- Calendar: a group of the company ("Colleagues") the user had once written to was suggested as a person in
+  **Participants**, before the group itself. Chosen so, it wasn't turned into its members, and the meeting didn't come
+  into their calendars. Now the group is suggested.
 - Calendar guide (docs/CALENDAR.md): what an assistant can do in each program, and how to add a shared calendar on
   Android and in Outlook.
 

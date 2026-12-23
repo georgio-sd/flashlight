@@ -106,12 +106,16 @@ the webmail, a group added to a meeting turns into its members, each invited per
 
 **Steps:**
 
-1. In **Participants**, type the group's name, choose it from the suggestions and click **Add participant**.
-2. Click **Substitute with group members** next to the group: it turns into its members. Remove anyone who
-   shouldn't come.
+1. In **Participants**, type the beginning of the group's name and choose the group from the suggestions (it shows the
+   number of its people): it turns into its members at once.
+2. Remove anyone who shouldn't come.
 3. Click **Save**.
 
-> Phones don't open groups into their members. Invite a group from the webmail.
+Choose the group from the suggestions, don't type its whole address and add it: then the address itself is invited.
+Its members get only a letter, the meeting comes into their calendars when they accept it there, and the group stays
+in the list as "waiting".
+
+> Phones and Outlook don't open groups into their members. Invite a group from the webmail.
 
 ### 4. A meeting with people outside
 
@@ -330,7 +334,9 @@ meeting it turns into its members. Groups are made by the administrator: ask the
 
 In a letter or a meeting, type the group's name and choose it: it turns into its members.
 
-> Phones get the people of the Colleagues address book, not its groups.
+> Phones get the people of the Colleagues address book, not its groups. A new colleague, a new number or a colleague
+> who left shows there after the phone's next sync of the contacts: on iPhone and iPad when you open **Contacts**, on
+> Android every 4 hours, or at once with **Synchronize now** on the **CardDAV** tab of DAVx⁵.
 
 ## Part 3. Phones and computers
 

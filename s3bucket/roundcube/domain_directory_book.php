@@ -226,6 +226,12 @@ class domain_directory_book extends rcube_addressbook
         return isset($this->aliases()[$address]) ? ['ID' => $group_id, 'name' => $address] : null;
     }
 
+    // how many people a group has
+    public function group_size($group_id): int
+    {
+        return count($this->aliases()[(string) @hex2bin($group_id)] ?? []);
+    }
+
     public function get_record_groups($id)
     {
         $email = (string) @hex2bin($id);
