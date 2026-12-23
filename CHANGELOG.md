@@ -117,6 +117,10 @@ folder is frozen.
 - Calendar with Outlook (CalDav Synchronizer): when someone outside moved a meeting whose invitation Outlook had saved
   from the letter, it showed twice in the webmail and on phones, at the old time and at the new one, and its
   cancellation wasn't taken. The change now goes into the same meeting.
+- Calendar with Outlook (CalDav Synchronizer): an invitation from someone outside, answered in Outlook right after it
+  came, before the add-in's next sync, stayed unanswered on the user's phone and in the webmail (the organizer got the
+  answer). The mail server now hands a user's own answer to the calendar too. If you set `transport_maps` in your
+  `main.local.cf`, see docs/INSTALL.md, "Customizing the server".
 - Calendar guide (docs/CALENDAR.md): what an assistant can do in each program, how to add a shared calendar on
   Android and in Outlook, and what to do when someone outside doesn't see a meeting (their spam folder).
 

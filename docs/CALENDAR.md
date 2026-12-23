@@ -660,7 +660,7 @@ The calendar server writes its own logs in `/var/www/dav/logs/`:
 | Log | What's in it |
 |---|---|
 | `auth.log` | failed sign-ins of programs and phones (fail2ban reads it) |
-| `imip.log` | letters about meetings: sent to people outside, and those received and what was done with them |
+| `imip.log` | letters about meetings: sent to people outside, those received and what was done with them, and users' own answers taken into their calendars |
 | `meetings.log` | meetings the server changed: answers set back to "waiting" after a new time, the organizer changed for a calendar's owner |
 | `errors.log` | PHP errors of the calendar server (made at the first one) |
 

@@ -678,6 +678,10 @@ upgrades and replacements keep it as it is.
 | Refusing Junk to addresses that forward outside | `/mnt/mailserver/etc/rspamd/forwarding.conf` (see [The spam filter](#the-spam-filter)) |
 | Webmail's network access | `/mnt/mailserver/etc/nftables/webmail.nft` (see the example below) |
 
+In Postfix, a setting of yours replaces Flashlight's as a whole. If you set `transport_maps`, for a mail relay for
+example, keep Flashlight's part in it: `inline:{answers@calendar.invalid=flashlight-calendar:}`. It marks the answers
+to invitations that users give in Outlook in their own calendar. Without it only that stops working; mail doesn't.
+
 OpenDKIM has no settings file of its own. In Rspamd, a file of yours replaces the whole section of that name,
 Flashlight's settings included, so start from a copy of Flashlight's in `/etc/rspamd/local.d/`.
 

@@ -52,6 +52,17 @@ relay_domains = proxy:mysql:/etc/postfix/mysql/relay_domains.cf
 virtual_transport = lmtp:unix:private/dovecot-lmtp
 
 #
+# Answers to invitations
+#
+# A user's answer to an invitation (a letter with a calendar part, method=REPLY) also goes to the calendar server, which
+# marks it in the user's own calendar: an answer given in Outlook before its add-in's first sync never got there. The
+# copy has an address of its own that exists nowhere else; other letters and mail from outside aren't touched
+# (master.cf: cleanup-users, flashlight-calendar). header_checks: your own, if you set them in main.local.cf.
+flashlight_answer_checks = $header_checks
+ regexp:{{/^Content-Type:[[:space:]]*text\/calendar.*method="?REPLY/ BCC answers@calendar.invalid}}
+transport_maps = inline:{answers@calendar.invalid=flashlight-calendar:}
+
+#
 # Queue and message size
 #
 # (mail that can't be delivered is retried for 5 days before it is returned to the sender, Postfix's default)

@@ -788,9 +788,17 @@ if header :mime :anychild :contains "Content-Type" "text/calendar" {
 EOF
 cat > /etc/dovecot/sieve/bin/imip <<'EOF'
 #!/bin/sh
-# Flashlight: hands a delivered letter about a meeting to the CalDAV server ($USER: the mailbox)
+# Flashlight: hands a letter about a meeting to the CalDAV server:
+#   imip                 a delivered one (Dovecot; $USER: the mailbox)
+#   imip sent <address>  a user's answer to an invitation, on its way out (Postfix, master.cf). Ten seconds later: an answer
+#                        given in the webmail or on a phone is in the calendar by then, and nothing is left to do
+path="imip/$USER"
+if [ "$1" = sent ]; then
+  path=imip-sent
+  sleep 10
+fi
 curl -s -o /dev/null -m 20 -H "X-Flashlight-Key: $(cat /etc/dovecot/sieve/imip.key)" -H 'Content-Type: message/rfc822' \
-  --data-binary @- "http://127.0.0.1:8008/dav/imip/$USER"
+  -H "X-Flashlight-Sender: $2" --data-binary @- "http://127.0.0.1:8008/dav/$path"
 exit 0
 EOF
 chmod 755 /etc/dovecot/sieve/bin/imip

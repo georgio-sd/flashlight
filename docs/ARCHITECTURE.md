@@ -456,6 +456,11 @@ If a milter is down, mail still flows, unchecked or unsigned (`milter_default_ac
    selectors tell the two apart (`rspamd/flashlight.lua`). Messages it scores at 15 points or more, or with a virus
    or a blocked attachment, are refused. Outgoing mail never gets a spam header.
 4. OpenDKIM signs it with the domain's key. Postfix delivers it, with TLS when the receiving server offers it.
+5. An answer to an invitation (a calendar part with `method=REPLY`, found by the header check of a Postfix `cleanup`
+   that only ports 587 and 465 use) gets a hidden second recipient, `answers@calendar.invalid`, whose transport is a
+   pipe to the calendar server ("Letters about meetings" in [Calendars and contacts](#calendars-and-contacts)). The pipe
+   always succeeds: a calendar that is down costs the mark in the calendar, not the letter. The address can't be reached
+   from outside.
 
 Webmail sends the same way, logging in to Postfix on the server itself. Mail generated on the server (cron,
 PostfixAdmin, the alerts) is only signed. Undeliverable mail is retried for five days, then returned to the sender.
@@ -539,6 +544,7 @@ flowchart LR
     dav -- "sign-in check (IMAP)" --> dovecot["Dovecot"]
     dav -- "letters to people outside<br/>(587, the user's sign-in)" --> postfix["Postfix"]
     dovecot -- "letters about meetings<br/>(Sieve, /dav/imip)" --> dav
+    postfix -- "users' own answers<br/>(pipe, /dav/imip-sent)" --> dav
 ```
 
 - **Two parts.** The calendar in the webmail is Kolab's calendar plugins for Roundcube (with Flashlight's
@@ -649,8 +655,11 @@ flowchart LR
   this server's Postfix with a sign-in (ESMTPSA) and the envelope sender, which Postfix lets a user give only as
   one of their own addresses, is its `From` and the answering attendee (Dovecot's LMTP `Received` header, written
   above Postfix's). It goes into the organizer's meeting and into the attendees' copies here, the answering one's
-  own among them; an answer already there changes nothing. Colleagues' other letters about meetings aren't needed:
-  the server delivers those meetings itself.
+  own among them; an answer already there changes nothing. A user's own answer to an organizer outside doesn't
+  come back to this server, so Postfix hands it over on its way out (`/dav/imip-sent`), ten seconds later: it goes into
+  the user's own copy, if the sender answers for themselves and the answer isn't there already (the webmail and phones
+  have put it there by then). Colleagues' other letters about meetings aren't needed: the server delivers those
+  meetings itself.
 - **Colleagues.** The webmail's address book "Colleagues" and the programs' read-only CardDAV book
   "Colleagues (*domain*)" list the active mailboxes of the user's own domain, with the names from PostfixAdmin
   and the phone numbers users give themselves (webmail: Settings → Preferences → Phone numbers; table

@@ -2478,6 +2478,70 @@ class FlashlightLetters
         return 'a colleague\'s answer, ' . $result . ($changed ? ', and in ' . $changed . ' attendee cop' . ($changed > 1 ? 'ies' : 'y') : '');
     }
 
+    // A user's own answer to an organizer outside, from the letter on its way out (Postfix hands over each user's
+    // answer, base.sh): taken into the user's copy of the meeting. Outlook answers by letter at once; when its add-in
+    // sees the server's copy only after that, it links the two without comparing the answers, and the user's phone and
+    // webmail went on showing the meeting as unanswered. The sender is the letter's envelope, which Postfix lets a user
+    // give only as one of their own addresses. null: nothing to do (a colleague's meeting: the server takes that answer
+    // when it is delivered; an answer that is there already, from the webmail or a phone; a meeting the server doesn't have).
+    public function sent(string $sender, string $letter): ?string
+    {
+        [$head, $body] = self::split($letter);
+        $ics = self::calendar(self::header($head, 'Content-Type')[0] ?? '', self::header($head, 'Content-Transfer-Encoding')[0] ?? '', $body);
+        try {
+            $reply = $ics !== null ? Sabre\VObject\Reader::read($ics) : null;
+        } catch (Throwable $e) {
+            $reply = null;
+        }
+        if (!$reply || !isset($reply->VEVENT->ATTENDEE) || strtoupper((string) $reply->METHOD) !== 'REPLY'
+            || self::address((string) $reply->VEVENT->ATTENDEE) !== $sender) {
+            return null;
+        }
+        $uid = (string) $reply->VEVENT->UID;
+        $uid = FlashlightMeetings::wrapped_uid($uid) ?? $uid;
+        if (!($stored = $this->stored($sender, $uid)) || self::answered($stored[1], $reply, $sender)) {
+            return null;
+        }
+        [$row, $copy] = $stored;
+        $master = self::master($copy) ?? $copy->VEVENT;
+        $organizer = isset($master->ORGANIZER) ? self::address((string) $master->ORGANIZER) : '';
+        if ($organizer === '' || strrchr($organizer, '@') === strrchr($sender, '@')) {
+            return null;
+        }
+        // (Outlook leaves the organizer out of its answers)
+        if (isset($reply->VEVENT->ORGANIZER) && self::address((string) $reply->VEVENT->ORGANIZER) !== $organizer) {
+            return 'a meeting of another organizer';
+        }
+        if ((int) (string) ($reply->VEVENT->SEQUENCE ?? 0) < (int) (string) ($master->SEQUENCE ?? 0)) {
+            return 'an answer to an older version';
+        }
+        // the user as the meeting writes them (Sabre adds an unknown sender as a new attendee)
+        $attendee = null;
+        foreach ($copy->select('VEVENT') as $event) {
+            foreach ($event->select('ATTENDEE') as $person) {
+                $attendee = self::address((string) $person) === $sender ? (string) $person : $attendee;
+            }
+        }
+        if ($attendee === null) {
+            return 'not an attendee';
+        }
+        foreach ($reply->select('VEVENT') as $event) {
+            $event->UID = $uid;
+        }
+        $message = new Sabre\VObject\ITip\Message();
+        $message->method = 'REPLY';
+        $message->component = 'VEVENT';
+        $message->uid = $uid;
+        $message->sender = $attendee;
+        $message->recipient = (string) $master->ORGANIZER;
+        $message->message = $reply;
+        if (!$updated = (new Sabre\VObject\ITip\Broker())->processMessage($message, $copy)) {
+            return 'not taken';
+        }
+        $this->save($row, $updated);
+        return 'taken into their own calendar: ' . strtolower((string) ($reply->VEVENT->ATTENDEE['PARTSTAT'] ?? '?'));
+    }
+
     // the copy has the answer already: for each occurrence answered (or the series), the same PARTSTAT, in the
     // occurrence's own entry or, without one, in the series
     private static function answered(Sabre\VObject\Document $copy, Sabre\VObject\Component\VCalendar $reply, string $from): bool
@@ -2663,6 +2727,24 @@ if (preg_match('#^/imip/([^/@]+@[^/]+)$#', $_SERVER['PATH_INFO'] ?? '', $m)) {
     @file_put_contents(__DIR__ . '/logs/imip.log', sprintf("%s %s letter from %s to %s: %s\n", date('Y-m-d H:i:s'),
         $method, substr(preg_replace('/[^\x20-\x7e]/', '?', trim($from[1] ?? '-')), 0, 100), $mailbox, $result),
         FILE_APPEND | LOCK_EX);
+    http_response_code(204);
+    exit;
+}
+
+// a user's answer to an invitation on its way out, from Postfix on the server itself (FlashlightLetters::sent)
+if (($_SERVER['PATH_INFO'] ?? '') === '/imip-sent') {
+    if (($_SERVER['SERVER_PORT'] ?? '') !== '8008' || ($_SERVER['REQUEST_METHOD'] ?? '') !== 'POST'
+        || !isset($cfg['imip_key']) || !hash_equals($cfg['imip_key'], (string) ($_SERVER['HTTP_X_FLASHLIGHT_KEY'] ?? ''))) {
+        http_response_code(403);
+        exit;
+    }
+    $sender = strtolower(trim((string) ($_SERVER['HTTP_X_FLASHLIGHT_SENDER'] ?? '')));
+    $result = (new FlashlightLetters($pdo, $calendars, $principals))->sent($sender,
+        (string) file_get_contents('php://input', false, null, 0, 10 * 1024 * 1024));
+    if ($result !== null) {
+        @file_put_contents(__DIR__ . '/logs/imip.log', sprintf("%s REPLY letter sent by %s: %s\n", date('Y-m-d H:i:s'),
+            substr(preg_replace('/[^\x20-\x7e]/', '?', $sender), 0, 100), $result), FILE_APPEND | LOCK_EX);
+    }
     http_response_code(204);
     exit;
 }
