@@ -107,8 +107,10 @@ folder is frozen.
 - Calendar: a group of the company ("Colleagues") the user had once written to was suggested as a person in
   **Participants**, before the group itself. Chosen so, it wasn't turned into its members, and the meeting didn't come
   into their calendars. Now the group is suggested.
-- Calendar guide (docs/CALENDAR.md): what an assistant can do in each program, and how to add a shared calendar on
-  Android and in Outlook.
+- Calendar: the letter to someone outside about a meeting made on an iPhone came from a bare address. It now carries
+  the person's name from PostfixAdmin.
+- Calendar guide (docs/CALENDAR.md): what an assistant can do in each program, how to add a shared calendar on
+  Android and in Outlook, and what to do when someone outside doesn't see a meeting (their spam folder).
 
 ## [1.4] - 2026-12-17
 

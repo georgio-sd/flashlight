@@ -137,6 +137,11 @@ it arrives. The answer letter also stays in your inbox.
 Moving or cancelling the meeting sends them a letter too
 (see [meeting with colleagues](#2-a-meeting-with-colleagues)).
 
+**If the person doesn't see the meeting,** ask them to look in their spam folder and mark your letter **Not spam**:
+Google Calendar takes no notice of a letter that lies there, be it an invitation, a change or an answer. Also, Google
+Calendar adds meetings by itself only from people its user already deals with. From anyone else the meeting waits in
+the letter until they answer it there with **Yes**, **No** or **Maybe**.
+
 ### 5. An invitation from someone outside
 
 **What it gives:** an invitation from a person you know appears in your calendar by itself, waiting for your
@@ -523,6 +528,10 @@ buttons (**Update the participant's status**, **Accept** and others).
 with them. Letters you send from a phone or another mail program don't count: add the person to your contacts.
 
 A change or cancellation of one occurrence of a repeating meeting stays a letter too.
+
+**In their spam folder:** a letter of yours that the other mail service took for spam doesn't reach the person's
+calendar (see [A meeting with people outside](#4-a-meeting-with-people-outside)). The same holds for your answer: the
+organizer goes on seeing you as not answered until they mark the letter **Not spam**.
 
 The administrator can switch both off (see [Part 5](#switching-letters-into-the-calendar-off)).
 

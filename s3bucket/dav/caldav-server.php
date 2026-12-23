@@ -164,6 +164,7 @@ class FlashlightImip
 {
     public static ?array $login = null;
     public static ?PDO $pdo = null;
+    public static ?FlashlightNames $names = null;
 
     // Outlook's meetings: CalDav Synchronizer gives them Outlook's meeting ID as the UID
     private const OUTLOOK_UID = '040000008200E00074C5B7101A82E008';
@@ -200,7 +201,11 @@ class FlashlightImip
         }
         $text .= 'Organizer: ' . ($event && isset($event->ORGANIZER) ? substr((string) $event->ORGANIZER, 7) : $from) . "\r\n";
         $boundary = 'flashlight-' . bin2hex(random_bytes(12));
+        // the sender's name: as the program wrote it, else from PostfixAdmin (an iPhone writes none, or the address)
         $name = trim((string) $message->senderName);
+        if ($name === '' || strcasecmp($name, $from) === 0) {
+            $name = self::$names?->person($from) ?? '';
+        }
         $name = $name === '' ? '' : (preg_match('/[^\x20-\x7e]/', $name) ? self::header($name)
             : '"' . addcslashes($name, '"\\') . '"') . ' ';
         $headers = [
@@ -2637,6 +2642,7 @@ $server->addPlugin(new Sabre\CardDAV\Plugin());
 $server->addPlugin(new FlashlightSchedule($names, $calendars));
 // people the server couldn't deliver to get a letter (FlashlightImip)
 FlashlightImip::$pdo = $pdo;
+FlashlightImip::$names = $names;
 $server->on('schedule', [FlashlightImip::class, 'schedule'], 120);
 // the organizer's changes in programs that don't keep up with the answers (FlashlightMeetings): after the sign-in
 // and the access check (10, 20), and before Sabre sends a change (100) or delivers an answer (100)
