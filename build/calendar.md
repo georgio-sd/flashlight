@@ -8,12 +8,12 @@ too), so use a temporary EC2 instance, or a stand's server as a normal user:
 the script writes only to the folder it is given (the build changes nothing else there, except git, which is
 installed for it and removed after).
 
-Current build `fl20`, built 2026-12-22 on AlmaLinux 10.3 with PHP 8.3.38 and Composer 2.11.3:
+Current build `fl21`, built 2026-12-22 on AlmaLinux 10.3 with PHP 8.3.38 and Composer 2.11.3:
 
 | Package | Contents | SHA-256 |
 |---|---|---|
-| `roundcube-kolab-calendar-3.6.1-fl20.tar.gz` | Kolab's plugins calendar, libcalendaring and libkolab at release 3.6.1 (commit `ca804db0`) with our patches; their libraries in `libkolab/vendor/`, with libphonenumber for the phone numbers of the "Colleagues" address book (Roundcube loads them all); the compiled Elastic styles | `c653ccf7e26f3d8c1d7b74316fea8d48b45516f10482aa9c8dec37b7df0167b0` |
-| `sabredav-4.7.1-fl20.tar.gz` | `vendor/` of the CalDAV server: SabreDAV 4.7.1 and its libraries | `630689d3ced3b578a07c56c3151ae0703f5438815f3f737757255af01689b5c8` |
+| `roundcube-kolab-calendar-3.6.1-fl21.tar.gz` | Kolab's plugins calendar, libcalendaring and libkolab at release 3.6.1 (commit `ca804db0`) with our patches; their libraries in `libkolab/vendor/`, with libphonenumber for the phone numbers of the "Colleagues" address book (Roundcube loads them all); the compiled Elastic styles | `56b81dafc5f8f6ed016b4df03c8f7762ab7989a7db57fef19f16270452349a27` |
+| `sabredav-4.7.1-fl21.tar.gz` | `vendor/` of the CalDAV server: SabreDAV 4.7.1 and its libraries | `630689d3ced3b578a07c56c3151ae0703f5438815f3f737757255af01689b5c8` |
 
 Published in `packages/` of the release folder (`s3://flashlight-mail-server/vX.Y/packages/`). A rebuild from the
 same files gives the same archives (fixed owners, order and times), so the checksums show that a package is the
@@ -143,6 +143,13 @@ one this folder describes.
   - `26-closed-events.patch`: an event the user sees only as "Busy" (the owner's private one, in a calendar the user
     may change; the server marks it `X-FLASHLIGHT-BUSY`) had **Edit** and **Delete** in its dialog, and the server
     refused the change ("Failed to save changes"). It can only be looked at now.
+  - `27-split-series.patch`: "this and all later occurrences" of a series with deleted (`EXDATE`) or changed
+    occurrences. Kolab lost them on the way: moved to another time, the old series' deleted occurrences came back;
+    with another change (the title), the later deleted ones came back and the new series got a copy of every changed
+    one, the earlier ones too. And the deleted ones were left out when the occurrences for the new series' `COUNT` were
+    counted, which counts them (RFC 5545), so the series got a day too long. Now the earlier ones stay in the old
+    series, and the later ones go to the new one (moved to another time, it takes the deleted ones along; the changed
+    ones take the new time).
 - `kolab/`: the plugins' libraries: sabre/vobject 4.5.9 and PEAR HTTP_Request2 2.7.0 (with their dependencies),
   and Flashlight's own: libphonenumber-for-php-lite 9.0.46 (Google's phone number rules, for the phone numbers
   users give for the "Colleagues" address book; with symfony/polyfill-mbstring).
@@ -187,7 +194,7 @@ Upload them to `s3://flashlight-mail-server/vX.Y/packages/` and update their nam
 - **Roundcube**: when the release takes a newer Roundcube package, set `RC_TAR`, `RC_URL` and `RC_SHA256` in
   `build.sh` and rebuild: the styles are compiled against Roundcube's own sources.
 
-Raise `BUILD` (`fl20`, ...) for a rebuild of the same versions with other patches or libraries. Test a fresh
+Raise `BUILD` (`fl21`, ...) for a rebuild of the same versions with other patches or libraries. Test a fresh
 install and an instance replacement with the new packages: webmail calendar, a phone or Thunderbird over CalDAV,
 an invitation, sharing a calendar, a phone number in Settings > Preferences > Phone numbers, a colleague's busy
 times (search, switch on, remove from list) and a calendar's "Count in my busy time".

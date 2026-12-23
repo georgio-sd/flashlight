@@ -1,0 +1,122 @@
+diff --git a/plugins/calendar/drivers/caldav/caldav_driver.php b/plugins/calendar/drivers/caldav/caldav_driver.php
+index c6a38f38..8e23c8e3 100644
+--- a/plugins/calendar/drivers/caldav/caldav_driver.php
++++ b/plugins/calendar/drivers/caldav/caldav_driver.php
+@@ -801,6 +801,9 @@ class caldav_driver extends kolab_driver
+      */
+     protected function get_recurrence_count($event, $dtstart)
+     {
++        // the rule's COUNT counts deleted occurrences too (Flashlight: a series split after one got a day too long)
++        unset($event['recurrence']['EXDATE']);
++
+         // use libkolab to compute recurring events
+         $recurrence = libcalendaring::get_recurrence($event);
+ 
+diff --git a/plugins/calendar/drivers/kolab/kolab_driver.php b/plugins/calendar/drivers/kolab/kolab_driver.php
+index dd19f0b2..610a7a06 100644
+--- a/plugins/calendar/drivers/kolab/kolab_driver.php
++++ b/plugins/calendar/drivers/kolab/kolab_driver.php
+@@ -1137,39 +1137,46 @@ class kolab_driver extends calendar_driver
+                 // copy attachment metadata to new event
+                 $event = self::from_rcube_event($event, $master);
+ 
+-                // remove recurrence exceptions on re-scheduling
+-                if ($reschedule) {
+-                    unset($event['recurrence']['EXCEPTIONS'], $event['exceptions'], $master['recurrence']['EXDATE']);
+-                } else {
+-                    if (isset($event['recurrence']['EXCEPTIONS']) && is_array($event['recurrence']['EXCEPTIONS'])) {
+-                        // only keep relevant exceptions
+-                        $event['recurrence']['EXCEPTIONS'] = array_filter(
+-                            $event['recurrence']['EXCEPTIONS'],
+-                            function ($exception) use ($event) {
+-                                return $exception['start'] > $event['start'];
+-                            }
+-                        );
+-
+-                        // set link to top-level exceptions
+-                        $event['exceptions'] = &$event['recurrence']['EXCEPTIONS'];
++                // The deleted and the changed occurrences after this one go to the new series, the earlier ones stay in the
++                // old one (Flashlight; Kolab lost them there, or put all of them here). Moved to another time, the new
++                // series keeps its deleted ones; the changed ones take the new time.
++                $from   = $old['recurrence_date'] ?? $old['start'];
++                $format = !empty($old['allday']) ? 'Ymd' : 'YmdHi';
++                $later  = function ($date) use ($from, $old) {
++                    return !empty($old['allday']) ? $date->format('Ymd') > $from->format('Ymd') : $date > $from;
++                };
++                $place  = function ($exception) {
++                    return $exception['recurrence_date'] ?? $exception['start'];
++                };
++
++                if (empty($with_exceptions)) {
++                    unset($event['recurrence']['EXDATE'], $event['recurrence']['EXCEPTIONS'], $event['exceptions']);
++
++                    $shift = $from->diff($event['start']);
++                    foreach ((array) ($master['recurrence']['EXDATE'] ?? []) as $exdate) {
++                        if ($later($exdate)) {
++                            $exdate = clone $exdate;
++                            $event['recurrence']['EXDATE'][] = $exdate->add($shift);
++                        }
+                     }
+ 
+-                    if (isset($event['recurrence']['EXDATE']) && is_array($event['recurrence']['EXDATE'])) {
+-                        $event['recurrence']['EXDATE'] = array_filter(
+-                            $event['recurrence']['EXDATE'],
+-                            function ($exdate) use ($event) {
+-                                return $exdate > $event['start'];
++                    if (!$reschedule && $from->format($format) == $event['start']->format($format)) {
++                        foreach ((array) ($master['recurrence']['EXCEPTIONS'] ?? []) as $exception) {
++                            if ($later($place($exception))) {
++                                $exception['uid'] = $event['uid'];
++                                $event['recurrence']['EXCEPTIONS'][] = $exception;
+                             }
+-                        );
++                        }
++                        if (!empty($event['recurrence']['EXCEPTIONS'])) {
++                            $event['exceptions'] = &$event['recurrence']['EXCEPTIONS'];
++                        }
+                     }
+                 }
+ 
+                 // compute remaining occurrences
+                 if (!empty($event['recurrence']['COUNT'])) {
+-                    if (empty($old['_count'])) {
+-                        $old['_count'] = $this->get_recurrence_count($master, $old['start']);
+-                    }
+-                    $event['recurrence']['COUNT'] -= intval($old['_count']);
++                    // (not the event's "_count": it leaves out the deleted occurrences, which COUNT counts; Flashlight)
++                    $event['recurrence']['COUNT'] -= $this->get_recurrence_count($master, $from);
+                 }
+ 
+                 // remove fixed weekday when date changed
+@@ -1183,16 +1190,16 @@ class kolab_driver extends calendar_driver
+                 }
+ 
+                 // set until-date on master event
+-                $master['recurrence']['UNTIL'] = clone $old['start'];
++                $master['recurrence']['UNTIL'] = clone $from;
+                 $master['recurrence']['UNTIL']->sub(new DateInterval('P1D'));
+                 unset($master['recurrence']['COUNT']);
+ 
+-                // remove all exceptions after $event['start']
++                // remove all exceptions from this occurrence on
+                 if (isset($master['recurrence']['EXCEPTIONS']) && is_array($master['recurrence']['EXCEPTIONS'])) {
+                     $master['recurrence']['EXCEPTIONS'] = array_filter(
+                         $master['recurrence']['EXCEPTIONS'],
+-                        function ($exception) use ($event) {
+-                            return $exception['start'] < $event['start'];
++                        function ($exception) use ($later, $place, $from) {
++                            return !$later($place($exception)) && $place($exception)->format('Ymd') != $from->format('Ymd');
+                         }
+                     );
+                     // set link to top-level exceptions
+@@ -1202,8 +1209,8 @@ class kolab_driver extends calendar_driver
+                 if (isset($master['recurrence']['EXDATE']) && is_array($master['recurrence']['EXDATE'])) {
+                     $master['recurrence']['EXDATE'] = array_filter(
+                         $master['recurrence']['EXDATE'],
+-                        function ($exdate) use ($event) {
+-                            return $exdate < $event['start'];
++                        function ($exdate) use ($later) {
++                            return !$later($exdate);
+                         }
+                     );
+                 }

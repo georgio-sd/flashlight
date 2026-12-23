@@ -93,6 +93,13 @@ folder is frozen.
   owner's private events (shown as "Busy"), then failed to save. Such an event can only be looked at now.
 - Calendar with Outlook (CalDav Synchronizer): when an assistant moved a manager's meeting in Outlook, the manager
   appeared among the participants of their own meeting, waiting for an answer.
+- Calendar: moving or deleting "this and all later" occurrences of a repeating meeting, or ending it earlier, set the
+  answers for the unchanged ones back to "waiting" too. Now they stay.
+- Calendar: a deleted occurrence of a repeating event came back when the whole series was moved to another time in the
+  webmail or on an Android phone, on most devices. It stays deleted now. (An iPhone and Outlook drop such exceptions
+  themselves when they move a series.)
+- Calendar: when "this and all later" occurrences were changed in the webmail, in a series with deleted or moved ones,
+  deleted ones came back, moved ones could show twice, and the series got one more at its end.
 - Calendar guide (docs/CALENDAR.md): what an assistant can do in each program, and how to add a shared calendar on
   Android and in Outlook.
 

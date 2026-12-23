@@ -305,7 +305,9 @@ class FlashlightImip
 //   made; an answer to such an older version is taken, with the other attendees' answers as on the server.
 // - A change of a meeting's time or repetition sets the attendees' answers back to "waiting" (the webmail and
 //   Apple's programs do it themselves, Android's calendar doesn't): they answer again for the new time. Taking
-//   single occurrences out (EXDATE) is no new time.
+//   single occurrences out (EXDATE) is no new time, nor is ending a series earlier: the ones left are as they were.
+// - A series moved to another time keeps its deleted occurrences deleted: the webmail and Google Calendar leave them
+//   (EXDATE) at the old time, where they match nothing, so most programs would show them again.
 // - Otherwise an attendee's answer on the server stays where the organizer's program saves none ("waiting"):
 //   Outlook knows only the answers that came by letter, and when it takes one it saves the meeting with the
 //   phones' answers as "waiting". It also counts the SEQUENCE up then; when nothing but answers changed, the
@@ -666,7 +668,7 @@ class FlashlightMeetings
         $owner = strtolower(substr(FlashlightSchedule::owner($this->server->tree->getNodeForPath($calendarPath), $this->names),
             strlen('principals/')));
         $old = Sabre\VObject\Reader::read($this->server->tree->getNodeForPath($path)->get());
-        $reset = $kept = $left = [];
+        $reset = $kept = $left = $moved = [];
         $same_sequence = false;
         // an attendee's copy of someone else's meeting: only the attendee's own part is taken from the program
         $organizer = isset($old->VEVENT->ORGANIZER) ? self::address($old->VEVENT->ORGANIZER) : '';
@@ -679,10 +681,13 @@ class FlashlightMeetings
             }
         }
         foreach ($attending ? [] : $vCal->select('VEVENT') as $event) {
+            if (($was = self::same($old, $event)) && $dates = self::move_exdates($was, $event)) {
+                $moved = array_merge($moved, $dates);
+            }
             if (!isset($event->ORGANIZER) || self::address($event->ORGANIZER) !== $owner || !$was = self::same($old, $event)) {
                 continue;
             }
-            if (self::when($event) !== self::when($was)) {
+            if (self::rescheduled($was, $event)) {
                 foreach ($event->select('ATTENDEE') as $attendee) {
                     if (self::address($attendee) !== $owner && strtoupper((string) ($attendee['PARTSTAT'] ?? 'NEEDS-ACTION')) !== 'NEEDS-ACTION') {
                         $attendee['PARTSTAT'] = 'NEEDS-ACTION';
@@ -724,15 +729,16 @@ class FlashlightMeetings
             }
         }
         $old->destroy();
-        if ($reset || $kept || $left || $attending || $same_sequence) {
+        if ($reset || $kept || $left || $moved || $attending || $same_sequence) {
             $modified = true;
         }
-        if ($reset || $kept || $left || $merge || $same_sequence) {
+        if ($reset || $kept || $left || $moved || $merge || $same_sequence) {
             $summary = preg_replace('/[^\x20-\x7e]/', '?', substr((string) ($vCal->VEVENT->SUMMARY ?? ''), 0, 60));
             $what = array_filter([$merge ? ($attending ? 'answer to an older version taken' : 'change to an older version taken') : '',
                 $kept ? 'answers kept: ' . implode(', ', array_unique($kept)) : '',
                 $left ? "the organizer's part kept, not the program's: " . implode(', ', array_unique($left)) : '',
                 $reset ? 'new time, answers back to waiting: ' . implode(', ', array_unique($reset)) : '',
+                $moved ? 'deleted occurrences moved with the series: ' . implode(', ', $moved) : '',
                 $same_sequence ? 'only answers changed: SEQUENCE kept' : '']);
             @file_put_contents(__DIR__ . '/logs/meetings.log', sprintf("%s %s by %s: %s\n", date('Y-m-d H:i:s'),
                 $summary, FlashlightImip::$login[0] ?? '-', implode('; ', $what)), FILE_APPEND | LOCK_EX);
@@ -1085,11 +1091,94 @@ class FlashlightMeetings
         return null;
     }
 
-    // an event's time and repetition, compared as moments (a program may write the same time another way)
-    private static function when(Sabre\VObject\Component $event): string
+    // the attendees have to answer again: an occurrence has another time than before, or there are new ones. A series
+    // that only ends earlier ("this and all later ones" moved or deleted, fewer times) asks nobody again.
+    private static function rescheduled(Sabre\VObject\Component $was, Sabre\VObject\Component $event): bool
+    {
+        [$old, $new] = [self::when($was), self::when($event)];
+        if ($old === $new) {
+            return false;
+        }
+        if (!isset($was->RRULE, $was->DTSTART) || $old[0] !== $new[0] || array_diff($new[2], $old[2])) {
+            return true;
+        }
+        $rest = fn(array $rule) => array_diff_key($rule, ['COUNT' => 1, 'UNTIL' => 1]);
+        if (!isset($event->RRULE)) {
+            return false;                                      // the first occurrence only is left
+        }
+        if ($rest($old[1]) !== $rest($new[1])) {
+            return true;
+        }
+        // an occurrence after the old series' last one?
+        $start = $was->DTSTART->getDateTime();
+        if (isset($old[1]['COUNT'])) {
+            $end = $start;
+            for ($i = new Sabre\VObject\Recur\RRuleIterator($was->RRULE->getParts(), $start), $n = 0; $i->valid() && $n < 5000; $i->next(), $n++) {
+                $end = $i->current();
+            }
+        } elseif (isset($old[1]['UNTIL'])) {
+            $end = Sabre\VObject\DateTimeParser::parse($old[1]['UNTIL'], $start->getTimezone());
+        } else {
+            return false;                                      // it had no end
+        }
+        $i = new Sabre\VObject\Recur\RRuleIterator($event->RRULE->getParts(), $event->DTSTART->getDateTime());
+        $i->fastForward($end->modify('+1 second'));
+        return $i->valid();
+    }
+
+    // The deleted occurrences (EXDATE) of a series moved to another time: those left at the old time go along. Returns
+    // the days moved.
+    private static function move_exdates(Sabre\VObject\Component $was, Sabre\VObject\Component $event): array
+    {
+        if (!isset($was->RRULE, $was->DTSTART, $was->EXDATE, $event->RRULE, $event->DTSTART, $event->EXDATE)
+            || $was->DTSTART->hasTime() !== $event->DTSTART->hasTime()) {
+            return [];
+        }
+        [$from, $to] = [$was->DTSTART->getDateTime(), $event->DTSTART->getDateTime()];
+        $wall = fn(DateTimeInterface $d) => new DateTimeImmutable($d->format('Y-m-d H:i:s'), new DateTimeZone('UTC'));
+        $shift = $wall($to)->getTimestamp() - $wall($from)->getTimestamp();
+        $occurs = function (Sabre\VObject\Component $series, DateTimeInterface $start, DateTimeInterface $date): bool {
+            $i = new Sabre\VObject\Recur\RRuleIterator($series->RRULE->getParts(), $start);
+            $i->fastForward($date);
+            return $i->valid() && $i->current()->getTimestamp() === $date->getTimestamp();
+        };
+        $moved = [];
+        foreach ($shift === 0 ? [] : $event->select('EXDATE') as $property) {
+            $dates = $property->getDateTimes($to->getTimezone());
+            $changed = false;
+            foreach ($dates as &$date) {
+                $new = $wall($date->setTimezone($from->getTimezone()))->modify(sprintf('%+d seconds', $shift));
+                $new = new DateTimeImmutable($new->format('Y-m-d H:i:s'), $to->getTimezone());
+                if ($occurs($was, $from, $date) && !$occurs($event, $to, $date) && $occurs($event, $to, $new)) {
+                    $moved[] = $date->setTimezone($from->getTimezone())->format('Y-m-d');
+                    $date = $new;
+                    $changed = true;
+                }
+            }
+            unset($date);
+            if ($changed) {
+                // written as the series' start is (its time zone is described in the event); any other as UTC
+                $zone = (string) ($event->DTSTART['TZID'] ?? '');
+                $start = (string) $event->DTSTART;
+                $format = $event->DTSTART->hasTime() ? 'Ymd\THis' : 'Ymd';
+                $utc = $event->DTSTART->hasTime() && $zone === '' && str_ends_with($start, 'Z');
+                unset($property['TZID']);
+                if ($zone !== '') {
+                    $property['TZID'] = $zone;
+                }
+                $property->setParts(array_map(fn($d) => $utc ? $d->setTimezone(new DateTimeZone('UTC'))->format($format . '\Z')
+                    : $d->setTimezone($to->getTimezone())->format($format), $dates));
+            }
+        }
+        return $moved;
+    }
+
+    // An event's time and repetition: [start and length, the rule, the dates added], compared as moments (a program may
+    // write the same time another way, or a rule with what is meant anyway)
+    private static function when(Sabre\VObject\Component $event): array
     {
         if (!isset($event->DTSTART)) {
-            return '';
+            return [[], [], []];
         }
         $start = $event->DTSTART->getDateTime();
         if (isset($event->DTEND)) {
@@ -1100,6 +1189,13 @@ class FlashlightMeetings
             $end = $event->DTSTART->hasTime() ? $start : $start->modify('+1 day');
         }
         $rule = isset($event->RRULE) ? $event->RRULE->getParts() : [];
+        $rule = array_map(fn($part) => is_array($part) ? implode(',', $part) : (string) $part, $rule);
+        if (($rule['INTERVAL'] ?? '') === '1') {
+            unset($rule['INTERVAL']);
+        }
+        if (!isset($rule['INTERVAL'])) {
+            unset($rule['WKST']);                              // counts only for "every 2 weeks" and the like
+        }
         ksort($rule);
         // occurrences taken out (EXDATE) don't count: the others keep their time, so the answers stay
         $dates = [];
@@ -1109,7 +1205,7 @@ class FlashlightMeetings
             }
         }
         sort($dates);
-        return json_encode([$start->getTimestamp(), $event->DTSTART->hasTime(), $end->getTimestamp(), $rule, $dates]);
+        return [[$start->getTimestamp(), $event->DTSTART->hasTime(), $end->getTimestamp()], $rule, $dates];
     }
 }
 

@@ -588,10 +588,14 @@ flowchart LR
   and in the other attendees' copies, which differs from the series only in the answers (the people compared by
   address: programs write them with other parameters). A new time or repetition sets the attendees' answers back
   to "waiting" (the webmail and Apple's programs do it themselves, Android's calendar doesn't); occurrences taken
-  out (`EXDATE`) don't. Otherwise an organizer's save keeps the attendees' answers on the server where the program
-  has none: Outlook knows only the answers that came by letter, saves the others as "waiting" and counts the
-  `SEQUENCE` up; when nothing but answers changed, the `SEQUENCE` stays, so the attendees' copies differ only in
-  answers and a phone's answer to the version before is still taken.
+  out (`EXDATE`) don't, nor does a series that only ends earlier ("this and all later ones" moved or deleted, fewer
+  times): the ones left are as they were. When a series moves to another time, the server moves its `EXDATE`s along:
+  the webmail and Google Calendar leave them at the old time, where they match nothing, and most programs would show
+  the deleted occurrences again (iOS and Outlook drop them themselves: there they do come back). Otherwise an
+  organizer's save keeps the attendees' answers on the server where the program has none: Outlook knows only the
+  answers that came by letter, saves the others as "waiting" and counts the `SEQUENCE` up; when nothing
+  but answers changed, the `SEQUENCE` stays, so the attendees' copies differ only in answers and a phone's answer to
+  the version before is still taken.
   An attendee's copy of a meeting stays the organizer's version: from a program that saves it, the server takes
   only the attendee's own part (RFC 6638 3.2.2.1: their answer, alarms, free/busy, declined occurrences, a
   delegation, the programs' `X-` properties) and keeps the rest (the time, the other attendees and their answers,

@@ -98,13 +98,13 @@ class domain_directory extends rcube_plugin
             [$mobile] = domain_directory_phone::parse(
                 (string) rcube_utils::get_input_string('_phone_mobile', rcube_utils::INPUT_POST), $region, false);
         } catch (InvalidArgumentException $e) {
-            return ['abort' => true, 'message' => 'Mobile phone: ' . $e->getMessage()] + $p;
+            return ['abort' => true, 'result' => false, 'message' => 'Mobile phone: ' . $e->getMessage()] + $p;
         }
         try {
             [$work, $work_ext] = domain_directory_phone::parse(
                 (string) rcube_utils::get_input_string('_phone_work', rcube_utils::INPUT_POST), $region, true);
         } catch (InvalidArgumentException $e) {
-            return ['abort' => true, 'message' => 'Work phone: ' . $e->getMessage()] + $p;
+            return ['abort' => true, 'result' => false, 'message' => 'Work phone: ' . $e->getMessage()] + $p;
         }
         $rcmail = rcmail::get_instance();
         $user_id = $rcmail->user->ID;
@@ -116,7 +116,7 @@ class domain_directory extends rcube_plugin
                 $user_id, $work, $work_ext, $mobile);
         }
         if ($rcmail->db->is_error()) {
-            return ['abort' => true] + $p;
+            return ['abort' => true, 'result' => false] + $p;
         }
         $p['prefs'] = [];
         return $p;
