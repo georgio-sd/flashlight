@@ -1455,6 +1455,12 @@ class FlashlightSchedule extends Sabre\CalDAV\Schedule\Plugin
         $address = fn($person) => strtolower(preg_replace('/^mailto:/i', '', trim((string) $person)));
         $listed = null;
         foreach ($vCal->select('VEVENT') as $event) {
+            // an invitation Outlook saved from its letter is kept under the organizer's own UID, not Outlook's one with
+            // that UID inside: the organizer's changes are looked for by it (and would make a second event)
+            if (($uid = FlashlightMeetings::wrapped_uid((string) $event->UID)) !== null) {
+                $event->UID = $uid;
+                $modified = true;
+            }
             foreach (isset($event->ORGANIZER) && $address($event->ORGANIZER) === $owner ? $event->select('ATTENDEE') : [] as $attendee) {
                 if ($address($attendee) !== $owner || !in_array(strtoupper((string) ($attendee['PARTSTAT'] ?? '')), ['', 'NEEDS-ACTION'], true)) {
                     continue;

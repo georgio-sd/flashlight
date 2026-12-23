@@ -114,6 +114,9 @@ folder is frozen.
 - Calendar with Outlook (CalDav Synchronizer): when a meeting made in the webmail, or changed on an Android phone, was
   then changed in Outlook, people outside got Outlook's letter and then a false cancellation from the server. And a
   reminder added on an Android phone sent them the invitation once more. Neither happens now.
+- Calendar with Outlook (CalDav Synchronizer): when someone outside moved a meeting whose invitation Outlook had saved
+  from the letter, it showed twice in the webmail and on phones, at the old time and at the new one, and its
+  cancellation wasn't taken. The change now goes into the same meeting.
 - Calendar guide (docs/CALENDAR.md): what an assistant can do in each program, how to add a shared calendar on
   Android and in Outlook, and what to do when someone outside doesn't see a meeting (their spam folder).
 
