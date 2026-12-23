@@ -36,6 +36,10 @@ folder is frozen.
   messages can no longer crash or stall it; SPF checks no longer fail for a while on some short DNS answers; fewer
   false hidden-text marks on newsletters. A message that stalls the filter twice within an hour is refused for a
   day with a temporary error (Rspamd's new protection).
+- Limits on outgoing mail: mail to colleagues (the sender's own mail domain) is counted apart, 200 messages an hour
+  and 1000 a day, so an invitation to a large meeting no longer stops at the 30th participant. Mail to the outside
+  keeps its 30 an hour and 300 a day. If you have limits of your own in `override.d/ratelimit.conf`, they stay as they
+  are, for all mail together; docs/INSTALL.md says how to get the separate ones.
 - amazon-efs-utils 4.0.2 (mounts the mail storage): the current release of the EFS client. Its fixes are for ways of
   mounting that Flashlight doesn't use.
 - libphonenumber 9.0.46 (the rules for phone numbers in the webmail's settings): new number ranges in Austria,

@@ -67,8 +67,8 @@ mail to other domains will be relayed only for our own users after they log in; 
 mail it receives from one outside server to another.
 
 Sending will be limited and protected: users will have to log in (ports 587 and 465, TLS only) and will be
-able to send only as their own addresses, at most 30 messages an hour, 300 a day and 20 recipients per
-message; a mailbox over the limits will be reported to the administrator as possibly compromised. All
+able to send only as their own addresses, at most 30 messages an hour and 300 a day to other domains, and 20
+recipients per message; a mailbox over the limits will be reported to the administrator as possibly compromised. All
 outgoing mail will be signed with DKIM, our domains will publish SPF (-all) and DMARC (p=reject) records, and
 a spam filter (Rspamd) will check incoming and outgoing mail. We will set the reverse DNS of the server's
 Elastic IP ourselves, to mail.[MAIN DOMAIN], the name the server uses in SMTP and which resolves back to the
@@ -931,13 +931,21 @@ spam in bulk before you notice:
 
 | Limit | Default | Over the limit |
 |---|---|---|
-| Messages per user, hourly | 30 in a row, then 30 an hour | The message is refused for now ("try again later") |
-| Messages per user, daily | 300 in a row, then 300 a day | The same |
+| Messages per user to the outside, hourly | 30 in a row, then 30 an hour | The message is refused for now ("try again later") |
+| Messages per user to the outside, daily | 300 in a row, then 300 a day | The same |
+| Messages per user to colleagues, hourly | 200 in a row, then 200 an hour | The same |
+| Messages per user to colleagues, daily | 1000 in a row, then 1000 a day | The same |
 | Recipients of one message | 20 | The extra recipients are refused |
 
 Each limit is an allowance that refills at a steady pace: a user who hasn't sent anything for a while can send
-30 messages in a row, and after that one more every two minutes (30 an hour). So the most a mailbox can send is
-about 60 messages in its first hour and 600 in its first day, then 30 an hour and 300 a day.
+30 messages in a row, and after that one more every two minutes (30 an hour). So the most a mailbox can send to the
+outside is about 60 messages in its first hour and 600 in its first day, then 30 an hour and 300 a day.
+
+**Mail to colleagues is counted apart,** with larger limits: a message whose recipients are all in the sender's own
+mail domain. It doesn't use up the allowance for the outside, nor the other way round. A message with even one
+recipient elsewhere counts as mail to the outside, also when that is another domain of the same server. The webmail
+sends the invitations to a meeting as a letter to each participant, so a meeting with 40 colleagues is 40 messages to
+colleagues.
 
 A user also can send only as their own address or as an alias that delivers to their mailbox.
 
@@ -956,21 +964,37 @@ sudo cp /etc/rspamd/local.d/ratelimit.conf /mnt/mailserver/etc/rspamd/override.d
 sudo nano /mnt/mailserver/etc/rspamd/override.d/ratelimit.conf
 ```
 
-Change the numbers in both places of a line: `burst` is how many messages can go at once, `rate` how fast
-the allowance comes back. For 60 an hour and 600 a day:
+The file has four limits: `user_hour` and `user_day` for mail to the outside, `inside_hour` and `inside_day` for mail
+to colleagues. Change the numbers in both places of a line: `burst` is how many messages can go at once, `rate` how
+fast the allowance comes back. For 60 an hour and 600 a day to the outside, and 500 an hour and 2000 a day to
+colleagues:
 
 ```
 rates {
+  # to people outside the user's mail domain
   user_hour {
-    selector = "user.lower";
+    selector = "user_outside";
     bucket = { burst = 60; rate = "60 / 1h"; skip_recipients = true; }
   }
   user_day {
-    selector = "user.lower";
+    selector = "user_outside";
     bucket = { burst = 600; rate = "600 / 1d"; skip_recipients = true; }
+  }
+  # to colleagues only (the user's own mail domain)
+  inside_hour {
+    selector = "user_inside";
+    bucket = { burst = 500; rate = "500 / 1h"; skip_recipients = true; }
+  }
+  inside_day {
+    selector = "user_inside";
+    bucket = { burst = 2000; rate = "2000 / 1d"; skip_recipients = true; }
   }
 }
 ```
+
+Keep all four: the file replaces Flashlight's, so a limit you leave out is no limit at all. A file of your own from
+before Flashlight 1.5, with `selector = "user.lower"`, keeps working: it counts all mail together. For the separate
+limits, start again from a copy.
 
 Then check and apply it:
 

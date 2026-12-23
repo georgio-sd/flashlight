@@ -86,6 +86,11 @@ delegated the meeting, and gets a letter. The person you chose gets an invitatio
 calendar (the server puts into calendars only the organizer's own invitations): when they answer the letter, the
 meeting goes into their calendar, and the organizer sees them with their answer.
 
+**A large meeting:** each participant gets a letter of their own, and a user may send 30 letters an hour to people
+outside. With more of them, the last letters aren't sent, and the webmail says "Failed to send notifications to event
+participants". Letters to colleagues have a limit of their own, 200 an hour, and the meeting is in their calendars
+anyway. The administrator can change both ([Limits on outgoing mail](INSTALL.md#limits-on-outgoing-mail)).
+
 **Moving or cancelling:** drag the meeting to the new time, or open it and click **Delete**. The webmail asks
 whether to notify the participants. A new time sets everyone's answer back to "waiting": they confirm the new
 time.

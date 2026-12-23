@@ -451,8 +451,10 @@ If a milter is down, mail still flows, unchecked or unsigned (`milter_default_ac
    change it: [Limits on outgoing mail](INSTALL.md#limits-on-outgoing-mail)).
 3. Rspamd counts the user's messages: each user has an allowance of 30 messages that refills at 30 an hour, and
    one of 300 that refills at 300 a day (so at most about 60 in the first hour and 600 in the first day); over
-   either, the message is refused for now. Messages it scores at 15 points or more, or with a virus or a blocked
-   attachment, are refused. Outgoing mail never gets a spam header.
+   either, the message is refused for now. Mail to the user's own mail domain only is counted apart, with 200 an
+   hour and 1000 a day (the webmail sends the letters about a meeting one per participant); Flashlight's own Rspamd
+   selectors tell the two apart (`rspamd/flashlight.lua`). Messages it scores at 15 points or more, or with a virus
+   or a blocked attachment, are refused. Outgoing mail never gets a spam header.
 4. OpenDKIM signs it with the domain's key. Postfix delivers it, with TLS when the receiving server offers it.
 
 Webmail sends the same way, logging in to Postfix on the server itself. Mail generated on the server (cron,

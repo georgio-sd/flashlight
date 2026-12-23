@@ -65,7 +65,7 @@ mail from your whole server."
 mailbox is misused. If the user can't explain it, change the password in PostfixAdmin."
   fi
   counts=""
-  [ "$limit" -gt 0 ] && counts="$counts  - over the sending limits (30 messages an hour, 300 a day by default): $limit times"$'\n'
+  [ "$limit" -gt 0 ] && counts="$counts  - over the sending limits (by default 30 messages an hour and 300 a day to the outside, 200 and 1000 to colleagues): $limit times"$'\n'
   [ "$refused" -gt 0 ] && counts="$counts  - as spam, a virus or a blocked attachment: $refused times"$'\n'
   /usr/sbin/sendmail -t -f "postmaster@$domain" <<EOF
 From: Flashlight mail server <postmaster@$domain>

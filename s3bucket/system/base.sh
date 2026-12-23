@@ -1289,14 +1289,26 @@ if [ "$ANTISPAM" = 'ENABLED' ]; then
   # no greylisting: it delays legitimate mail by minutes or hours (the sender retries later)
   rspamd_conf actions.conf "reject = 15;" "add_header = 6;" "greylist = null;"
   rspamd_conf greylist.conf "enabled = false;"
-  # Mail sent by logged-in users: 30 messages an hour and 300 a day per user. Each is a bucket: 30 (300) messages
-  # can go in a row, then it refills at that rate, so the first hour allows about 60 and the first day 600 (a spam bot on a stolen mailbox
-  # hits this within minutes; outbound-alert tells the admin); over it, a temporary refusal. skip_recipients: count
-  # messages, not recipients (those are limited per message in Postfix). The admin can change the numbers in
-  # override.d/ratelimit.conf. Their mail gets no spam header: it is sent as it is, or refused from 15 points.
-  rspamd_conf ratelimit.conf "rates {" "  user_hour {" '    selector = "user.lower";' \
-    '    bucket = { burst = 30; rate = "30 / 1h"; skip_recipients = true; }' "  }" "  user_day {" \
-    '    selector = "user.lower";' '    bucket = { burst = 300; rate = "300 / 1d"; skip_recipients = true; }' "  }" "}"
+  # Mail sent by logged-in users: 30 messages an hour and 300 a day per user to the outside. Each is a bucket: 30
+  # (300) messages can go in a row, then it refills at that rate, so the first hour allows about 60 and the first day
+  # 600 (a spam bot on a stolen mailbox hits this within minutes; outbound-alert tells the admin); over it, a
+  # temporary refusal. Mail to the user's own domain only has limits of its own, 200 and 1000: the webmail sends a
+  # letter to each participant of a meeting. The selectors user_outside and user_inside are Flashlight's
+  # (flashlight.lua). skip_recipients: count messages, not recipients (those are limited per message in Postfix).
+  # The admin can change the numbers in override.d/ratelimit.conf. Their mail gets no spam header: it is sent as it
+  # is, or refused from 15 points.
+  aws s3 cp s3://$BUCKET_CONFIG/flashlight.lua /etc/rspamd/lua.local.d/
+  chmod 644 /etc/rspamd/lua.local.d/flashlight.lua
+  rspamd_conf ratelimit.conf "rates {" "  # to people outside the user's mail domain" \
+    "  user_hour {" '    selector = "user_outside";' \
+    '    bucket = { burst = 30; rate = "30 / 1h"; skip_recipients = true; }' "  }" \
+    "  user_day {" '    selector = "user_outside";' \
+    '    bucket = { burst = 300; rate = "300 / 1d"; skip_recipients = true; }' "  }" \
+    "  # to colleagues only (the user's own mail domain)" \
+    "  inside_hour {" '    selector = "user_inside";' \
+    '    bucket = { burst = 200; rate = "200 / 1h"; skip_recipients = true; }' "  }" \
+    "  inside_day {" '    selector = "user_inside";' \
+    '    bucket = { burst = 1000; rate = "1000 / 1d"; skip_recipients = true; }' "  }" "}"
   rspamd_conf settings.conf "outbound {" "  authenticated = true;" '  apply { actions { "add header" = null; } }' "}"
   # the Bayes filter also learns by itself from mail that scores very high or very low. expire turns on
   # bayes_expiry (without it the learned words never expire). Its cycle gives a rare word 180 days; if by then the
