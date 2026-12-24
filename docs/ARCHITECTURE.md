@@ -247,6 +247,8 @@ may-resume`, every minute) and stays stopped, with a `STOP` line, when it can't 
   were brought back to an older release: only a new install can put that right. Once no stack operation runs any
   more (until then a new instance may be on its way), it sends an alert email and asks its group for a new instance.
 
+Before its services start, it puts its own block of cron jobs back into the crontab: the failed install, with other
+parameters, may have written another one (without the price check when changing from Spot to On-Demand, for example).
 If this instance's own upgrade is still open, because it lost the EFS just before its `READY`, it closes the upgrade once
 it is back in service. The `RESUME` line comes only when all services are up and the address is back. Until then it goes on trying, after 6
 minutes with a `WARN` line and an alert email. If yet another instance writes its flag meanwhile, this one stops
@@ -302,7 +304,7 @@ The file isn't rotated: a server in normal use adds about 30 KB a month.
 | `www/dav/` | The CalDAV and CardDAV server (`/var/www/dav`): its program and config, rewritten at every install, and `logs/` (rotated weekly, kept 13 weeks). The events are in the `caldav` database |
 | `rspamd/` | The spam filter's web interface settings, statistics, graphs, whitelist |
 | `valkey/` | What the spam filter has learned |
-| `clamav/` | The antivirus signatures (only while Antivirus is enabled) |
+| `clamav/` | The antivirus signatures (only while Antivirus is enabled; without it a new server deletes them at `READY`) |
 | `root/` | `credentials`, `secrets` (generated passwords and keys), `unbanip` (how to lift a fail2ban ban) |
 | `automation/` | Flashlight's scripts: the cron jobs, the Spot watcher, `replace-instance` |
 | `backup/` | Database dumps (28 days) and upgrade backups (90 days, each with its `HISTORY`; see [UPGRADING](UPGRADING.md#whats-in-backup)) |

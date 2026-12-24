@@ -52,6 +52,15 @@ gone() {
   [ "$out" = terminated ] || [ "$out" = None ] || [[ "$out" == *InvalidInstanceID.NotFound* ]]
 }
 
+# Flashlight's block in the crontab on the EFS as this instance wrote it (base.sh): an install with other parameters,
+# On-Demand instead of Spot for example, has written its own. The admin's lines outside the block stay
+own_crontab() {
+  local block=/usr/local/etc/flashlight-crontab crontab=/mnt/mailserver/etc/crontab
+  [ -s $block ] && [ -s $crontab ] || return
+  awk '/^# Flashlight begin/ {skip=1} !skip {print} /^# Flashlight end/ {skip=0}' $crontab > $crontab.new &&
+    cat $block >> $crontab.new && mv $crontab.new $crontab
+}
+
 # come_back TAKER: this instance goes back into service after TAKER is gone. Fails when another instance's flag appears.
 come_back() {
   local address="" err="" down waited=0 said=""
@@ -61,7 +70,10 @@ come_back() {
   printf "Do not delete this file" > /mnt/mailserver/$me
   while [ -z "$(owner)" ]; do
     # (--no-block: the services need up to some minutes, and the flags are looked at meanwhile)
-    [ $waited -gt 0 ] || systemctl start --no-block $services_efs
+    if [ $waited = 0 ]; then
+      own_crontab
+      systemctl start --no-block $services_efs
+    fi
     if [ -z "$address" ]; then
       err=$(aws ec2 associate-address --instance-id "$id" --allocation-id "$(cat /usr/local/etc/eip-allocation-id)" \
         --allow-reassociation --region "$region" 2>&1 > /dev/null) && address=1

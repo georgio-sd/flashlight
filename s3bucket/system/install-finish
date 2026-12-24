@@ -36,8 +36,8 @@
 #   address is subscribed and confirmed (WARN lines otherwise).
 # A failed user-script.sh is only reported (USER line): it's an optional addition and doesn't fail the install.
 #
-# Needs STACK, AWS_REGION and BUCKET_CONFIG, optional ALERT_TOPIC and MAIL_DOMAIN (exported by UserData; saved
-# for the after-reboot run).
+# Needs STACK, AWS_REGION and BUCKET_CONFIG, optional ALERT_TOPIC, MAIL_DOMAIN and ANTIVIRUS (exported by UserData;
+# saved for the after-reboot run).
 # Testing: DRY_RUN=1 only prints the AWS actions; STACK_STATUS=... pretends a stack status; RETRY_PAUSE=seconds;
 # SERVICES=... replaces the list of services checked after the reboot
 #
@@ -373,8 +373,8 @@ case "$1" in
       printf "Flashlight Mail Server v%s (re)deployed at %s\nDo not delete this file" \
         "$(/usr/local/sbin/upgrade-data release)" "$(date)" > $efs/flag
       # after the reboot: check the services, then READY (cron-boot-runner runs /etc/cron.once once)
-      printf 'STACK=%q\nAWS_REGION=%q\nBUCKET_CONFIG=%q\nALERT_TOPIC=%q\nMAIL_DOMAIN=%q\n' \
-        "$STACK" "$AWS_REGION" "$BUCKET_CONFIG" "$ALERT_TOPIC" "$MAIL_DOMAIN" > $env_file
+      printf 'STACK=%q\nAWS_REGION=%q\nBUCKET_CONFIG=%q\nALERT_TOPIC=%q\nMAIL_DOMAIN=%q\nANTIVIRUS=%q\n' \
+        "$STACK" "$AWS_REGION" "$BUCKET_CONFIG" "$ALERT_TOPIC" "$MAIL_DOMAIN" "$ANTIVIRUS" > $env_file
       mkdir -p /etc/cron.once
       # (its lines also go to the install log)
       printf '#!/bin/bash\n/usr/local/sbin/install-finish ready >> %s 2>&1\n' $log > /etc/cron.once/install-ready
@@ -424,7 +424,10 @@ Next: once the metadata answer again, run on the server: sudo /usr/local/sbin/in
       event READY "installed and rebooted, services up"
       # before the signal: after it, a stack update can complete within seconds and look like a replacement
       whose
-      signal SUCCESS
+      # Without the virus scanner its signature database doesn't stay on the EFS: it is downloaded data only (enabling the
+      # scanner downloads it again, about a minute). Not before the server is READY and the stack operation knows it: if
+      # the update fails, the previous server comes back, and its scanner needs the database
+      signal SUCCESS && [ "$ANTIVIRUS" = DISABLED ] && ! efs_lost && rm -rf $efs/clamav
       check_subscriptions
       # "recovered": a replacement install worked after failed ones that weren't followed by a working install yet.
       # The newest failure log is remembered on EFS, so each run of failures gets one such email; it is

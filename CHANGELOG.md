@@ -174,6 +174,10 @@ folder is frozen.
   was still open: on data changed in part, or in a way that let the next install bring back old data over the new. It
   now closes its own upgrade, and if the data need a new install, it asks for one and sends an email. If the data
   belong to a newer release, you get an email too.
+- After a failed stack update that changed settings, the previous server came back without some of its own: answers to
+  meetings from people outside no longer reached the calendar, Flashlight's cron jobs were those of the failed server
+  (no weekly price check after a failed change from Spot to On-Demand), and the virus scanner's signatures were gone
+  after a failed switching-off of the antivirus.
 - Stack updates: a previous server that was just coming back could take the public address from the new one, or stop its
   install. The new server now takes the address again before `READY`.
 - New server: `READY` is no longer written, and a stack update no longer ends well, when another instance has just

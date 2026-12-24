@@ -650,11 +650,9 @@ fi
 #
 # Our cron jobs: one block between markers, rewritten at every boot, so a new release or a stack update
 # changes them. Lines outside the block are the admin's and stay as they are.
+# (The block also stays on the instance: if a stack update with other parameters fails, services-shutdown puts it back)
 crontab=/mnt/mailserver/etc/crontab
 {
-  # everything outside our block, without our jobs from the time before the block existed
-  awk '/^# Flashlight begin/ {skip=1} !skip {print} /^# Flashlight end/ {skip=0}' $crontab |
-    grep -vE 'cron-boot-runner|/mnt/mailserver/automation/(db-backup|mailbox-cleanup|spotprices\.py|rebuild-check)' || true
   echo '# Flashlight begin: our jobs, rewritten at every boot (add your own jobs outside this block)'
   echo 'MAILTO=""'
   # one-time jobs after the final reboot of an install (READY check)
@@ -674,6 +672,12 @@ crontab=/mnt/mailserver/etc/crontab
   # the night's snapshot for the admin site's "Mail storage statistics" page (an hour after the scheduled rebuild)
   echo "15   4  *  *  * root /mnt/mailserver/automation/storage-stats $MAIL_STORAGE $AWS_REGION"
   echo '# Flashlight end'
+} > /usr/local/etc/flashlight-crontab
+{
+  # everything outside our block, without our jobs from the time before the block existed
+  awk '/^# Flashlight begin/ {skip=1} !skip {print} /^# Flashlight end/ {skip=0}' $crontab |
+    grep -vE 'cron-boot-runner|/mnt/mailserver/automation/(db-backup|mailbox-cleanup|spotprices\.py|rebuild-check)' || true
+  cat /usr/local/etc/flashlight-crontab
 } > $crontab.new
 mv $crontab.new $crontab
 #
@@ -1009,8 +1013,12 @@ mysql -u root -e "CREATE DATABASE IF NOT EXISTS caldav CHARACTER SET utf8mb4 COL
   CREATE USER IF NOT EXISTS 'caldav'@'localhost' IDENTIFIED BY '$caldav_db_password';
   ALTER USER 'caldav'@'localhost' IDENTIFIED BY '$caldav_db_password';
   GRANT SELECT, INSERT, UPDATE, DELETE ON caldav.* TO 'caldav'@'localhost';"
-# the key of Dovecot's hand-over of letters about meetings (imip above), new at every boot
-imip_key=$(pwgen 32 1)
+# the key of Dovecot's hand-over of letters about meetings (imip above). It stays the same: config.php is on the EFS,
+# Dovecot's copy on the instance, and after a failed stack update the previous instance comes back with its old copy
+if ! imip_key=$(/usr/local/sbin/secrets get imip_key 2> /dev/null); then
+  imip_key=$(pwgen 32 1)
+  /usr/local/sbin/secrets set imip_key "$imip_key"
+fi
 printf '<?php\nreturn [%s];\n' \
   "'db_pass' => '$caldav_db_password', 'cache_key' => '$caldav_cache_key', 'imip_key' => '$imip_key'" > $dav_dir/config.php
 printf '%s' "$imip_key" > /etc/dovecot/sieve/imip.key
@@ -1239,11 +1247,6 @@ chmod 700 /usr/local/sbin/dnsupd.py
 echo "OPTIONS=\"-x $dkim/opendkim.conf\"" > /etc/sysconfig/opendkim
 efs_unit opendkim
 systemctl enable opendkim
-#
-# The virus scanner's signature database (see Antivirus below) is downloaded data only: without the scanner it
-# doesn't stay on EFS (enabling it again downloads it again, about a minute). Antivirus needs Antispam (the template
-# checks), so this runs outside the spam filter part, also when the spam filter is off.
-[ "$ANTIVIRUS" = 'ENABLED' ] || rm -rf /mnt/mailserver/clamav
 #
 # Spam filtering (stack parameter Antispam): Rspamd checks incoming mail as the first Postfix milter (main.cf);
 # spam gets an "X-Spam: Yes" header and goes to Junk (Dovecot's sieve_before), obvious spam is rejected. Valkey
