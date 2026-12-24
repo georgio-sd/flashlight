@@ -192,6 +192,10 @@ folder is frozen.
   time limit. When one of them hung after a replacement, mail was down with no further try and no email. They have limits
   now, and slow package mirrors are left for faster ones. If the update of the operating system fails, the event log
   has a `WARN` line.
+- New server: a server that lost the mail storage to another one at the very end of its install, while your
+  `user-script.sh` ran, went on with it, rebooted and started its services on the other server's data for a moment. It
+  now stops at once and stays idle. A server that stays up for diagnosis after three failed installs also lets go of
+  the mail storage: its database kept running there, so the install of the next server could fail.
 - Your own install script (`user-script.sh`) ran also after a failed install, on a half-made server, before the data
   went back, and even when another server had taken the mail storage over. And if it hung, the install never ended: no
   email, no further try. It now runs only after a good install and is stopped after 10 minutes. If yours takes

@@ -140,7 +140,7 @@ associations, SNS subscriptions), short-lived Spot requests, and the network obj
 4. **`install-finish result`** decides: on success it writes the EFS `flag` (the first install is done) and
    schedules a check for after the reboot; on failure, see below. After a good install the instance reboots, into
    the new kernel if the update brought one. A failed install doesn't reboot, so the services configured before
-   the failure never start on a half-configured server.
+   the failure never start on a half-configured server. Nor does one whose EFS another instance has taken over.
 5. **`install-finish ready`** runs once after the reboot: when all services of the list are up and the EFS is still
    this instance's, it writes `READY` to the event log and signals SUCCESS to CloudFormation. It waits up to 6
    minutes for the services (they start one after another, see [Services](#services)), during a stack operation
@@ -285,14 +285,20 @@ address, and after 6 minutes there is a `WARN` line and an alert email. A restar
 nothing: a mark on its disk (`/usr/local/etc/coming-back`) makes it go on where it was. If yet another instance writes
 its flag meanwhile, this one stops again and leaves the address alone.
 
-An instance that is still installing is guarded the same way: from its flag on, a guard in `base.sh` checks it
-every 5 seconds. Two installs can meet when the old instance is replaced by its own group while a stack update
-installs the new one (a Spot interruption at that moment). The newer flag wins: the older install is stopped at
-once (`base.sh` with the command it runs, then what it started that writes to EFS; `STOP ... took over the EFS
-during this install`), and `install-finish` changes nothing more on EFS: no rollback, no retry, `FAILED another
-instance took over the EFS before this install was READY`, FAILURE to a stack operation. The instance stays idle
-until it is terminated. The same happens if the EFS is taken over after the reboot, just before `READY`. The newer install goes on alone; if it finds an upgrade left open by the stopped one, it undoes it
-first (above).
+An instance that is still installing is guarded the same way: from its flag on, the install guard
+(`flashlight-guard.service`, `install-finish guard`) checks it every 5 seconds. Two installs can meet when the old
+instance is replaced by its own group while a stack update installs the new one (a Spot interruption at that moment).
+The newer flag wins: the older install is stopped at once (`base.sh` or `user-script.sh` with the command it runs, then
+the services that write to EFS; `STOP ... took over the EFS before this one was READY`), and `install-finish` changes
+nothing more on EFS: no rollback, no retry, `FAILED another instance took over the EFS before this install was READY`,
+FAILURE to a stack operation. The instance isn't rebooted, as its services would start again, and stays idle until it
+is terminated. The same happens if the EFS is taken over after the reboot, just before `READY`. The newer install goes
+on alone; if it finds an upgrade left open by the stopped one, it undoes it first (above).
+
+The guard lives until the reboot, so also on an instance whose install failed and that stays up for diagnosis. MariaDB may
+still run there, on the EFS, when a stack update installs the next instance. That may be days later, so the guard
+stops the steps by the names of their systemd units (`flashlight-base.scope`, `flashlight-user-script.scope`), which
+exist only while the step runs, and not by process numbers.
 
 ### The event log
 

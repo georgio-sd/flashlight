@@ -5,12 +5,14 @@
 # Decides what happens after an install. Self-contained: it may run when base.sh failed before
 # installing its helpers or mounting EFS.
 #
-#   install-finish result BASE_RC [USER_RC]   from UserData, after base.sh and user-script.sh; UserData then
-#                                             reboots, but only after a good install. BASE_RC: base.sh's exit code,
-#                                             over-MINUTES (stopped by its limit), os-... (not run, dnf upgrade was cut off).
-#                                             USER_RC: the same of user-script.sh; empty if it wasn't run
+#   install-finish result BASE_RC [USER_RC]   from UserData, after base.sh and user-script.sh. BASE_RC: base.sh's exit
+#                                             code, over-MINUTES (stopped by its limit), os-... (not run, dnf upgrade was cut off).
+#                                             USER_RC: the same of user-script.sh; empty if it wasn't run.
+#                                             Exit code: 0 after a good install (UserData then reboots), else 1
 #   install-finish ready                      from cron after the reboot (scheduled only after a good install)
 #   install-finish alert "subject" "text"     sends an alert email (for the other scripts)
+#   install-finish guard ID                   stops this instance's install and services when another one takes the EFS
+#                                             over; runs from base.sh's flag to the reboot (base.sh, "Install guard")
 #   install-finish address                    takes the Elastic IP (base.sh)
 #   install-finish close                      the server works on the data: closes its upgrade (services-shutdown)
 #   install-finish busy                       does a stack operation run? Exit code: 0 yes, 1 no, 2 not known
@@ -27,9 +29,9 @@
 #     a row are tried on new instances, 5 minutes apart; after that the instance stays up for diagnosis. The old
 #     group can do that during a stack operation too: then the next try waits until the operation has ended
 #   A failed install isn't rebooted: the services configured before the failure would start half-configured.
-# Install stopped because another instance took the EFS over (base.sh's install guard): nothing is undone (the data
-#   are the other install's), no retry; FAILED, and FAILURE to a stack operation. The instance stays idle. The same if
-#   it is taken over after the install, before READY.
+# Install stopped because another instance took the EFS over (install-finish guard): nothing is undone (the data
+#   are the other install's), no retry; FAILED, and FAILURE to a stack operation. The instance stays idle, its services
+#   stopped, and isn't rebooted (they would start again). The same if it is taken over after the install, before READY.
 # Alert emails (stack parameter AlertEmail, SNS topic ALERT_TOPIC), only for replacements by the ASG, not for
 #   stack operations (the person updating the stack watches them): the first failed install ("retrying"), the
 #   last one ("giving up"), and READY after failures ("recovered"). Also during stack operations: what goes wrong
@@ -262,11 +264,19 @@ Run this on the server, as soon as possible: sudo /usr/local/sbin/upgrade-data c
 The nightly backup tries it too. When it worked, the HISTORY file of the upgrade's backup folder says 'finished'."
 }
 
-# Another instance took the EFS over: base.sh wrote this instance's flag, and it is gone (during the install the guard
-# of base.sh has stopped it; after the reboot services-shutdown stops the services). The data are the other
+# Another instance took the EFS over: base.sh wrote this instance's flag, and it is gone (until the reboot the guard
+# stops the install and the services, after it services-shutdown the services). The data are the other
 # instance's now: nothing is undone. (Not known without the ID)
 efs_lost() {
   [ -n "$id" ] && [ -f /usr/local/etc/efs-flag-written ] && mountpoint -q $efs && [ ! -f $efs/flag-ec2id-$id ]
+}
+
+# stop all services that write to the EFS. base.sh lists them at its very end; before that, whatever may run already.
+# (crond too: READY runs from it, but stopping it leaves its jobs running)
+stop_services() {
+  services_efs="mariadb postfix dovecot httpd php-fpm opendkim crond logrotate.timer certbot-renew.timer valkey rspamd clamav-freshclam autoshutdown"
+  [ -f /usr/local/etc/flashlight-services ] && . /usr/local/etc/flashlight-services
+  systemctl stop $services_efs 2> /dev/null
 }
 
 # An upgrade of the data from an older release that this install started (upgrade-data run) and didn't finish:
@@ -293,10 +303,11 @@ failed() {
   local reason=$1 status kind foreign where attempts next
   if efs_lost; then
     # no rollback (the backups and the data are the other install's now) and no retry (a new instance would take
-    # the EFS from the one that has it); a stack operation fails as always
+    # the EFS from the one that has it); a stack operation fails as always. The services first: they run on its data
+    stop_services
     where="s3://$BUCKET_CONFIG/install-logs/lost-$(date +%Y%m%d-%H%M%S)-$id.log"
     aws s3 cp $log "$where" --quiet || where="(upload failed) $log on the instance"
-    event FAILED "another instance took over the EFS before this install was READY, which stopped there ($reason): nothing on EFS changed by this instance after that, and it stays idle; install log: $where"
+    event FAILED "another instance took over the EFS before this install was READY, which stopped there ($reason): nothing on EFS changed by this instance after that, its services are stopped, and it stays idle; install log: $where"
     whose
     [ $kind = stack ] && signal FAILURE
     return
@@ -373,7 +384,8 @@ case "$1" in
       install -m 600 $log $efs/log/install/$(date +%Y%m%d-%H%M%S)-$id.log
       find $efs/log/install -name '*.log' -mtime +90 -delete
     fi
-    case "$user_rc" in
+    # (not if another instance took the EFS over: the guard stopped the script, and the FAILED line says it)
+    efs_lost || case "$user_rc" in
       "" | 0) ;;
       over-*) event USER "user-script.sh was stopped, still running after ${user_rc#over-} minutes; the server goes on without the rest of it (details in the install log)" ;;
       137) event USER "user-script.sh failed with code 137 (killed, by the system when the memory is full; details in the install log)" ;;
@@ -390,6 +402,9 @@ case "$1" in
       # (its lines also go to the install log)
       printf '#!/bin/bash\n/usr/local/sbin/install-finish ready >> %s 2>&1\n' $log > /etc/cron.once/install-ready
       chmod 700 /etc/cron.once/install-ready
+      exit 0
+    elif [ "$base_rc" = 0 ]; then
+      failed "after base.sh, before the reboot"
     else
       # only the command's name: its arguments may hold generated passwords
       cmd=$(grep '^+ ' $log | tail -1 | awk '{print $2}')
@@ -406,7 +421,19 @@ case "$1" in
         137) failed "base.sh exit 137 (killed, by the system when the memory is full) at command '$cmd'" ;;
         *) failed "base.sh exit $base_rc at command '$cmd'" ;;
       esac
-    fi ;;
+    fi
+    # (UserData reboots only after 0)
+    exit 1 ;;
+  guard)
+    [ -n "$id" ] || id=$2
+    until efs_lost; do sleep 5; done
+    # By the names of their units, which are there only while the step runs: this may be days after a failed install, when
+    # a saved process number could be that of any other program. (--no-block: a step may need a while to end, systemd
+    # kills it after 90 seconds, and the services shouldn't wait for that)
+    for step in flashlight-base flashlight-user-script; do systemctl stop --no-block $step.scope 2> /dev/null; done
+    stop_services
+    taker=$(find $efs -maxdepth 1 -name 'flag-ec2id-*' -printf '%f' -quit)
+    event STOP "instance ${taker#flag-ec2id-} took over the EFS before this one was READY: its install and its services are stopped" ;;
   ready)
     if [ -z "$id" ]; then
       event FAILED "no READY check: the instance metadata didn't give this instance's ID for 3 minutes. The server may work, but a stack operation waits for its signal in vain, and an upgrade of the data stays open. Once the metadata answer, run: sudo /usr/local/sbin/install-finish ready"
@@ -473,5 +500,5 @@ Last failure log: s3://$BUCKET_CONFIG/$last"
   replace)
     ask_new_instance ;;
   *)
-    echo "usage: install-finish result BASE_RC [USER_RC] | ready | alert SUBJECT TEXT | address | close | busy | replace"; exit 2 ;;
+    echo "usage: install-finish result BASE_RC [USER_RC] | ready | guard ID | alert SUBJECT TEXT | address | close | busy | replace"; exit 2 ;;
 esac

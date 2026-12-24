@@ -2,6 +2,11 @@
 # Copyright 2020-2026 Samson (https://github.com/georgio-sd)
 # SPDX-License-Identifier: LicenseRef-PolyForm-Shield-1.0.0 (see LICENSE)
 #
+# A systemd unit of its own for this script and all it starts, flashlight-base.scope: the install guard (below) stops it by
+# this name, which means nothing else once it has ended. systemd-run --scope only moves the process there, so the
+# environment, UserData's time limit and the exit code are as without it.
+[ "$1" = in-scope ] || exec systemd-run --scope --quiet --collect --unit=flashlight-base "$0" in-scope
+#
 # The stack's variables come from UserData. Without them some steps would act on empty values (an empty
 # domain list, for example, would delete every DKIM key), so stop before touching anything.
 for var in EIP_ID EIP AWS_REGION STACK MAIL_STORAGE BUCKET_CONFIG TIMEZONE ADMIN_EMAIL CERT_MODE INSTANCE_LIFECYCLE \
@@ -181,22 +186,14 @@ touch /usr/local/etc/efs-flag-written
 # could see the flag. (install-finish: a failure is only reported)
 /usr/local/sbin/install-finish address || true
 #
-# Install guard. While the install runs, another instance may take the EFS over (its flag replaces this one's): an
-# Auto Scaling replacement started during a stack update, for example. Two installs on one EFS break each other (two
-# MariaDB servers on one database), so this install stops at once: base.sh ends with the command it runs, then
-# what it started that writes to the EFS is stopped. install-finish then sees the lost flag and changes nothing
-# more on EFS. The guard ends with base.sh (double-inst-prot watches after the reboot). setsid: the guard has its
-# own process group, base.sh shares its group with the timeout of UserData.
-setsid bash -c '
-  while sleep 5; do
-    kill -0 $0 2> /dev/null || exit 0
-    [ -f /mnt/mailserver/flag-ec2id-$1 ] && continue
-    kill -TERM -- -$(ps -o pgid= -p $0 | tr -d " ")
-    systemctl stop mariadb postfix dovecot httpd php-fpm opendkim valkey rspamd clamav-freshclam 2> /dev/null
-    taker=$(find /mnt/mailserver -maxdepth 1 -name "flag-ec2id-*" -printf "%f" -quit)
-    /usr/local/sbin/instance-log STOP "instance ${taker#flag-ec2id-} took over the EFS during this install: install stopped"
-    exit 0
-  done' $$ $instid < /dev/null > /dev/null 2>&1 &
+# Install guard (install-finish guard). From now on another instance may take the EFS over, its flag then replaces this
+# one's: an Auto Scaling replacement started during a stack update, for example. Two installs on one EFS break each
+# other (two MariaDB servers on one database), so what this one runs is stopped at once: base.sh or user-script.sh,
+# and the services that write to the EFS. install-finish then sees the lost flag and changes nothing more on EFS. The
+# guard has a unit of its own and lives until the reboot (then double-inst-prot watches), so also on an instance whose
+# install failed: MariaDB may still run there when a stack update installs the next one.
+systemd-run --quiet --collect --unit=flashlight-guard /usr/local/sbin/install-finish guard $instid ||
+  /usr/local/sbin/instance-log WARN "the install guard couldn't be started: if another instance takes the EFS over before this one is READY, this install won't stop"
 # vmail: all mailboxes
 groupadd -g 5000 vmail
 useradd -M -d /mnt/mailserver/mail -g 5000 -u 5000 -s /sbin/nologin vmail

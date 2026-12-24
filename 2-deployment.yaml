@@ -738,7 +738,9 @@ Resources:
               timeout 1m aws s3 cp s3://${bucketconfig}/user-script.sh /root
               chmod 744 /root/user-script.sh
               start
-              timeout -k 1m 10m /root/user-script.sh >> /var/log/flashlight-install.log 2>&1
+              # (a unit of its own, by whose name the install guard stops it: base.sh)
+              timeout -k 1m 10m systemd-run --scope --quiet --collect --unit=flashlight-user-script \
+                /root/user-script.sh >> /var/log/flashlight-install.log 2>&1
               user_rc=$?
               [ $user_rc -ne 0 ] && over 10 && user_rc=over-10
               echo "user-script.sh finished with code $user_rc (details: /var/log/flashlight-install.log)"
@@ -750,11 +752,13 @@ Resources:
             # Install result: keeps the install log, writes the EFS flag after a good install (READY follows the
             # reboot), or reports FAILED and then fails the stack operation or retries on a new instance
             /usr/local/sbin/install-finish result "$base_rc" "$user_rc" >> /var/log/flashlight-install.log 2>&1
+            finish_rc=$?
             # A good install reboots (new kernel and kernel settings; READY follows). A failed one doesn't: after
-            # a reboot the services configured before the failure would start, on a half-configured server.
+            # a reboot the services configured before the failure would start, on a half-configured server. Nor does
+            # one that lost the EFS to another instance after base.sh (finish_rc): they would start on its data.
             # The reboot waits for cloud-init to finish (a reboot from inside this script would stop cloud-init in
             # the middle, and its log would show a failed stage); systemd-run starts it outside cloud-init
-            [ "$base_rc" = 0 ] && systemd-run --no-block --unit=flashlight-reboot \
+            [ "$base_rc" = 0 ] && [ $finish_rc = 0 ] && systemd-run --no-block --unit=flashlight-reboot \
               sh -c 'timeout 300 cloud-init status --wait > /dev/null; systemctl reboot'
           - eipid:
               Fn::ImportValue: !Sub "${DnsPreset}-EipID"

@@ -352,6 +352,11 @@ The release fixes what was done on `develop` and builds the bridge from the prev
       (UserData's own FAILURE), and the server in service hasn't noticed anything;
     - an update from a template with a limit of a few seconds for `dnf upgrade`: the install log in the config bucket has
       a `FAILED` line that names it (the EFS isn't mounted yet, so the event log has none), and `base.sh` wasn't run;
+    - an update during which `user-script.sh` of the new instance sleeps for some minutes, and the old instance is
+      terminated by hand meanwhile: its group's new instance takes the EFS, the install guard of the first one stops the
+      script and MariaDB, that instance isn't rebooted, and the stack gets its FAILURE;
+    - a replacement whose `base.sh` fails after MariaDB has started: with another instance's flag on the EFS during the
+      5-minute pause, the guard stops MariaDB and no new instance is asked for;
     - the SUCCESS signal sent a second time by hand with the same instance ID while the update still runs, and what
       AWS answers;
     - an instance of the old group replaced during an update (terminate it by hand): CloudTrail has no `SignalResource`
