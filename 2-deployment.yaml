@@ -644,34 +644,13 @@ Resources:
             # OS of the image itself, before the update (recorded in /mnt/mailserver/versions)
             export IMAGE_OS="$(. /etc/os-release && echo "$PRETTY_NAME")"
             #
-            # Updating the OS first, so everything below is installed and configured on the current
-            # package versions (a new kernel starts with the reboot at the end). The image is that of the last stage 1
-            # update, so the older the server's release, the longer this takes.
-            # If it fails (no mirror answers, for example), the install goes on with the packages there are, and base.sh writes
-            # a WARN line (OS_UPDATE). If it was cut off, by the limit or killed, packages may be installed in part,
-            # a kernel that doesn't boot for example: then base.sh isn't run (base_rc), and a new instance starts afresh
-            start
-            timeout -k 1m 20m dnf upgrade -y >> /var/log/flashlight-install.log 2>&1
-            export OS_UPDATE=$?
-            base_rc=""
-            if [ $OS_UPDATE -ne 0 ] && over 20; then base_rc=os-over-20
-            elif [ $OS_UPDATE -gt 128 ]; then base_rc=os-$OS_UPDATE
-            fi
-            echo "dnf upgrade finished with code $OS_UPDATE $base_rc (details: /var/log/flashlight-install.log)"
-            #
-            # Installing awscli (AlmaLinux AppStream package)
-            cd ~
-            timeout -k 1m 5m dnf install -y awscli2
-            #
-            # install-finish decides what happens after the install (READY, or FAILED with retries/rollback)
-            timeout 1m aws s3 cp s3://${bucketconfig}/install-finish /usr/local/sbin/
-            chmod 700 /usr/local/sbin/install-finish
-            if [ ! -x /usr/local/sbin/install-finish ]; then
-              # No AWS CLI, or the config bucket can't be read: install-finish can't report it, and base.sh isn't run, so a
-              # server that is in service stays as it is. This instance turns itself off in 30 minutes, which terminates
-              # it, and the Auto Scaling group starts a new one. The shutdown is set first, and every curl has a limit: whatever
-              # hangs below, the instance goes
-              echo "install-finish is missing: the install can't run, shutting down in 30 minutes"
+            # When install-finish can't report a failure (no AWS CLI, or the config bucket can't be read), this does. base.sh isn't
+            # run, so a server that is in service stays as it is. The instance turns itself off in 30 minutes, which terminates
+            # it, and the Auto Scaling group starts a new one. The shutdown is set first, and every curl has a limit: whatever
+            # hangs below, the instance goes
+            # give_up "reason"
+            give_up() {
+              echo "$1: the install can't run, shutting down in 30 minutes"
               shutdown -h +30 || by_hand=1
               # no trace from here: it would put the instance role's keys into the system log
               set +x
@@ -697,9 +676,9 @@ Resources:
                 LogicalResourceId=AutoScalingGroup UniqueId=$id Status=FAILURE
               # An alert email (AlertEmail), about every 35 minutes until an install works
               if [ -n "$ALERT_TOPIC" ]; then
-                message="The mail server can't install on a new instance: the AWS CLI or the config bucket ${bucketconfig}
-            is not available. The instance shuts down in 30 minutes and the Auto Scaling group starts a new one, which
-            tries again; this email repeats until an install works. A stack create or update that runs now fails.
+                message="The mail server can't install on a new instance: $1.
+
+            The instance shuts down in 30 minutes and the Auto Scaling group starts a new one, which tries again; this email repeats until an install works. A stack create or update that runs now fails.
 
             Stack: ${AWS::StackName} (${AWS::Region})
             Instance: $id
@@ -709,7 +688,36 @@ Resources:
               fi
               [ -z "$by_hand" ] || { sleep 1800; shutdown -h now; }
               exit 1
+            }
+            #
+            # Installing awscli (AlmaLinux AppStream package). Before the update of the OS: so it is known within a minute or two,
+            # and not after up to 20, whether the config bucket can be read
+            cd ~
+            timeout -k 1m 5m dnf install -y awscli2
+            command -v aws > /dev/null || give_up "the AWS CLI couldn't be installed"
+            #
+            # install-finish decides what happens after the install (READY, or FAILED with retries/rollback)
+            timeout 1m aws s3 cp s3://${bucketconfig}/install-finish /usr/local/sbin/
+            chmod 700 /usr/local/sbin/install-finish
+            [ -x /usr/local/sbin/install-finish ] || give_up "install-finish can't be downloaded from the config bucket ${bucketconfig}"
+            #
+            # Updating the OS first, so everything below is installed and configured on the current
+            # package versions (a new kernel starts with the reboot at the end). The image is that of the last stage 1
+            # update, so the older the server's release, the longer this takes.
+            # If it fails (no mirror answers, for example), the install goes on with the packages there are, and base.sh writes
+            # a WARN line (OS_UPDATE). If it was cut off, by the limit or killed, packages may be installed in part,
+            # a kernel that doesn't boot for example: then base.sh isn't run (base_rc), and a new instance starts afresh.
+            # The AWS CLI may be among them, and install-finish needs it: a real request shows whether it still works
+            start
+            timeout -k 1m 20m dnf upgrade -y >> /var/log/flashlight-install.log 2>&1
+            export OS_UPDATE=$?
+            base_rc=""
+            if [ $OS_UPDATE -ne 0 ] && over 20; then base_rc=os-over-20
+            elif [ $OS_UPDATE -gt 128 ]; then base_rc=os-$OS_UPDATE
             fi
+            echo "dnf upgrade finished with code $OS_UPDATE $base_rc (details: /var/log/flashlight-install.log)"
+            [ -z "$base_rc" ] || timeout 1m aws s3 ls s3://${bucketconfig}/install-finish ||
+              give_up "the update of the operating system (dnf upgrade) was cut off, and the AWS CLI doesn't work any more"
             #
             # Deploying base software (usually 3 to 10 minutes, 14 when it first undoes an upgrade that another install left
             # unfinished). Stopped after 30 minutes (code over-30), it fails like any other install: install-finish brings the

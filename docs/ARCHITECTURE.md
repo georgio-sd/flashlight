@@ -85,8 +85,9 @@ associations, SNS subscriptions), short-lived Spot requests, and the network obj
 ### Install
 
 1. **UserData** (in the launch template) sets up the basics: turns SELinux off, makes the AWS CLI retry
-   temporary errors and `dnf` leave slow mirrors (`minrate=100k`), updates the operating system (`dnf upgrade`),
-   installs the AWS CLI, downloads `install-finish` first (so even an install that can't go on is reported), then
+   temporary errors and `dnf` leave slow mirrors (`minrate=100k`), installs the AWS CLI and downloads
+   `install-finish` (so it is known within a minute or two whether the config bucket can be read, and even an install
+   that can't go on is reported), updates the operating system (`dnf upgrade`), then
    downloads and runs `base.sh` from the config bucket. Each of these steps has a time limit (see
    [When an install fails](#when-an-install-fails)). A failed `dnf upgrade` doesn't stop the install, `base.sh` writes a
    `WARN` line. One that was cut off, by its limit or because the memory was full, may leave packages installed in
@@ -202,8 +203,8 @@ signal to CloudFormation, which waits for the new group's instance. If its insta
 but the next try waits until the operation has ended: a new instance of the old group would take the EFS from the one
 the update installs, and make the update fail.
 
-If the install can't even start (the AWS CLI can't be installed, or the config bucket can't be read), there is no
-`install-finish` to report it. UserData then doesn't run `base.sh`, so a server that is in service keeps the EFS. It
+If the install can't even start (the AWS CLI can't be installed, or the config bucket can't be read), or if a
+`dnf upgrade` that was cut off has broken the AWS CLI, `install-finish` can't report it. UserData then doesn't run `base.sh`, so a server that is in service keeps the EFS. It
 sets a shutdown in 30 minutes, which terminates the instance, and the Auto Scaling group starts a new one. Then it
 signals FAILURE, so a stack create or update fails at once, and sends the alert email, both with `curl`, which signs
 the requests with the instance role's keys. Until an install works, this repeats about every 35 minutes, with one alert
