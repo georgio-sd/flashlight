@@ -481,7 +481,7 @@ Also worth knowing:
 - **Junk** in the toolbar above a message (**Not junk** in the Junk folder) moves it and teaches the spam
   filter, when it is on; see [The spam filter](#the-spam-filter);
 - **Larry**, an older and more compact look: Settings → **Preferences** → **User Interface** → **Interface skin**;
-- **Calendar** and **Contacts** (BETA): meetings with colleagues and people outside, calendars shown to
+- **Calendar** and **Contacts**: meetings with colleagues and people outside, calendars shown to
   colleagues, colleagues' busy times, and the "Colleagues" address book of everyone in the domain, with the phone
   numbers people add themselves, also on phones and computers. The guide for users:
   [Calendars and contacts](CALENDAR.md).

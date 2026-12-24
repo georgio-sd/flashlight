@@ -300,6 +300,11 @@ The release fixes what was done on `develop` and builds the bridge from the prev
     calendar list's search, and a phone or Thunderbird over CalDAV and CardDAV (the Colleagues book). The DNS
     records of the automatic setup (SRV `_imaps`, `_submission`, `_submissions`, `_caldavs`, `_carddavs`, TXT
     `path=/dav/`) are in every domain's zone. `cloud-init status` says `done`.
+    **Calendar in the programs:** the eight scenarios of the client test bench (S1 to S8: a meeting, a series, meetings
+    made in each program, own events, shared calendars, changes of a whole series, groups and the address book, people
+    outside) on a server with the release's files. The bench (Outlook, an iPhone simulator, an Android emulator, a free
+    Gmail account for S8) is the developer's own and isn't in this repository. Repeat after every fix, until the
+    last run of each scenario is clean on the release's final code.
     Once per release with Fail2ban `DISABLED`: `/run/dovecot/anvil-auth-penalty` exists (Dovecot's own slow-down
     is on).
     **ClamAV version:** `journalctl -u clamav-freshclam | grep -A1 OUTDATED` on that install shows nothing. ClamAV
@@ -342,7 +347,8 @@ The release fixes what was done on `develop` and builds the bridge from the prev
   for the same names.
 - Keep `MailStorageBackupPolicy=DISABLED` on test stands: AWS Backup's recovery points cost money and stay
   until they expire (35 days).
-- Test mail only between the stand's own domains, never with outside addresses, and never with a forged sender:
+- Test mail only between the stand's own domains, never with outside addresses (except the test account of the
+  calendar's scenario S8), and never with a forged sender:
   make temporary mailboxes (`postfixadmin-cli mailbox add`, in `/mnt/mailserver/www/admin/padmin/scripts/`) and
   delete them afterwards (`mailbox delete`; their mail then stays 30 days in `mail/.deleted/`).
 - Try a change to `base.sh` on the running instance first: write the file it makes by hand and reload the

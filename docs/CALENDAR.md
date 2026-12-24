@@ -1,9 +1,9 @@
 <!-- Copyright 2020-2026 Samson (https://github.com/georgio-sd). SPDX-License-Identifier: LicenseRef-PolyForm-Shield-1.0.0 (see LICENSE) -->
 # Calendars and contacts
 
-> **Beta.** The calendar is in beta testing. A lot of work went into improving and testing the calendar software:
-> errors and wrong behavior were fixed, including in the programs on phones. Please report any calendar error you
-> find, with the steps that reproduce it (see [Reporting an error](#reporting-an-error)).
+> The calendar is tested with the webmail, Outlook with CalDav Synchronizer, an iPhone and an Android phone (both
+> virtual), and with a Gmail user outside. If you find an error, please report it with the steps that reproduce it
+> (see [Reporting an error](#reporting-an-error)).
 
 Every mailbox of a Flashlight server has a calendar. People of one mail domain invite each other to meetings,
 see when the others are busy, show their calendars to colleagues and let an assistant manage them. People
@@ -553,7 +553,7 @@ The administrator can switch both off (see [Part 5](#switching-letters-into-the-
 
 ### Reporting an error
 
-The calendar is in beta: errors are possible. When something works wrong, write down:
+When something works wrong, write down:
 
 1. what you did, step by step (which program: webmail, Android with DAVx⁵, iPhone and so on);
 2. what you expected and what happened;

@@ -26,6 +26,11 @@ folder is frozen.
 
 ### Changed
 
+- Calendars and contacts are no longer beta. They were tested step by step, by scripts that work in the programs as
+  people do: the webmail, Outlook with CalDav Synchronizer, an iPhone and an Android phone (both virtual; on Android
+  DAVx⁵ and Google Calendar), and a Gmail user outside. The tests cover meetings and series, shared calendars and an
+  assistant's work, private events, busy times, groups, and the address book. The errors of the calendar they found are
+  fixed (see "Fixed"); what the programs themselves can't do is in the guide, docs/CALENDAR.md.
 - Mail storage statistics page: it explains that AWS counts every file in the Infrequent Access class as at
   least 128 KB. When mail nobody opened for 30 days moves there, the storage size jumps (small messages count up to
   128 KB each), while the storage costs less.

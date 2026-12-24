@@ -529,7 +529,7 @@ with an `ALERT` line in the event log. The limits can be changed by the admin
 
 ## Calendars and contacts
 
-Calendars and contacts are always on in the server (BETA); the admin can hide the webmail's calendar
+Calendars and contacts are always on in the server; the admin can hide the webmail's calendar
 ([how](CALENDAR.md#turning-the-calendar-off)), and phones and programs keep using the server. How people use them:
 [CALENDAR](CALENDAR.md).
 
