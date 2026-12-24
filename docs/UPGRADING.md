@@ -132,9 +132,16 @@ otherwise may stop because it can't back it up.
 
 Then it compares the web applications on EFS (PostfixAdmin, phpMyAdmin, Roundcube) with the release's versions.
 An older one is updated: its database and folder go to `/mnt/mailserver/backup/upgrade-<application>-<date>`
-(kept 90 days; the folder is packed into `old.tar.gz` once the update worked), the new version is installed with the application's own upgrade steps, and the event log shows
-`UPGRADE postfixadmin ... now at ...`. If that fails, the old version and its database are put back, a `FAILED`
-line is written and the install stops. Your settings files for the applications are not touched.
+(kept 90 days; the folder is packed into `old.tar.gz` once the update worked), the new version is installed with the
+application's own upgrade steps, and the event log shows `UPGRADE postfixadmin ... now at ...`. If that fails, the old
+version and its database are put back, a `FAILED` line is written and the install stops. Your settings files for the
+applications are not touched.
+
+If the `FAILED` line says that the old version `couldn't be put back whole`, look for `data back at Flashlight ...` after
+it: during an upgrade the failed install then brings back everything from the upgrade backup, the application too.
+Without that line, put back by hand what the message names, from the application's backup folder: the folder `old/`
+to its place (`/mnt/mailserver/www/webmail` for Roundcube, `/mnt/mailserver/www/admin/padmin` for PostfixAdmin), the
+database with `gunzip -c db-<database>.sql.gz | mariadb` as root.
 
 ## If the upgrade fails
 
@@ -183,8 +190,9 @@ It works only on an instance that
   disk.
 
 Usually that is a replacement that gave up after three attempts: it stays up for diagnosis. On an instance it
-doesn't work on, `rollback` changes nothing and the upgrade stays open. Then run step 3 again: the new install
-takes the EFS over and brings the data back first.
+doesn't work on, `rollback` changes nothing and the upgrade stays open. Then run step 3 again (if the stack is in
+service already, terminate the instance instead: the Auto Scaling group starts a new one). The new install takes the
+EFS over and brings the data back first.
 
 `rollback` does what a failed install does. It stops the services that write to EFS and puts back the databases,
 MariaDB's users, the `etc`, `www`, `root`, `automation` and `rspamd` folders and `versions` from the backup named in
@@ -206,7 +214,7 @@ calendar events. So the install stops and leaves the choice to you. As root, on 
 - **Keep the data as they are now**, if the server has worked since that upgrade. Remove the mark of the open upgrade:
   `sed -i '/^upgrade_pending=/d' /mnt/mailserver/versions`
 - **Go back to the backup**, if nobody has used the server since. Set the release named in the message:
-  `/usr/local/sbin/upgrade-data set flashlight 1.4`
+  `sed -i 's/^flashlight=.*/flashlight=1.4/' /mnt/mailserver/versions`
 
 Then run step 3 again. The new install makes a new backup of the data (after bringing the old one back, in the second
 case) and upgrades them.

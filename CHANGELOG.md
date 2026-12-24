@@ -150,6 +150,11 @@ folder is frozen.
 - Failed upgrades: an install that failed early, on data another install had left half-upgraded, restored the
   databases to its own disk instead of the EFS and reported success. It now leaves the upgrade open for the next
   install. The same goes for an instance that doesn't have the EFS. The event log says why and what to do.
+- Web application updates: when an update failed and the old database couldn't be loaded back, the event log still said
+  that the old version was restored. It now says what is missing and where it is.
+- Backups: if the server went in the middle of writing one (a Spot interruption, for example), the cut-off file looked
+  like a good one: a nightly database dump, or the archive of a web application's old version, whose unpacked folder was
+  then deleted. Files are now written aside and get their name only when they are whole.
 - Upgrades: a database of your own with a space in its name stopped every upgrade, and a MariaDB user with one kept a
   failed upgrade from being undone.
 

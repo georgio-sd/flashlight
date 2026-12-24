@@ -111,6 +111,17 @@ dump() { local out=$1; shift; ( set -o pipefail; mariadb-dump -u root "$@" < /de
 cat_dump() { case $1 in *.gz) gunzip -c "$1" ;; *) cat "$1" ;; esac; }
 # load FILE: a dump into MariaDB
 load() { ( set -o pipefail; cat_dump "$1" | mariadb -u root ); }
+# pack DIR PART: the folder DIR/PART into DIR/PART.tar.gz. The archive is written aside, checked and only then takes its
+# name, and the folder goes last: whenever the instance goes, either the folder or a whole archive is there. A folder
+# next to a whole archive is the rest of a removal that was cut off.
+pack() {
+  local dir=$1 part=$2 tmp=$1/$2.tar.gz.tmp
+  rm -f $tmp
+  if ! tar tzf $dir/$part.tar.gz > /dev/null 2>&1; then
+    tar czf $tmp -C $dir $part && tar tzf $tmp > /dev/null && mv $tmp $dir/$part.tar.gz || { rm -f $tmp; return 1; }
+  fi
+  rm -rf $dir/$part
+}
 
 # Backup of everything a migration may change (mail itself is never changed by migrations)
 backup() {
@@ -309,9 +320,15 @@ case "$1" in
     rm -f $pkg
     if [ $rc -ne 0 ]; then
       # the failed state is kept next to the backup for diagnosis
-      [ -e $dest ] && mv $dest $bk/failed
-      mv $old $dest
-      [ -z "$db" ] || { mariadb -u root -e "DROP DATABASE IF EXISTS \`$db\`" && load $bk/db-$db.sql.gz; }
+      lost=""
+      { [ ! -e $dest ] || mv $dest $bk/failed; } && mv $old $dest || lost="its folder (old/)"
+      [ -z "$db" ] || { mariadb -u root -e "DROP DATABASE IF EXISTS \`$db\`" && load $bk/db-$db.sql.gz; } ||
+        lost="$lost${lost:+ and }its database (db-$db.sql.gz)"
+      if [ -n "$lost" ]; then
+        note $bk "the update failed, and $installed couldn't be put back whole: $lost is still only here; failed/ is what the update left"
+        instance-log FAILED "$name: update to $package failed, and $installed couldn't be put back whole: $lost is only in ${bk#$efs/} (docs/UPGRADING.md)"
+        exit 1
+      fi
       note $bk "the update failed, $installed restored; failed/ is what the update left"
       instance-log FAILED "$name: update to $package failed, $installed restored (failed state in ${bk#$efs/}/failed)"
       exit 1
@@ -319,11 +336,9 @@ case "$1" in
     set_value $name $package
     # the update worked: the old folder (thousands of files, moved for a quick rollback) is packed into one archive,
     # smaller and far fewer files on EFS; unpacked if packing fails (pack-closed tries again every night)
-    if tar czf $bk/old.tar.gz -C $bk old; then
-      rm -rf $old
+    if pack $bk old; then
       note $bk "$name now at $package; old/ packed into old.tar.gz"
     else
-      rm -f $bk/old.tar.gz
       note $bk "$name now at $package; old/ stays unpacked (packing it failed)"
       instance-log WARN "$name: the old version stays unpacked in ${bk#$efs/}/old (packing it failed)"
     fi
@@ -520,24 +535,18 @@ case "$1" in
       install -m 600 "$2" $d/install.log && note $d "install.log: the log of the failed install"
     done ;;
   pack-closed)
-    # db-backup, every night: failed/ of closed attempts and old/ left unpacked go into one archive each. The archive
-    # is complete (written aside, then checked) before the folder goes, so an interrupted run is finished the next
-    # night: a folder next to its archive is only removed.
+    # db-backup, every night: failed/ of closed attempts and old/ left unpacked go into one archive each (an interrupted
+    # run is finished the next night)
     for d in $efs/backup/upgrade-*; do
       for part in failed old; do
         [ -d $d/$part ] || continue
         [ $part = old ] || grep -qs ' closed: ' $d/HISTORY || continue
-        rm -f $d/$part.tar.gz.tmp
-        if [ ! -f $d/$part.tar.gz ]; then
-          if ! { tar czf $d/$part.tar.gz.tmp -C $d $part && tar tzf $d/$part.tar.gz.tmp > /dev/null &&
-              mv $d/$part.tar.gz.tmp $d/$part.tar.gz; }; then
-            rm -f $d/$part.tar.gz.tmp
-            instance-log WARN "${d#$efs/}: packing $part/ failed, it stays unpacked (tried again tomorrow)"
-            continue
-          fi
-        fi
-        rm -rf $d/$part && note $d "$part/ packed into $part.tar.gz" &&
+        if pack $d $part; then
+          note $d "$part/ packed into $part.tar.gz"
           instance-log BACKUP "${d#$efs/}: $part/ packed into $part.tar.gz"
+        else
+          instance-log WARN "${d#$efs/}: packing $part/ failed, it stays unpacked (tried again tomorrow)"
+        fi
       done
     done ;;
   set)

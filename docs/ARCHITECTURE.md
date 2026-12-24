@@ -848,7 +848,8 @@ themselves and are rarely needed.
 - **Databases:** dumped every night at 22:55 to `backup/` on EFS (root only): MariaDB's users and the postfix,
   roundcube, phpmyadmin, flashlight and caldav databases, as consistent snapshots taken without locking, so mail
   keeps flowing. Kept 28 days; old dumps are deleted only after a good run, so a run of failures never eats the
-  last good copies. Each night writes a `BACKUP` line to the event log: the size, or which dumps failed.
+  last good copies. A dump gets its name only when it is whole: one that was cut off leaves no file. Each night writes a
+  `BACKUP` line to the event log: the size, or which dumps failed.
 - **Mail and everything else:** only with MailStorageBackupPolicy. AWS then backs up the whole EFS once a day
   (its plan `aws/efs/automatic-backup-plan`, vault `aws/efs/automatic-backup-vault`) and keeps each copy 35
   days, billed separately by AWS. A copy restores in the AWS Backup console, to the same file system or a new

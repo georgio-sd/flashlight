@@ -12,12 +12,16 @@ umask 077
 cd /mnt/mailserver/backup || exit 1
 DATE=$(date +%Y-%m-%d)
 failed=""
+# what a run left that was cut off (the instance went in the middle of a dump)
+rm -f *.sql.gz.tmp
 
-# dump NAME COMMAND...: writes NAME.DATE.sql.gz; a failed dump is removed and reported
+# dump NAME COMMAND...: writes NAME.DATE.sql.gz; a failed dump is removed and reported. It is written aside and gets its
+# name only when it is whole, so a run that is cut off leaves no broken dump that looks like a good one.
 dump() {
   local name=$1; shift
-  if ! "$@" | gzip -c > $name.$DATE.sql.gz; then
-    rm -f $name.$DATE.sql.gz
+  if ! { "$@" | gzip -c > $name.$DATE.sql.gz.tmp && gzip -t < $name.$DATE.sql.gz.tmp &&
+      mv $name.$DATE.sql.gz.tmp $name.$DATE.sql.gz; }; then
+    rm -f $name.$DATE.sql.gz.tmp
     failed="$failed $name"
   fi
 }
