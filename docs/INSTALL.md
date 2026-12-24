@@ -212,7 +212,7 @@ after a failure, and the new instance installs itself. With AlertEmail you get a
 
 | Email | When |
 |---|---|
-| server install failed on a new instance, retrying | The install on a new instance failed; another one tries in 5 minutes |
+| server install failed on a new instance, retrying | The install on a new instance failed; another one tries in 5 minutes (while a stack update runs, 5 minutes after its end) |
 | server is DOWN, install failed 3 times | Three installs in a row failed; no more attempts. The last instance stays up so you can look at it |
 | server is up again | An install worked after failed ones |
 | the install can't start on a new instance | The new instance can't even begin the install (the AWS CLI or the config bucket isn't available). It repeats about every 35 minutes until an install works. No "up again" email follows here: the instance can't record the failure anywhere, so when these emails stop, check that mail works |

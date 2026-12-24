@@ -17,7 +17,8 @@
 #   - stack being created or updated: FAILURE goes to CloudFormation at once (rollback in a minute instead of
 #     a 30-minute timeout); no retries, the person updating the stack takes over
 #   - instance replaced by the ASG (spot, price check, scheduled rebuild, health check): up to 3 installs in
-#     a row are tried on new instances, 5 minutes apart; after that the instance stays up for diagnosis
+#     a row are tried on new instances, 5 minutes apart; after that the instance stays up for diagnosis. The old
+#     group can do that during a stack operation too: then the next try waits until the operation has ended
 #   A failed install isn't rebooted: the services configured before the failure would start half-configured.
 # Install stopped because another instance took the EFS over (base.sh's install guard): nothing is undone (the data
 #   are the other install's), no retry; FAILED, and FAILURE to a stack operation. The instance stays idle. The same if
@@ -114,8 +115,61 @@ check_subscriptions() {
   done
 }
 
+# stack_status: the stack's status now (nothing if it can't be read)
+stack_status() {
+  echo "${STACK_STATUS:-$(aws cloudformation describe-stacks --stack-name "$STACK" --region "$AWS_REGION" \
+    --query 'Stacks[0].StackStatus' --output text 2> /dev/null)}"
+}
+
+# whose: who started this instance?
+#   kind=stack     the stack operation that runs now, with the group it made
+#   kind=replace   its Auto Scaling group (Spot, price check, rebuild, health check)
+#   kind=unknown   the stack's status can't be read
+# A group can replace its instance also while a stack operation runs: the old group during an update, before it is
+# deleted or after a rollback. Such a group is older than the operation (foreign=1): its instance sends no signal, as
+# the operation waits for the new group's instance; a SUCCESS taken for that one would end the update without a new
+# server and delete the old group with the working one. The operation's start is the stack's LastUpdatedTime (at its
+# creation CreationTime), which a rollback doesn't move. If the group can't be found out, a running operation counts as
+# the one that started this instance. Sets also status (the stack's).
+whose() {
+  local started group made
+  kind=unknown foreign=""
+  read -r status started < <(aws cloudformation describe-stacks --stack-name "$STACK" --region "$AWS_REGION" \
+    --query 'Stacks[0].[StackStatus,LastUpdatedTime||CreationTime]' --output text 2> /dev/null)
+  status=${STACK_STATUS:-$status}
+  group=$(aws autoscaling describe-auto-scaling-instances --instance-ids "$id" --region "$AWS_REGION" \
+    --query 'AutoScalingInstances[0].AutoScalingGroupName' --output text 2> /dev/null)
+  made=$(aws autoscaling describe-auto-scaling-groups --auto-scaling-group-names "$group" --region "$AWS_REGION" \
+    --query 'AutoScalingGroups[0].CreatedTime' --output text 2> /dev/null)
+  started=$([ -n "$started" ] && date -d "$started" +%s 2> /dev/null)
+  made=$([ -n "$made" ] && date -d "$made" +%s 2> /dev/null)
+  [ -n "$started" ] && [ -n "$made" ] && [ "$made" -lt "$started" ] && foreign=1
+  case "$status" in
+    DELETE_IN_PROGRESS) kind=stack ;;
+    *_COMPLETE) kind=replace ;;
+    *_IN_PROGRESS) if [ -n "$foreign" ]; then kind=replace; else kind=stack; fi ;;
+    # a stack operation that broke off (UPDATE_ROLLBACK_FAILED)
+    *_FAILED) [ -n "$foreign" ] && kind=replace ;;
+  esac
+}
+
+# wait until the stack operation has ended, or another instance has taken the EFS over (a status that can't be read for
+# half an hour isn't waited for)
+wait_for_stack() {
+  local unread=0
+  until efs_lost; do
+    case "$(stack_status)" in
+      *_IN_PROGRESS) unread=0 ;;
+      "") unread=$((unread + 1)); [ $unread -lt 30 ] || return ;;
+      *) return ;;
+    esac
+    sleep 60
+  done
+}
+
 # (without the ID CloudFormation can't tell whose signal it is, and refuses it)
 signal() {
+  [ -z "$foreign" ] || return 0
   [ -n "$id" ] || return 1
   aws_do cloudformation signal-resource --stack-name "$STACK" --logical-resource-id AutoScalingGroup \
     --unique-id "$id" --status "$1" --region "$AWS_REGION" 2> /dev/null
@@ -149,52 +203,54 @@ ask_new_instance() {
 }
 
 failed() {
-  local reason=$1 status kind where attempts
+  local reason=$1 status kind foreign where attempts next
   if efs_lost; then
     # no rollback (the backups and the data are the other install's now) and no retry (a new instance would take
     # the EFS from the one that has it); a stack operation fails as always
     where="s3://$BUCKET_CONFIG/install-logs/lost-$(date +%Y%m%d-%H%M%S)-$id.log"
     aws s3 cp $log "$where" --quiet || where="(upload failed) $log on the instance"
     event FAILED "another instance took over the EFS before this install was READY, which stopped there ($reason): nothing on EFS changed by this instance after that, and it stays idle; install log: $where"
-    status=${STACK_STATUS:-$(aws cloudformation describe-stacks --stack-name "$STACK" --region "$AWS_REGION" \
-      --query 'Stacks[0].StackStatus' --output text 2> /dev/null)}
-    [[ "$status" == *_IN_PROGRESS ]] && signal FAILURE
+    whose
+    [ $kind = stack ] && signal FAILURE
     return
   fi
   # the data first: before the signal (the stack's rollback terminates this instance soon after it), and before the
   # install log is uploaded, so the upload shows how it went. An older instance waiting for this one then finds the
   # data at its own release and resumes service.
   rollback_upgrade
-  status=${STACK_STATUS:-$(aws cloudformation describe-stacks --stack-name "$STACK" --region "$AWS_REGION" \
-    --query 'Stacks[0].StackStatus' --output text 2> /dev/null)}
   # the log name says who started this instance: a stack operation, or an ASG replacement (only these are retried)
-  case "$status" in *_IN_PROGRESS) kind=stack ;; *_COMPLETE) kind=replace ;; *) kind=unknown ;; esac
+  whose
   where="s3://$BUCKET_CONFIG/install-logs/$kind-$(date +%Y%m%d-%H%M%S)-$id.log"
   aws s3 cp $log "$where" --quiet || where="(upload failed) $log on the instance"
   event FAILED "$reason; install log: $where"
-  case "$status" in
-    *_IN_PROGRESS)
+  case $kind in
+    stack)
       signal FAILURE
       if [[ "$status" == UPDATE* ]]; then
         event FAILED "stack update failed, no retry. If the previous instance had stopped its services for this one, it takes the EFS, its services and the Elastic IP back by itself once the rollback terminates this instance (RESUME line)"
       else
         event FAILED "stack $status failed, no retry"
       fi ;;
-    *_COMPLETE)
+    replace)
       # replacement installs that failed in a row: their logs of the last 3 hours in the config bucket
       # (works without EFS too)
       attempts=$(aws s3api list-objects-v2 --bucket "$BUCKET_CONFIG" --prefix install-logs/replace- \
         --query "length(Contents[?LastModified>='$(date -u -d '-3 hours' +%Y-%m-%dT%H:%M:%S)'])" --output text 2> /dev/null)
       [[ "$attempts" =~ ^[0-9]+$ ]] || attempts=$max_attempts
       if [ "$attempts" -lt $max_attempts ]; then
-        event REPLACE "install failed ($attempts of $max_attempts attempts), trying a new instance in $(( ${RETRY_PAUSE:-300} / 60 )) minutes"
+        # while a stack operation runs, a new instance of this (old) group would take the EFS from the one that the
+        # operation installs, and make the operation fail
+        next="in $(( ${RETRY_PAUSE:-300} / 60 )) minutes"
+        [[ "$status" == *_IN_PROGRESS ]] && next="$(( ${RETRY_PAUSE:-300} / 60 )) minutes after the stack operation that runs now ($status) has ended, if this server's group is still there then"
+        event REPLACE "install failed ($attempts of $max_attempts attempts), trying a new instance $next"
         # an email for the first failure only; the next one comes when an install works or the last one fails
         [ "$attempts" = 1 ] && alert "server install failed on a new instance, retrying" \
           "The mail server didn't install on a new instance that replaced the previous one (Spot interruption, scheduled rebuild or a failed health check). The server is down until an install works.
 
 Reason: $reason
-Next: a new instance tries again in $(( ${RETRY_PAUSE:-300} / 60 )) minutes (attempt $attempts of $max_attempts). Another email follows when an install works, or when the last attempt fails.
+Next: a new instance tries again $next (attempt $attempts of $max_attempts failed). Another email follows when an install works, or when the last attempt fails.
 Install log: $where"
+        [[ "$status" == *_IN_PROGRESS ]] && wait_for_stack
         sleep ${RETRY_PAUSE:-300}
         # (another instance may have the EFS by now, a stack update's for example: a new one would take it from it)
         if efs_lost; then
@@ -277,9 +333,8 @@ Next: once the metadata answer again, run on the server: sudo /usr/local/sbin/in
       # an upgrade of the data, if this install made one, is finished: its backup is no longer the way back
       /usr/local/sbin/upgrade-data commit
       event READY "installed and rebooted, services up"
-      # read before the signal: after it, a stack update can complete within seconds and look like a replacement
-      status=${STACK_STATUS:-$(aws cloudformation describe-stacks --stack-name "$STACK" --region "$AWS_REGION" \
-        --query 'Stacks[0].StackStatus' --output text 2> /dev/null)}
+      # before the signal: after it, a stack update can complete within seconds and look like a replacement
+      whose
       signal SUCCESS
       check_subscriptions
       # "recovered": a replacement install worked after failed ones that weren't followed by a working install yet.
@@ -287,7 +342,7 @@ Next: once the metadata answer again, run on the server: sudo /usr/local/sbin/in
       # remembered after a stack operation too (no email then), so a later replacement doesn't report it again.
       last=$(last_failed_replace)
       if [ -n "$last" ] && [ "$last" != "$(cat $efs/log/alert-last-failure 2> /dev/null)" ]; then
-        [[ "$status" == *_COMPLETE ]] && alert "server is up again" \
+        [ $kind = replace ] && alert "server is up again" \
           "The mail server installed on a new instance after failed attempts and is working again. Mail that other servers kept in their queues arrives over the next hours.
 
 Last failure log: s3://$BUCKET_CONFIG/$last"

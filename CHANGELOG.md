@@ -164,6 +164,9 @@ folder is frozen.
   not reported to CloudFormation, which then rolled the stack update back. The server now waits for it.
 - New server: `READY` is no longer written, and a stack update no longer ends well, when another instance has just
   taken the mail storage over.
+- New server: when AWS replaced the server while a stack update was running or rolling back (a Spot interruption, for
+  example) and the install failed, there was no second try and no alert email. Now there are both, and the server
+  reports nothing to the stack update, which waits for another one.
 - New server: when an install failed and the Auto Scaling group didn't take the request for another try, no try
   followed, and the server stayed down. The instance now shuts down, and the group starts a new one.
 - Upgrades: a database of your own with a space in its name stopped every upgrade, and a MariaDB user with one kept a

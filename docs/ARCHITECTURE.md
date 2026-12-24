@@ -164,6 +164,13 @@ Then:
   new instance, the instance shuts down, which terminates it, and the group starts a new one. If another instance
   took the EFS over during the 5 minutes, nothing is asked for: a new instance would take the EFS from it.
 
+`install-finish` tells the two apart by the age of the instance's group, as the old group can replace its instance
+during a stack update too (a Spot interruption at that moment, or while the update rolls back). A group older than
+the operation (its `CreatedTime` against the stack's `LastUpdatedTime`) means a replacement: the instance sends no
+signal to CloudFormation, which waits for the new group's instance. If its install fails, the email goes out at once,
+but the next try waits until the operation has ended: a new instance of the old group would take the EFS from the one
+the update installs, and make the update fail.
+
 If the install can't even start (the AWS CLI can't be installed, or the config bucket can't be read), there is no
 `install-finish` to report it. UserData then sends the alert email itself (with the AWS CLI, or without it with
 `curl` signing the request with the instance role's keys), and the instance turns itself off after 30 minutes,
