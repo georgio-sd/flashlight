@@ -177,7 +177,9 @@ change to the `flashlight` database goes into `storage-stats.sql` itself, which 
 `meta` table.
 
 The backup is `backup/upgrade-<from>-<to>-<date>/` (compressed dumps `db-*.sql.gz` and `users.sql.gz`,
-`files.tar.gz`, `versions`), kept 90 days; after a failure the failed state is kept in its `failed/` folder and
+`files.tar.gz`, `versions`, and `databases`, the list of the dumps), kept 90 days. A restore first checks that all of it is
+there and readable (`whole` in `upgrade-data`), and changes nothing if not: whatever a release adds to the backup
+is added to that check too, for the backups that have it. After a failure the failed state is kept in its `failed/` folder and
 the install log in `install.log`. Its `HISTORY` file gets a line for each event (`note` in `upgrade-data`): a new
 event that changes a backup writes one too. When an upgrade to a release finishes (`commit`), the failed attempts
 at it or an older release are closed, and the nightly `db-backup` packs their `failed/` into `failed.tar.gz`

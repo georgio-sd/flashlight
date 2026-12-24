@@ -128,6 +128,11 @@ folder is frozen.
   `main.local.cf`, see docs/INSTALL.md, "Customizing the server".
 - Calendar guide (docs/CALENDAR.md): what an assistant can do in each program, how to add a shared calendar on
   Android and in Outlook, and what to do when someone outside doesn't see a meeting (their spam folder).
+- Upgrade backups: the nightly cleaning of database dumps deleted the dumps in them after 28 days, not 90 (since 1.3).
+- Failed upgrades: the backup is checked before the data are brought back from it. If a file of it is missing or
+  damaged, nothing is changed, and the event log says which one. Before, the databases whose dumps were missing were
+  dropped from the server (their copies stayed in `failed/`). What to do then: docs/UPGRADING.md, "If the upgrade
+  backup isn't whole".
 
 ## [1.4] - 2026-12-17
 

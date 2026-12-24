@@ -855,8 +855,8 @@ themselves and are rarely needed.
   ([how](INSTALL.md#mailboxes)).
 - **Upgrades:** before a data upgrade, the new instance backs up the databases and the `etc`, `www`, `root` and
   `automation` folders, and restores them if the upgrade or the rest of the install fails before READY
-  ([UPGRADING](UPGRADING.md)). Before a web
-  application update, the same for the application's database and folder. Kept 90 days.
+  ([UPGRADING](UPGRADING.md)). The backup is checked first; if a file of it is missing or damaged, nothing is changed.
+  Before a web application update, the same for the application's database and folder. Kept 90 days.
 
 ## Releases and upgrades
 

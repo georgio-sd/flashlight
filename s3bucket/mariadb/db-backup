@@ -34,8 +34,9 @@ if [ -n "$failed" ]; then
   /usr/local/sbin/instance-log BACKUP "FAILED:$failed"
 else
   /usr/local/sbin/instance-log BACKUP "ok, 6 dumps, $(du -ch *.$DATE.sql.gz | tail -1 | cut -f1)"
-  # old backups are removed only after a good one, so failing runs never eat the last good copies
-  find /mnt/mailserver/backup -name '*.sql.gz' -mtime +28 -delete
+  # old backups are removed only after a good one, so failing runs never eat the last good copies (only the nightly
+  # dumps: the upgrade backups in the folders upgrade-* are kept longer)
+  find /mnt/mailserver/backup -maxdepth 1 -name '*.sql.gz' -mtime +28 -delete
 fi
 
 # Upgrade backups (backup/upgrade-*): what failed attempts left (failed/), once a later upgrade worked, and an old

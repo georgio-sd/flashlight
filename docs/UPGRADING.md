@@ -172,6 +172,57 @@ MariaDB's users, the `etc`, `www`, `root` and `automation` folders and `versions
 previous release that waits for the data then resumes by itself (`RESUME`); otherwise go back to your previous
 release, or run step 3 again.
 
+### If the upgrade backup isn't whole
+
+Before anything is moved or dropped, the backup is checked. If a file of it is missing or damaged, the event log
+says which one, and nothing is restored or changed:
+
+```
+FAILED   backup/upgrade-1.4-1.5-20270301-021044 isn't whole (missing or damaged: db-caldav.sql.gz), so nothing was restored or changed. What to do: ...
+```
+
+The upgrade stays open, so every next install stops at the same place until you complete the backup or give it up.
+Do either on an instance that has the EFS: a replacement that gave up after three attempts stays up, or start a
+temporary instance of your own in one of the server's subnets, with the server's security group, and mount the EFS on
+it at `/mnt/mailserver`. Work as root.
+
+**Complete the backup.** In order:
+
+- **From a copy of the EFS**, if you have one (MailStorageBackupPolicy, or an on-demand AWS Backup job) made after the
+  upgrade started. Restore the folder `/backup/upgrade-<from>-<to>-<date>` from it in the AWS Backup console to the same
+  file system. AWS puts it into a new folder `aws-backup-restore_<date>` on the EFS; copy the missing files from there
+  into the upgrade backup. `files.tar.gz` and `versions` can come only from such a copy.
+- **From the nightly dumps**, for a missing or damaged `db-<database>.sql.gz` or `users.sql.gz`. Take the newest night
+  before the upgrade: what changed between that night and the upgrade (new mailboxes, passwords, calendar events) is
+  lost for this database. The nightly dumps don't name their database, so it is added:
+
+  ```
+  cd /mnt/mailserver/backup/upgrade-1.4-1.5-20270301-021044
+  db=caldav night=2027-02-28
+  { echo "CREATE DATABASE \`$db\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci; USE \`$db\`;"
+    gunzip -c ../$db.$night.sql.gz; } | gzip > db-$db.sql.gz
+
+  cp ../users.$night.sql.gz users.sql.gz        # only if users.sql.gz is the missing one
+  ```
+
+Then run step 3 again: the new install finds the backup whole, brings the data back and upgrades them afresh.
+
+**Give the backup up.** Only if it can't be completed. Make a copy of the whole EFS first (an on-demand job in AWS
+Backup). Then remove the mark of the open upgrade and run step 3 again:
+
+```
+sed -i '/^upgrade_pending=/d' /mnt/mailserver/versions
+```
+
+What that means:
+
+- The data stay as the failed attempt left them, and there is no way back to the previous release any more: it
+  refuses them, as they belong to the new one.
+- The next install makes no new backup (if it fails too, nothing is brought back) and doesn't repeat the data changes of the release: if the event log shows no
+  `step ... done` line for one of them, that change may be only half done.
+- A web application whose update was cut off may be incomplete. Its folder and database from before that update are
+  in `backup/upgrade-<application>-<date>/`.
+
 ## What's in backup/
 
 `/mnt/mailserver/backup` (root only) holds the nightly database dumps and the upgrade backups:
@@ -188,6 +239,7 @@ ended (finished, or failed and rolled back), and what was packed later. Read it 
 | File | What it is |
 |---|---|
 | `files.tar.gz`, `db-*.sql.gz`, `users.sql.gz`, `versions` | The data before the upgrade: the `etc`, `www`, `root` and `automation` folders, the databases, MariaDB's users and the release of the data |
+| `databases` | The list of the databases in the backup, to notice a missing one (from 1.5) |
 | `owners` | The owners of the spam filter's and antivirus's folders (`valkey/`, `rspamd/`, `clamav/`) before the upgrade, given back if it fails |
 | `db-<database>.sql.gz`, `old.tar.gz` | The web application before its update: its database and its folder |
 | `upgrade-<from>-<to>.sh` | The data change of a release, kept where it ran |
