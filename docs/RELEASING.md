@@ -158,7 +158,8 @@ none.
 The release recorded for the data (`flashlight=` in `versions`) is raised to the installer's release before the first
 migration, in one write with `upgrade_pending=`: while a migration runs, and if restoring after a failed one fails
 too, an older instance or installer must not take the data for its own. So a migration doesn't find its `<from>`
-in `versions`. Only restoring the backup lowers the release again.
+in `versions`. Only restoring the backup lowers the release again. If `versions` can't be written, the install stops
+before the first migration.
 
 If a migration fails, everything is restored from the backup and the install stops. The upgrade stays open
 (`upgrade_pending=` in `versions`) until the install is READY (`upgrade-data commit` in `install-finish`): if the

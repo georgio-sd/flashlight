@@ -135,7 +135,7 @@ folder is frozen.
   backup isn't whole".
 - Failed upgrades: while a release was changing the data, and when bringing them back failed, the data still counted
   as the old release's, so the previous server could start working on half-changed data. They now count as the new
-  release's from the start of the upgrade.
+  release's from the start of the upgrade. If that can't be recorded, the install stops before it changes anything.
 - An upgrade cut off halfway (a Spot interruption, for example) and followed by an install of the next release was
   forgotten, and the new release was built on half-upgraded data. The data now go back to the backup first, whatever
   release was being installed. If the data were used by an older server since, the install stops and asks: see

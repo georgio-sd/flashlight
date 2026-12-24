@@ -420,7 +420,11 @@ case "$1" in
     # The backup's own copy of versions doesn't have this line, so restoring it closes the upgrade too. The release
     # goes up now, not after the steps: a step changes the data in part, and if it stops there (or restoring fails
     # too), an older server or installer must not take them for its own.
-    set_value flashlight $this_release upgrade_pending ${dir#$efs/}
+    if ! set_value flashlight $this_release upgrade_pending ${dir#$efs/}; then
+      note $dir "data upgrade Flashlight $data -> $this_release: ${file#$efs/} couldn't be written, nothing changed"
+      instance-log FAILED "the start of the upgrade couldn't be written to ${file#$efs/}, nothing changed"
+      exit 1
+    fi
     for step in $steps; do
       [[ " $migrations " == *" $step "* ]] || continue
       script=$dir/upgrade-$step.sh
