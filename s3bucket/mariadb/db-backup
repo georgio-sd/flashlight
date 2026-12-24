@@ -47,3 +47,6 @@ fi
 # Upgrade backups (backup/upgrade-*): what failed attempts left (failed/), once a later upgrade worked, and an old
 # version left unpacked (old/) go into one archive each (HISTORY in each folder tells what happened)
 /usr/local/sbin/upgrade-data pack-closed
+
+# An upgrade that READY couldn't close (install-finish), if there is one: the next install would bring back its backup
+/usr/local/sbin/upgrade-data commit-again

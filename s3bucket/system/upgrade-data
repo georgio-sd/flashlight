@@ -28,7 +28,8 @@
 #                           nothing changes and the upgrade stays open
 #   upgrade-data commit     install-finish at READY: the upgrade is finished (its backup is kept for 90 days), and
 #                           failed attempts at this release or an older one are closed. Fails if versions can't be
-#                           written; run by hand on the same instance, it closes the upgrade later
+#                           read or written; run by hand on the same instance, it closes the upgrade later
+#   upgrade-data commit-again    db-backup, every night: the same, if READY couldn't close this instance's own upgrade
 #   upgrade-data keep-log FILE   install-finish, when the install fails: the install log goes into each backup this
 #                           instance made (install.log)
 #   upgrade-data pack-closed     db-backup, every night: packs failed/ of closed attempts and old/ left unpacked
@@ -91,12 +92,16 @@ taken() {
   local id
   id=$(imds instance-id) && [ -n "$id" ] && [ -f /usr/local/etc/efs-flag-written ] && [ ! -f $efs/flag-ec2id-$id ]
 }
+# mine: is the EFS surely this instance's? (its flag is there)
+mine() { local id; id=$(imds instance-id) && [ -n "$id" ] && [ -f $efs/flag-ec2id-$id ]; }
 # note DIR "text": a line in the backup folder's HISTORY
 note() { [ -d $1 ] && printf '%s %s %s\n' "$(date '+%F %T')" "$(imds instance-id 2> /dev/null)" "$2" >> $1/HISTORY; }
 # the backups this instance made (on the instance, not on EFS): keep-log puts the log of a failed install there, commit
 # tells this instance's upgrade from another's
 made=/usr/local/etc/upgrade-backups
 made_backup() { echo "$1" >> $made; }
+# own PENDING: did this instance start this upgrade?
+own() { grep -qsxF "$efs/$1" $made; }
 
 # The names of databases and MariaDB users may have spaces (the admin's own ones): they are read line by line, and
 # whatever holds one, the names of the dumps too, is quoted. (< /dev/null: a command in such a loop must not read the
@@ -447,6 +452,10 @@ case "$1" in
     done
     instance-log UPGRADE "data now at $this_release" ;;
   rollback)
+    if [ -z "$(get flashlight)" ]; then
+      instance-log FAILED "${file#$efs/} can't be read, so it isn't known whether an upgrade is open: nothing was undone. Once it can be read, start a new install (docs/UPGRADING.md): it brings the data back first if they need it"
+      exit 1
+    fi
     pending=$(get upgrade_pending)
     [ -n "$pending" ] || { echo "upgrade-data: no upgrade is open, nothing to undo"; exit 0; }
     # only an upgrade to this release: an installer that check stopped, because the data belong to a newer release, gets
@@ -500,6 +509,12 @@ case "$1" in
       instance-log FAILED "the data couldn't be brought back to Flashlight ${from:-?}: restore $pending by hand (docs/UPGRADING.md)"
       exit 1
     fi ;;
+  commit-again)
+    # Only after this instance's READY (install-finish leaves install-ready), for the upgrade it started itself, and
+    # while the EFS is surely its own
+    [ -f /usr/local/etc/install-ready ] || exit 0
+    pending=$(get upgrade_pending)
+    [ -n "$pending" ] && own $pending && mine || exit 0 ;&
   commit)
     # The install is READY: the upgrade is finished. Failed attempts at this release or an older one are closed: the
     # nightly pack-closed packs what they left. A rollback never gets here, so going back to the previous release
@@ -509,25 +524,29 @@ case "$1" in
     # Another install's can be there only after that instance took the EFS over (after our reboot, base.sh's guard has
     # ended): it is left to it. If one was there all the same, it is closed too, with a warning: from READY on the
     # server works on these data, and with the upgrade left open the next install would bring back its old backup.
-    pending=$(get upgrade_pending)
-    [ -n "$pending" ] || exit 0
-    own=""; grep -qsxF "$efs/$pending" $made && own=1
-    if [ -z "$own" ] && taken; then
-      instance-log WARN "another instance has the EFS now: the open upgrade is left to it ($pending)"
-      exit 0
-    fi
     # A short failure of the EFS is waited out (25 seconds). If the mark stays, the upgrade is still open, and the next
-    # install would bring back the backup over the work done since: the admin must close it.
+    # install would bring back the backup over the work done since: the admin must close it. (flashlight= is always
+    # there: without it versions wasn't read, and a missing mark means nothing)
+    pending="" bad="read"
     for try in 1 2 3 4 5 6; do
-      unset_value upgrade_pending && break
-      if [ $try = 6 ]; then
-        note $efs/$pending "the install is READY, but the upgrade couldn't be closed: ${file#$efs/} couldn't be written"
-        instance-log FAILED "the upgrade couldn't be closed (${file#$efs/} couldn't be written). Close it by hand before the next install, which otherwise brings back the data from before the upgrade: sudo /usr/local/sbin/upgrade-data commit"
-        exit 1
+      if [ -n "$(get flashlight)" ]; then
+        pending=$(get upgrade_pending)
+        [ -n "$pending" ] || exit 0
+        if ! own $pending && taken; then
+          instance-log WARN "another instance has the EFS now: the open upgrade is left to it ($pending)"
+          exit 0
+        fi
+        bad="written"
+        unset_value upgrade_pending && bad="" && break
       fi
-      sleep 5
+      [ $try = 6 ] || sleep 5
     done
-    if [ -n "$own" ]; then
+    if [ -n "$bad" ]; then
+      [ -n "$pending" ] && note $efs/$pending "the install is READY, but the upgrade couldn't be closed: ${file#$efs/} couldn't be $bad"
+      instance-log FAILED "the upgrade of the data$([ -n "$pending" ] && echo " ($pending)" || echo ", if one is open,") couldn't be closed (${file#$efs/} couldn't be $bad). Close it by hand before the next install, which otherwise brings back the data from before the upgrade: sudo /usr/local/sbin/upgrade-data commit"
+      exit 1
+    fi
+    if own $pending; then
       note $efs/$pending "the upgrade to Flashlight $this_release finished (install READY)"
     else
       note $efs/$pending "closed: Flashlight $this_release is READY on these data, this backup is no longer the way back"
@@ -581,5 +600,5 @@ case "$1" in
   release)
     echo "$this_release" ;;
   *)
-    echo "usage: upgrade-data check | run | rollback | commit | keep-log FILE | pack-closed | remove-old | set KEY VALUE | app NAME PACKAGE | newer-data | release"; exit 2 ;;
+    echo "usage: upgrade-data check | run | rollback | commit | commit-again | keep-log FILE | pack-closed | remove-old | set KEY VALUE | app NAME PACKAGE | newer-data | release"; exit 2 ;;
 esac

@@ -122,10 +122,11 @@ UPGRADE  data back at Flashlight 1.0, as before the upgrade, in 25 s (this insta
 FAILED   base.sh exit 1 at command '...'; install log: ...
 ```
 
-In the rare case that the server is ready, but the end of the upgrade can't be written to the EFS, the event log shows
-`FAILED the upgrade couldn't be closed`. The server works, but close the upgrade by hand on it, before it is replaced
-the next time (also by a Spot interruption or the scheduled rebuild): `sudo /usr/local/sbin/upgrade-data commit`. The
-next install would otherwise take the upgrade for an unfinished one and bring back the data from before it.
+In the rare case that the server is ready, but the end of the upgrade can't be recorded on the EFS, the event log shows
+`FAILED the upgrade of the data ... couldn't be closed`, and with AlertEmail you get an email. The server works, but
+close the upgrade by hand on it, before it is replaced the next time (also by a Spot interruption or the scheduled
+rebuild): `sudo /usr/local/sbin/upgrade-data commit`. The next install would otherwise take the upgrade for an
+unfinished one and bring back the data from before it. The nightly backup tries to close it too.
 
 A failed upgrade leaves your data exactly as before it, at the previous release. Mail that arrived in the
 minutes the new instance ran stays, since mail isn't in the backup, and so does what the spam filter learned.

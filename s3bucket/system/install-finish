@@ -8,6 +8,7 @@
 #   install-finish result BASE_RC [USER_RC]   from UserData, after base.sh and user-script.sh; UserData then
 #                                             reboots, but only after a good install
 #   install-finish ready                      from cron after the reboot (scheduled only after a good install)
+#   install-finish alert "subject" "text"     sends an alert email (for the other scripts)
 #
 # Good install: the EFS flag is written; after the reboot the main services must be running, then READY goes
 #   to instance.log and SUCCESS to CloudFormation.
@@ -25,7 +26,9 @@
 #   it is taken over after the install, before READY.
 # Alert emails (stack parameter AlertEmail, SNS topic ALERT_TOPIC), only for replacements by the ASG, not for
 #   stack operations (the person updating the stack watches them): the first failed install ("retrying"), the
-#   last one ("giving up"), and READY after failures ("recovered"). READY also checks that every AlertEmail
+#   last one ("giving up"), and READY after failures ("recovered"). Also during stack operations: what goes wrong
+#   around the READY of a server that works and needs a hand (the signal, an upgrade that can't be closed, the
+#   missing ID). READY also checks that every AlertEmail
 #   address is subscribed and confirmed (WARN lines otherwise).
 # A failed user-script.sh is only reported (USER line): it's an optional addition and doesn't fail the install.
 #
@@ -214,6 +217,18 @@ Next: look at the stack in the CloudFormation console. If it was rolled back, ru
   done
 }
 
+# The server works on the data now: the upgrade of the data, if this install made one, is finished, and its backup is
+# no longer the way back. If it can't be closed, the server stays in service all the same (going back would be
+# worse), but the next install would take the upgrade for an unfinished one
+close_upgrade() {
+  /usr/local/sbin/upgrade-data commit && return
+  alert "one command is needed on the server" \
+    "The mail server is installed and works. But the end of the data's upgrade couldn't be recorded on the mail storage (EFS), so the upgrade may still count as open. The next install (after a Spot interruption or for the scheduled rebuild, for example) would bring back the data from before the upgrade, and the changes made since then would be lost: new mailboxes, passwords, calendar events.
+
+Run this on the server, as soon as possible: sudo /usr/local/sbin/upgrade-data commit
+The nightly backup tries it too. When it worked, the HISTORY file of the upgrade's backup folder says 'finished'."
+}
+
 # Another instance took the EFS over: base.sh wrote this instance's flag, and it is gone (during the install the guard
 # of base.sh has stopped it; after the reboot services-shutdown stops the services). The data are the other
 # instance's now: nothing is undone. (Not known without the ID)
@@ -377,9 +392,10 @@ Next: once the metadata answer again, run on the server: sudo /usr/local/sbin/in
     if efs_lost; then
       failed "before its READY check"
     elif [ -z "$down" ]; then
-      # an upgrade of the data, if this install made one, is finished: its backup is no longer the way back
-      /usr/local/sbin/upgrade-data commit
+      close_upgrade
       event READY "installed and rebooted, services up"
+      # on the instance: it was READY, so db-backup may close its upgrade later (upgrade-data commit-again)
+      touch /usr/local/etc/install-ready
       # before the signal: after it, a stack update can complete within seconds and look like a replacement
       whose
       signal SUCCESS
@@ -398,6 +414,8 @@ Last failure log: s3://$BUCKET_CONFIG/$last"
     else
       failed "services not running $((waited / 60)) minutes after the reboot: $down"
     fi ;;
+  alert)
+    alert "$2" "$3" ;;
   *)
-    echo "usage: install-finish result BASE_RC [USER_RC] | install-finish ready"; exit 2 ;;
+    echo "usage: install-finish result BASE_RC [USER_RC] | ready | alert SUBJECT TEXT"; exit 2 ;;
 esac
