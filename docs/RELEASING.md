@@ -62,7 +62,9 @@ Data is what lives on EFS and isn't rewritten on every new instance: the databas
 `flashlight`), the admin's settings files and the certificates and keys (`etc/`, `root/`), the spam filter's
 learning (`valkey/`, `rspamd/`), mail and the mail queue (`mail/`, `spool/`). A release that needs a one-off
 change to the data ships a migration (below). Before any upgrade, with or without a migration, the databases and
-the `etc`, `www`, `root` and `automation` folders are backed up, and restored if the install fails before READY.
+the `etc`, `www`, `root`, `automation` and `rspamd` folders are backed up, and restored if the install fails before
+READY. `rspamd/` is among them because a new Rspamd has changed its files before (4.3.1 renamed its settings file,
+which an older one then didn't find). `valkey/` isn't backed up: it holds only learning, and losing it costs relearning, not mail.
 
 Mail (`/mnt/mailserver/mail`) and the mail queue are never changed by a migration: they are not in the
 upgrade backup.
@@ -149,7 +151,7 @@ none.
 
 - after EFS is mounted and MariaDB is running, before any other service is configured;
 - with `bash -e`, so the first failing command fails the migration;
-- after a backup of all databases and of the `etc`, `www`, `root` and `automation` folders;
+- after a backup of all databases and of the `etc`, `www`, `root`, `automation` and `rspamd` folders;
 - one after another, from the data's release to the installer's release, so a user can skip releases. A release
   step without a migration does nothing.
 
@@ -184,8 +186,10 @@ change to the `flashlight` database goes into `storage-stats.sql` itself, which 
 The backup is `backup/upgrade-<from>-<to>-<date>/` (compressed dumps `db-*.sql.gz` and `users.sql.gz`,
 `files.tar.gz`, `versions`, and `databases`, the list of the dumps), kept 90 days. A restore first checks that all of it is
 there and readable (`whole` in `upgrade-data`), and changes nothing if not: whatever a release adds to the backup
-is added to that check too, for the backups that have it. After a failure the failed state is kept in its `failed/` folder and
-the install log in `install.log`. Its `HISTORY` file gets a line for each event (`note` in `upgrade-data`): a new
+is added to that check too, for the backups that have it. The folders with temporary files and logs go into the
+backup empty (`--exclude='.../*'` in `backup`), since a restored server needs them; a new one is excluded the same way
+and added to the list in `restore`. After a failure the failed state is kept in its `failed/` folder (the folders and
+a dump of each database; of a repeated restore in `failed/attempt-2/` and so on) and the install log in `install.log`. Its `HISTORY` file gets a line for each event (`note` in `upgrade-data`): a new
 event that changes a backup writes one too. When an upgrade to a release finishes (`commit`), the failed attempts
 at it or an older release are closed, and the nightly `db-backup` packs their `failed/` into `failed.tar.gz`
 (`pack-closed`); a successful application update closes its earlier failed updates the same way. The event log
@@ -335,7 +339,8 @@ The release fixes what was done on `develop` and builds the bridge from the prev
     config bucket, then a missing service after the reboot, one right after the other): `data back at` in the event
     log, `versions` as before, the old instance resumes by itself on a stack update without maintenance mode, and
     its services work (each takes its own folder on EFS). Two failures in a row matter: what the first one leaves
-    behind (a MariaDB user, for one) goes into the second one's backup.
+    behind (a MariaDB user, for one) goes into the second one's backup. How long bringing the data back took is in
+    the event log and in the backup's `HISTORY`.
 13. **Publish the files.** Make sure `vX.Y/packages/` holds exactly the release's packages: the ones it updates
     (steps 6 to 8) replaced, the old ones removed. Upload `s3bucket/` to
     `s3://flashlight-mail-server/vX.Y/` once more, keeping the layout, so the folder matches the release, and check

@@ -140,6 +140,13 @@ folder is frozen.
   forgotten, and the new release was built on half-upgraded data. The data now go back to the backup first, whatever
   release was being installed. If the data were used by an older server since, the install stops and asks: see
   docs/UPGRADING.md, "If an old upgrade was left open".
+- Failed upgrades: when bringing the data back failed twice (a dump that MariaDB refused, for example), every further
+  try failed too, even with the cause gone, also `upgrade-data rollback` by hand. And after the second try the
+  webmail had no `temp` and `logs` folders, so the next install stopped.
+- Failed upgrades: the spam filter's own data (its web interface settings, statistics and the whitelist of partner
+  domains) are in the upgrade backup too, and go back with the rest.
+- Failed upgrades: the databases as the failed install left them are kept in the backup's `failed/` before the old
+  ones are restored. How long bringing the data back took is in the event log and in `HISTORY`.
 
 ## [1.4] - 2026-12-17
 

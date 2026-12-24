@@ -855,8 +855,8 @@ themselves and are rarely needed.
   settings), not the messages.
 - **Deleted mailboxes:** their mail and calendars are kept 30 days in `mail/.deleted/` and can be restored
   ([how](INSTALL.md#mailboxes)).
-- **Upgrades:** before a data upgrade, the new instance backs up the databases and the `etc`, `www`, `root` and
-  `automation` folders, and restores them if the upgrade or the rest of the install fails before READY
+- **Upgrades:** before a data upgrade, the new instance backs up the databases and the `etc`, `www`, `root`,
+  `automation` and `rspamd` folders, and restores them if the upgrade or the rest of the install fails before READY
   ([UPGRADING](UPGRADING.md)). The backup is checked first; if a file of it is missing or damaged, nothing is changed.
   Before a web application update, the same for the application's database and folder. Kept 90 days.
 

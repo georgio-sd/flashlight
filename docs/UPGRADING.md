@@ -103,11 +103,12 @@ The new instance mounts EFS and compares the release of the data with its own re
 
 - **Same release:** a normal install. Only the configs and the instance are new.
 - **Older data:** it starts MariaDB and backs up everything an upgrade may touch: the databases and the `etc`,
-  `www`, `root` and `automation` folders on EFS. Mail itself is never changed by an upgrade and is not in this
-  backup. It records its own release for the data at once, so that no older release touches them from now on, and
-  runs the data changes of the releases in between, one release after another (most releases have none). If any
-  of them fails, it restores the whole backup, writes a `FAILED` line to the event log and stops. The backup stays
-  in `/mnt/mailserver/backup/upgrade-<from>-<to>-<date>` for 90 days.
+  `www`, `root`, `automation` and `rspamd` folders on EFS (not the temporary files and logs of the web
+  applications). Mail itself is never changed by an upgrade and is not in this backup. The instance records its own
+  release for the data at once, so that no older release touches them from now on, and runs the data changes of the
+  releases in between, one release after another (most releases have none). If any of them fails, it restores the
+  whole backup, writes a `FAILED` line to the event log and stops. The backup stays in
+  `/mnt/mailserver/backup/upgrade-<from>-<to>-<date>` for 90 days.
 - **Newer data** (an older release installed over data of a newer one): it stops before changing anything and
   writes a `FAILED` line.
 
@@ -117,12 +118,17 @@ failure, and the event log shows:
 
 ```
 UPGRADE  the install failed: the data go back to Flashlight 1.0 from backup/upgrade-1.0-1.1-20270301-021044
-UPGRADE  data back at Flashlight 1.0, as before the upgrade (this install's state kept in backup/upgrade-1.0-1.1-20270301-021044/failed)
+UPGRADE  data back at Flashlight 1.0, as before the upgrade, in 25 s (this install's state kept in backup/upgrade-1.0-1.1-20270301-021044/failed)
 FAILED   base.sh exit 1 at command '...'; install log: ...
 ```
 
 So a failed upgrade leaves your data exactly as before it, at the previous release. Mail that arrived in the
-minutes the new instance ran stays, since mail isn't in the backup.
+minutes the new instance ran stays, since mail isn't in the backup, and so does what the spam filter learned.
+
+A `WARN database ... couldn't be saved` line means that the copy of this database as the failed install left it
+couldn't be made. The data are brought back all the same. If the line says that the database isn't in the backup, it
+was made after the upgrade started and stays on the server: repair it or drop it before the next upgrade, which
+otherwise may stop because it can't back it up.
 
 Then it compares the web applications on EFS (PostfixAdmin, phpMyAdmin, Roundcube) with the release's versions.
 An older one is updated: its database and folder go to `/mnt/mailserver/backup/upgrade-<application>-<date>`
@@ -167,7 +173,7 @@ that gave up after three attempts stays up for diagnosis). As root:
     /usr/local/sbin/upgrade-data rollback
 
 It does what a failed install does. It stops the services that write to EFS and puts back the databases,
-MariaDB's users, the `etc`, `www`, `root` and `automation` folders and `versions` from the backup named in
+MariaDB's users, the `etc`, `www`, `root`, `automation` and `rspamd` folders and `versions` from the backup named in
 `upgrade_pending=`. Then it writes `data back at Flashlight <old release>` to the event log. An instance of the
 previous release that waits for the data then resumes by itself (`RESUME`); otherwise go back to your previous
 release, or run step 3 again.
@@ -257,13 +263,13 @@ ended (finished, or failed and rolled back), and what was packed later. Read it 
 
 | File | What it is |
 |---|---|
-| `files.tar.gz`, `db-*.sql.gz`, `users.sql.gz`, `versions` | The data before the upgrade: the `etc`, `www`, `root` and `automation` folders, the databases, MariaDB's users and the release of the data |
+| `files.tar.gz`, `db-*.sql.gz`, `users.sql.gz`, `versions` | The data before the upgrade: the `etc`, `www`, `root`, `automation` and (from 1.5) `rspamd` folders, the databases, MariaDB's users and the release of the data |
 | `databases` | The list of the databases in the backup, to notice a missing one (from 1.5) |
 | `owners` | The owners of the spam filter's and antivirus's folders (`valkey/`, `rspamd/`, `clamav/`) before the upgrade, given back if it fails |
 | `db-<database>.sql.gz`, `old.tar.gz` | The web application before its update: its database and its folder |
 | `upgrade-<from>-<to>.sh` | The data change of a release, kept where it ran |
 | `install.log` | The install log of an attempt that failed |
-| `failed/` | What a failed attempt left (its folders, and the dump of a database it created), for finding the cause |
+| `failed/` | What a failed attempt left (its folders and, from 1.5, dumps of its databases), for finding the cause. If the backup had to be restored again, what was there before the second restore is in `failed/attempt-2/`, and so on |
 | `failed.tar.gz` | The same, packed: once a later upgrade to that release (or a newer one) worked, the nightly `db-backup` packs it, as the cause no longer needs looking into. Going back to the previous release packs nothing |
 
 Backups made by releases before 1.3 have no `HISTORY`, and their dumps are not compressed (`.sql`).

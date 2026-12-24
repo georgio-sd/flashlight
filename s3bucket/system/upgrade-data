@@ -112,15 +112,16 @@ backup() {
   done
   # what must be here for a restore (whole)
   grep -vxE 'information_schema|performance_schema|mysql|sys' <<< "$dbs" > $dir/databases || return 1
-  # (GNU tar applies --exclude only to the paths after it)
+  # (of temporary files and logs only the empty folders, with their owners: a restored server needs them. rspamd/ is
+  # there only with the spam filter. GNU tar applies --exclude only to the paths after it)
   tar czf $dir/files.tar.gz -C $efs \
-    --exclude=www/webmail/temp --exclude=www/webmail/logs --exclude=www/admin/phpmyadmin/tmp \
-    --exclude=www/admin/padmin/templates_c --exclude=www/dav/logs \
-    etc www root automation || return 1
+    --exclude='www/webmail/temp/*' --exclude='www/webmail/logs/*' --exclude='www/admin/phpmyadmin/tmp/*' \
+    --exclude='www/admin/padmin/templates_c/*' --exclude='www/dav/logs/*' \
+    etc www root automation $([ -d $efs/rspamd ] && echo rspamd) || return 1
   tar tzf $dir/files.tar.gz > /dev/null || return 1
-  # the owners of the services' own folders (not in files.tar.gz), for restore: up to 1.3 their users got their IDs
-  # from the packages, and 1.4 gives them fixed ones (base.sh), so an older instance that resumes after a failed
-  # upgrade needs its own owners back
+  # the owners of the services' own folders, for restore: up to 1.3 their users got their IDs from the packages, and
+  # 1.4 gives them fixed ones (base.sh), so an older instance that resumes after a failed upgrade needs its own
+  # owners back
   for d in valkey rspamd clamav; do
     [ ! -d $efs/$d ] || stat -c "%u:%g $d" $efs/$d
   done > $dir/owners
@@ -149,28 +150,33 @@ whole() {
   [ -z "$bad" ] || { echo "${bad#, }"; return 1; }
 }
 
-# Back to the state of the backup, if the backup is whole (else nothing is moved or dropped). The failed state is
-# kept next to the backup for diagnosis (a database made after the backup as a dump there). The release in versions
-# goes back last, only if all the rest worked: data restored in part still belong to the new release, so an older
-# instance doesn't take them over.
+# Back to the state of the backup, if the backup is whole (else nothing is moved or dropped). The state before it is
+# kept next to the backup for diagnosis: the folders and a dump of each database in failed/, of a repeated restore in
+# failed/attempt-2, attempt-3 and so on. The release in versions goes back last, only if all the rest worked: data
+# restored in part still belong to the new release, so an older instance doesn't take them over.
 restore() {
-  local dir=$1 sql db dbs d users keep u bad rc=0
+  local dir=$1 sql db dbs d users keep u bad failed rc=0 n=1 start=$SECONDS databases
   if ! bad=$(whole $dir); then
     note $dir "not restored, nothing changed: this backup isn't whole (missing or damaged: $bad)"
     instance-log FAILED "${dir#$efs/} isn't whole (missing or damaged: $bad), so nothing was restored or changed. What to do: docs/UPGRADING.md, \"If the upgrade backup isn't whole\""
     return 1
   fi
+  failed=$dir/failed
+  while [ -n "$(ls -A $failed 2> /dev/null)" ]; do n=$((n + 1)); failed=$dir/failed/attempt-$n; done
   # (--numeric-owner: the owners as they were, not mapped by name to this instance's users)
-  mkdir -p $dir/failed $dir/restored && tar xzf $dir/files.tar.gz --numeric-owner -C $dir/restored || return 1
-  for d in etc www root automation; do
-    if [ -e $efs/$d ]; then mv $efs/$d $dir/failed/$d || return 1; fi
+  mkdir -p $failed $dir/restored && tar xzf $dir/files.tar.gz --numeric-owner -C $dir/restored || return 1
+  # (rspamd/ only if the backup has it: not without the spam filter, nor in a backup made before 1.5)
+  for d in etc www root automation rspamd; do
+    [ -e $dir/restored/$d ] || continue
+    if [ -e $efs/$d ]; then mv $efs/$d $failed/$d || return 1; fi
     mv $dir/restored/$d $efs/$d || return 1
   done
   rmdir $dir/restored
-  # the folders that were not in the backup (temporary files, logs) go back where they were, if the restored data
-  # have their parent (not www/dav/logs into data older than the calendar)
+  # the temporary files and logs go back from where this restore moved them, in place of the empty folders of the
+  # backup, if the restored data have their parent (not www/dav/logs into data older than the calendar)
   for d in www/webmail/temp www/webmail/logs www/admin/phpmyadmin/tmp www/admin/padmin/templates_c www/dav/logs; do
-    [ -e $dir/failed/$d ] && [ ! -e $efs/$d ] && [ -d $efs/${d%/*} ] && mv $dir/failed/$d $efs/$d
+    [ -e $failed/$d ] && [ -d $efs/${d%/*} ] || continue
+    [ ! -e $efs/$d ] || rmdir $efs/$d && mv $failed/$d $efs/$d || rc=1
   done
   # the services' own folders back to the owners they had (the failed install gave them its users)
   if [ -f $dir/owners ]; then
@@ -178,11 +184,21 @@ restore() {
       [ -d $efs/$d ] && { chown -R $owner $efs/$d || rc=1; }
     done < $dir/owners
   fi
+  # The databases as they are now are saved before they are dropped. A database that can't be saved (damaged, no space)
+  # doesn't stop the restore: one the backup has is restored all the same, any other stays, as it is the only copy.
+  databases=$SECONDS
   dbs=$(mariadb -N -B -u root -e 'SHOW DATABASES') || return 1
   for db in $(grep -vxE 'information_schema|performance_schema|mysql|sys' <<< "$dbs"); do
-    [ -f $dir/db-$db.sql.gz ] || [ -f $dir/db-$db.sql ] && continue
-    { dump $dir/failed/db-$db.sql.gz --single-transaction --routines --events --databases $db &&
-      mariadb -u root -e "DROP DATABASE \`$db\`"; } || rc=1
+    if dump $failed/db-$db.sql.gz --single-transaction --routines --events --databases $db; then
+      [ -f $dir/db-$db.sql.gz ] || [ -f $dir/db-$db.sql ] || mariadb -u root -e "DROP DATABASE \`$db\`" || rc=1
+      continue
+    fi
+    rm -f $failed/db-$db.sql.gz
+    if [ -f $dir/db-$db.sql.gz ] || [ -f $dir/db-$db.sql ]; then
+      instance-log WARN "database $db couldn't be saved to ${failed#$efs/} as the failed install left it; it is restored from the backup all the same"
+    else
+      instance-log WARN "database $db couldn't be saved to ${failed#$efs/} and isn't in the backup, so it wasn't dropped: the next upgrade may stop at its backup, repair or drop this database by hand before it"
+    fi
   done
   for sql in $dir/db-*.sql $dir/db-*.sql.gz; do
     [ -f $sql ] || continue
@@ -203,6 +219,7 @@ restore() {
     rc=1
   fi
   load $users || rc=1
+  note $dir "restoring this backup $([ $rc = 0 ] || echo 'failed and ')took $((SECONDS - start)) s ($((SECONDS - databases)) s of it the databases); the state before it is in ${failed#$dir/}/"
   [ $rc = 0 ] && cp -p $dir/versions $file.tmp && mv $file.tmp $file
 }
 
@@ -431,7 +448,7 @@ case "$1" in
     if systemctl start mariadb && restore $dir; then
       systemctl stop mariadb
       note $dir "the install failed, the data were restored from this backup; failed/ is what the install left"
-      instance-log UPGRADE "data back at Flashlight $from, as before the upgrade (this install's state kept in $pending/failed)"
+      instance-log UPGRADE "data back at Flashlight $from, as before the upgrade, in $SECONDS s (this install's state kept in $pending/failed)"
     else
       systemctl stop mariadb
       note $dir "the install failed, and restoring this backup failed too: restore it by hand"
