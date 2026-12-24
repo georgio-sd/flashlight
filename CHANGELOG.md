@@ -140,6 +140,9 @@ folder is frozen.
   forgotten, and the new release was built on half-upgraded data. The data now go back to the backup first, whatever
   release was being installed. If the data were used by an older server since, the install stops and asks: see
   docs/UPGRADING.md, "If an old upgrade was left open".
+- Upgrades: if the end of an upgrade couldn't be written to the EFS, nobody learned of it, and the next install brought
+  back the data from before the upgrade. The server now tries for half a minute, then writes a `FAILED` line with the
+  command that closes the upgrade.
 - Failed upgrades: when bringing the data back failed twice (a dump that MariaDB refused, for example), every further
   try failed too, even with the cause gone, also `upgrade-data rollback` by hand. And after the second try the
   webmail had no `temp` and `logs` folders, so the next install stopped.
