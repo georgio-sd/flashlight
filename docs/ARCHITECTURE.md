@@ -136,9 +136,12 @@ associations, SNS subscriptions), short-lived Spot requests, and the network obj
    schedules a check for after the reboot; on failure, see below. After a good install the instance reboots, into
    the new kernel if the update brought one. A failed install doesn't reboot, so the services configured before
    the failure never start on a half-configured server.
-5. **`install-finish ready`** runs once after the reboot: when all services of the list are up (it waits up to
-   2 minutes) and the EFS is still this instance's, it writes `READY` to the event log and signals SUCCESS to
-   CloudFormation. It needs the instance's ID from the instance metadata and waits up to 3 minutes for it; without
+5. **`install-finish ready`** runs once after the reboot: when all services of the list are up and the EFS is still
+   this instance's, it writes `READY` to the event log and signals SUCCESS to CloudFormation. It waits up to 6
+   minutes for the services (they start one after another, see [Services](#services)), during a stack operation
+   not beyond the 24th minute of the group's 30, which leaves time to bring the data back. If CloudFormation doesn't
+   take the signal, it is repeated as long as the operation runs; if the operation then fails all the same, there
+   is a `WARN` line and an alert email. It needs the instance's ID from the instance metadata and waits up to 3 minutes for it; without
    it there is no check, only a `FAILED` line with the command that makes the check later.
 
 An install takes 6 to 10 minutes from the instance's start to READY, depending on the instance type and on
@@ -190,6 +193,7 @@ with it subscribes it again. The server never subscribes anyone itself.
 | Event | Sent by | Emails |
 |---|---|---|
 | An install after a replacement failed | `install-finish` | The first failure ("retrying"; a new instance tries 5 minutes later), the last of 3 failures within 3 hours ("server is DOWN"; that instance stays up for diagnosis), and the first working install after failures ("up again"; the newest failure log it reported is kept in `log/alert-last-failure` on EFS, so each run of failures gets one). If the stack's status can't be read, one email ("no retry") and no further attempt. Stack creates and updates send none: the person running them watches |
+| CloudFormation didn't take the SUCCESS signal of a server that works | `install-finish` | One, also during a stack create or update: the stack rolls back and deletes this server, so the update must be run again |
 | The install can't start | UserData | One per attempt, about every 35 minutes. No "up again" afterwards: without the bucket and EFS the instance has nowhere to record the failure |
 | No instance for 15 minutes | CloudWatch alarm `<stack>-no-mail-server-instance` on the group's `GroupInServiceInstances` metric (collected only with AlertEmail, at no cost) | ALARM once, OK when an instance runs again. AWS has no capacity for the instance types (Spot or On-Demand); a normal replacement leaves the group empty for a few minutes only. A new alarm goes from INSUFFICIENT_DATA to OK and sends one OK email: when AlertEmail is set on an existing stack and when maintenance ends (the alarm is made again). A stack update keeps the alarm and its state |
 

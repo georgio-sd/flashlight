@@ -215,11 +215,14 @@ after a failure, and the new instance installs itself. With AlertEmail you get a
 | server install failed on a new instance, retrying | The install on a new instance failed; another one tries in 5 minutes (while a stack update runs, 5 minutes after its end) |
 | server is DOWN, install failed 3 times | Three installs in a row failed; no more attempts. The last instance stays up so you can look at it |
 | server is up again | An install worked after failed ones |
+| the stack update didn't learn that the new server works | The new server is ready, but AWS CloudFormation didn't take its signal for half an hour, and rolls the update back. Run the same update again |
+| the new server couldn't be checked | The instance metadata of AWS didn't answer for 3 minutes after the reboot. The email has the command that makes the check later |
 | the install can't start on a new instance | The new instance can't even begin the install (the AWS CLI or the config bucket isn't available). It repeats about every 35 minutes until an install works. No "up again" email follows here: the instance can't record the failure anywhere, so when these emails stop, check that mail works |
 | ALARM: "...-no-mail-server-instance" | For 15 minutes AWS couldn't start any instance: no free capacity of the instance types. AWS keeps trying; for a server sooner, update the stack with On-Demand or a second instance type |
 | OK: "...-no-mail-server-instance" | An instance runs again (the install itself is reported by the emails above). One OK email also comes right after the alarm is made: when you first set AlertEmail on a running server and when you switch maintenance off. It only shows the emails arrive |
 
-A failed stack create or update sends no email: the stack rolls back, and you see it in the console.
+A failed stack create or update sends no email: the stack rolls back, and you see it in the console. Only the two
+emails about a new server that works, or couldn't be checked, come during a stack operation too.
 
 - **Use outside addresses.** When the server is down, it can't receive mail, so an address on one of its own
   domains would never get the alert. AdminEmail stays as it is; AlertEmail can be the same outside address or

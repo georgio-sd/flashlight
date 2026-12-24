@@ -162,6 +162,12 @@ folder is frozen.
   the backup of an upgrade that isn't finished.
 - New server: if the instance metadata of AWS didn't answer in the first moments after the reboot, a good install was
   not reported to CloudFormation, which then rolled the stack update back. The server now waits for it.
+- New server: a good install counted as failed when a service needed more than 2 minutes to start after the reboot
+  (the antivirus and the spam filter on a small instance, for example), and an update was rolled back. The server now
+  waits up to 6 minutes.
+- Stack updates: when the signal that the new server works got lost on its way to CloudFormation, the stack rolled back
+  and deleted the good server, with no trace in the event log. The signal is now repeated, and if it doesn't get
+  through, there is a `WARN` line and an email.
 - New server: `READY` is no longer written, and a stack update no longer ends well, when another instance has just
   taken the mail storage over.
 - New server: when AWS replaced the server while a stack update was running or rolling back (a Spot interruption, for

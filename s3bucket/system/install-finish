@@ -38,6 +38,14 @@ efs=/mnt/mailserver
 log=/var/log/flashlight-install.log
 env_file=/usr/local/etc/install-finish.env
 max_attempts=3
+# How long READY waits for the services after the reboot. They start one after another, and a slow start isn't a
+# failure: clamd may take 2 minutes, Rspamd after it 1 (base.sh, their ready.conf), a crashed service starts again after
+# 30 seconds, and Postfix comes last.
+services_minutes=6
+# But a stack operation waits only 30 minutes for the signal, from the creation of the group: CreationPolicy (PT30M) of
+# the group in 2-deployment.yaml. From this minute on READY waits no longer (2 minutes in any case), so there is still
+# time to bring the data back. It depends on that CreationPolicy: change the two together.
+stack_deadline=24
 # the services that must be up after the install: base.sh lists them (they depend on the stack's parameters)
 services=${SERVICES:-"mariadb postfix dovecot httpd php-fpm opendkim"}
 if [ -z "$SERVICES" ] && [ -f /usr/local/etc/flashlight-services ]; then
@@ -69,8 +77,9 @@ event() {
   mountpoint -q $efs && { mkdir -p $efs/log; echo "$line" >> $efs/log/instance.log; }
 }
 
+exec 3>&1
 aws_do() {
-  if [ "$DRY_RUN" = 1 ]; then echo "DRY RUN: aws $*"; else aws "$@"; fi
+  if [ "$DRY_RUN" = 1 ]; then echo "DRY RUN: aws $*" >&3; else aws "$@"; fi
 }
 
 # alert "subject" "text": an email to the AlertEmail addresses (nothing without the alert topic)
@@ -130,10 +139,10 @@ stack_status() {
 # the operation waits for the new group's instance; a SUCCESS taken for that one would end the update without a new
 # server and delete the old group with the working one. The operation's start is the stack's LastUpdatedTime (at its
 # creation CreationTime), which a rollback doesn't move. If the group can't be found out, a running operation counts as
-# the one that started this instance. Sets also status (the stack's).
+# the one that started this instance. Sets also status (the stack's) and group_age (seconds; empty if not known).
 whose() {
   local started group made
-  kind=unknown foreign=""
+  kind=unknown foreign="" group_age=""
   read -r status started < <(aws cloudformation describe-stacks --stack-name "$STACK" --region "$AWS_REGION" \
     --query 'Stacks[0].[StackStatus,LastUpdatedTime||CreationTime]' --output text 2> /dev/null)
   status=${STACK_STATUS:-$status}
@@ -143,10 +152,12 @@ whose() {
     --query 'AutoScalingGroups[0].CreatedTime' --output text 2> /dev/null)
   started=$([ -n "$started" ] && date -d "$started" +%s 2> /dev/null)
   made=$([ -n "$made" ] && date -d "$made" +%s 2> /dev/null)
+  [ -n "$made" ] && group_age=$(( $(date +%s) - made ))
   [ -n "$started" ] && [ -n "$made" ] && [ "$made" -lt "$started" ] && foreign=1
   case "$status" in
     DELETE_IN_PROGRESS) kind=stack ;;
-    *_COMPLETE) kind=replace ;;
+    # (the cleanup after an update: the operation has had its signal, only the old group is still being deleted)
+    *_COMPLETE | UPDATE_COMPLETE_CLEANUP_IN_PROGRESS) kind=replace ;;
     *_IN_PROGRESS) if [ -n "$foreign" ]; then kind=replace; else kind=stack; fi ;;
     # a stack operation that broke off (UPDATE_ROLLBACK_FAILED)
     *_FAILED) [ -n "$foreign" ] && kind=replace ;;
@@ -167,12 +178,40 @@ wait_for_stack() {
   done
 }
 
-# (without the ID CloudFormation can't tell whose signal it is, and refuses it)
+# signal SUCCESS|FAILURE: to the stack operation that waits for this instance (whose, before it). A lost SUCCESS makes
+# CloudFormation roll the update back and delete a good server, so a call that fails is repeated: SUCCESS as long as the
+# operation runs (30 minutes at most), FAILURE for 5 minutes (without it the operation fails by its timeout). A
+# failed call may have got through all the same, and the same ID isn't taken twice: so what counts is the stack.
 signal() {
+  local err now waited=0 limit=300
   [ -z "$foreign" ] || return 0
+  # (without the ID CloudFormation can't tell whose signal it is, and refuses it)
   [ -n "$id" ] || return 1
-  aws_do cloudformation signal-resource --stack-name "$STACK" --logical-resource-id AutoScalingGroup \
-    --unique-id "$id" --status "$1" --region "$AWS_REGION" 2> /dev/null
+  [ $1 = SUCCESS ] && limit=1800
+  until err=$(aws_do cloudformation signal-resource --stack-name "$STACK" --logical-resource-id AutoScalingGroup \
+      --unique-id "$id" --status "$1" --region "$AWS_REGION" 2>&1 > /dev/null); do
+    # after a replacement nothing waits for the signal
+    [ $kind != replace ] || return 0
+    now=$(stack_status)
+    case "$now" in
+      # the operation has failed: that is what FAILURE is for, but SUCCESS came too late
+      *ROLLBACK* | *_FAILED | DELETE_*) [ $1 = SUCCESS ] || return 0; waited=$limit ;;
+      # it has ended well: the signal got through, or isn't needed any more
+      *_COMPLETE | *_COMPLETE_CLEANUP_IN_PROGRESS) return 0 ;;
+    esac
+    if [ $waited -ge $limit ]; then
+      event WARN "CloudFormation didn't take this instance's $1 signal (stack: ${now:-status unknown}; ${err//$'\n'/ })"
+      [ $1 = SUCCESS ] && alert "the stack update didn't learn that the new server works" \
+        "The new mail server is installed and works, but its SUCCESS signal didn't reach CloudFormation. Without it CloudFormation takes the update for a failed one, rolls the stack back and deletes this server.
+
+Stack status: ${now:-unknown}
+Error: $err
+Next: look at the stack in the CloudFormation console. If it was rolled back, run the same update again. An upgrade of the data stays done: until then the previous release can't use them."
+      return 1
+    fi
+    sleep 30
+    waited=$((waited + 30))
+  done
 }
 
 # Another instance took the EFS over: base.sh wrote this instance's flag, and it is gone (during the install the guard
@@ -318,12 +357,20 @@ A stack operation waits for this check and fails without it after 30 minutes, an
 Next: once the metadata answer again, run on the server: sudo /usr/local/sbin/install-finish ready"
       exit 1
     fi
-    # services may still be starting: wait up to 2 minutes
-    for i in $(seq 24); do
-      efs_lost && break
+    # services may still be starting
+    whose
+    limit=$((services_minutes * 60))
+    if [ $kind != replace ] && [ -n "$group_age" ]; then
+      left=$((stack_deadline * 60 - group_age))
+      [ $left -ge 120 ] || left=120
+      [ $left -ge $limit ] || limit=$left
+    fi
+    waited=0
+    until efs_lost; do
       down=$(for s in $services; do systemctl is-active -q $s || echo -n "$s "; done); down=${down% }
-      [ -z "$down" ] && break
+      [ -n "$down" ] && [ $waited -lt $limit ] || break
       sleep 5
+      waited=$((waited + 5))
     done
     # the services of this instance may still run when another one has just taken the EFS over (services-shutdown looks
     # every 15 seconds): no READY then, a stack operation would end without a working server
@@ -349,7 +396,7 @@ Last failure log: s3://$BUCKET_CONFIG/$last"
         echo "$last" > $efs/log/alert-last-failure
       fi
     else
-      failed "services not running after the reboot: $down"
+      failed "services not running $((waited / 60)) minutes after the reboot: $down"
     fi ;;
   *)
     echo "usage: install-finish result BASE_RC [USER_RC] | install-finish ready"; exit 2 ;;
