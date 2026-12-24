@@ -188,6 +188,12 @@ folder is frozen.
   stopped after 30 minutes, brings the data back and reports the failure. CloudFormation waits up to 100 minutes, only
   for a server that is gone without a word: a good or a failed install ends the wait at once, as before. An update also
   has the time now when AWS takes the new Spot instance back in the middle of it.
+- New server: the first steps of the install (the update of the operating system, the AWS CLI, the downloads) had no
+  time limit. When one of them hung after a replacement, mail was down with no further try and no email. They have limits
+  now, and slow package mirrors are left for faster ones. If the update of the operating system fails, the event log
+  has a `WARN` line.
+- New server: when the installer couldn't be downloaded from the config bucket, a stack update waited for its whole
+  timeout. It now fails at once, also without AlertEmail, and the server in service isn't touched.
 - New server: when AWS replaced the server while a stack update was running or rolling back (a Spot interruption, for
   example) and the install failed, there was no second try and no alert email. Now there are both, and the server
   reports nothing to the stack update, which waits for another one.

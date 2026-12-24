@@ -234,6 +234,11 @@ installer_release=$(/usr/local/sbin/upgrade-data release)
 if [ "$FLASHLIGHT_TEMPLATE" != "$installer_release" ]; then
   /usr/local/sbin/instance-log WARN "the stage 2 template is of Flashlight ${FLASHLIGHT_TEMPLATE:-older than 1.3}, the installer files in the config bucket of $installer_release: update stage 2 to $installer_release (docs/UPGRADING.md)"
 fi
+# The OS update (UserData, dnf upgrade) can fail, when no package mirror answers for example: the install goes on, and
+# without this line nobody would learn of it. (OS_UPDATE is empty with a template up to 1.4)
+if [ "${OS_UPDATE:-0}" != 0 ]; then
+  /usr/local/sbin/instance-log WARN "the update of the operating system failed (dnf upgrade, exit $OS_UPDATE), the install goes on: some packages stay as old as the server image until the next rebuild (details in the install log)"
+fi
 # image of this instance and its OS before and after the OS update (information only)
 /usr/local/sbin/upgrade-data set image "$(imds ami-id) ${IMAGE_OS:-unknown OS}"
 /usr/local/sbin/upgrade-data set os "$(. /etc/os-release && echo "$PRETTY_NAME")"

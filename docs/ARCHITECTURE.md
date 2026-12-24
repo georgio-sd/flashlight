@@ -85,9 +85,12 @@ associations, SNS subscriptions), short-lived Spot requests, and the network obj
 ### Install
 
 1. **UserData** (in the launch template) sets up the basics: turns SELinux off, makes the AWS CLI retry
-   temporary errors, updates the operating system (`dnf upgrade`), installs the AWS CLI, downloads
-   `install-finish` first (so even an install that can't go on is reported), then downloads and runs `base.sh`
-   from the config bucket, stopping it after 30 minutes if it hangs. The install log goes to the root-only
+   temporary errors and `dnf` leave slow mirrors (`minrate=100k`), updates the operating system (`dnf upgrade`),
+   installs the AWS CLI, downloads `install-finish` first (so even an install that can't go on is reported), then
+   downloads and runs `base.sh` from the config bucket. Each of these steps has a time limit (see
+   [When an install fails](#when-an-install-fails)). A failed `dnf upgrade` doesn't stop the install, `base.sh` writes a
+   `WARN` line. One that was cut off, by its limit or because the memory was full, may leave packages installed in
+   part, so `base.sh` isn't run and the install fails. The install log goes to the root-only
    `/var/log/flashlight-install.log`. It traces every command, except the steps that handle passwords and keys:
    those show only a `+ secret_step <what it does>` line, so the log, also its copy in the config bucket, holds
    no passwords.
@@ -172,20 +175,21 @@ Then:
   took the EFS over during the 5 minutes, nothing is asked for: a new instance would take the EFS from it.
 
 The timeout of the stack (CreationPolicy, 100 minutes from the creation of the group) is only for an instance that is
-gone or hangs without a word. It is longer than all the limits of the install together, so whatever hangs, its own
+gone or hangs without a word. It covers all the limits of the install together, so whatever hangs, its own
 limit stops it first, and the data go back before CloudFormation deletes the instance:
 
 | Step | Limit, minutes (one of them until KILL) | Usual |
 |---|---|---|
 | Start of the instance | 2 | 1 |
 | `dnf upgrade` | 21 | 1 to 5 |
-| AWS CLI and downloads | 6 | under 1 |
+| AWS CLI | 6 | under 1 |
+| Four downloads from the config bucket | 4 | seconds |
 | `base.sh` | 31 | 3 to 10; 14 when it first undoes an unfinished upgrade |
 | `user-script.sh` | 11 | the admin's |
 | Reboot | 6 | under 1 |
 | `READY` and the Elastic IP | 7 | under 1, up to 4 |
 | Bringing the data back, the log, the signal | 12 | 4 to 7 |
-| All | 96 | |
+| All | 100 | |
 
 It also leaves room for a second instance, when AWS takes the new Spot instance back during an update: the count goes on
 from the creation of the group. UserData passes the number to `install-finish` (`STACK_TIMEOUT`); without it (a stage 2
@@ -199,10 +203,11 @@ but the next try waits until the operation has ended: a new instance of the old 
 the update installs, and make the update fail.
 
 If the install can't even start (the AWS CLI can't be installed, or the config bucket can't be read), there is no
-`install-finish` to report it. UserData then sends the alert email itself (with the AWS CLI, or without it with
-`curl` signing the request with the instance role's keys), and the instance turns itself off after 30 minutes,
-which terminates it, and the Auto Scaling group starts a new one. Until an install works, this repeats about
-every 35 minutes, with one alert email each time.
+`install-finish` to report it. UserData then doesn't run `base.sh`, so a server that is in service keeps the EFS. It
+sets a shutdown in 30 minutes, which terminates the instance, and the Auto Scaling group starts a new one. Then it
+signals FAILURE, so a stack create or update fails at once, and sends the alert email, both with `curl`, which signs
+the requests with the instance role's keys. Until an install works, this repeats about every 35 minutes, with one alert
+email each time.
 
 ### Alert emails
 
@@ -223,7 +228,7 @@ with it subscribes it again. The server never subscribes anyone itself.
 | The newer instance is gone, but the older one can't read which release the data belong to for 6 minutes | `services-shutdown` | One, and one more ("up again") when it is back |
 | The newer instance is gone, but the older one can't use the data | `services-shutdown` | One, when no stack operation runs any more: "its data belong to a newer release" (the admin acts), or "installing it on a new instance" (it asked for one) |
 | An older instance is taking over again after a newer one is gone, but its services or the Elastic IP aren't back after 6 minutes | `services-shutdown` | One, and one more ("up again") when everything is back |
-| The install can't start | UserData | One per attempt, about every 35 minutes. No "up again" afterwards: without the bucket and EFS the instance has nowhere to record the failure |
+| The install can't start | UserData | One per attempt, about every 35 minutes, also during a stack create or update (which then fails). No "up again" afterwards: without the bucket and EFS the instance has nowhere to record the failure |
 | No instance for 15 minutes | CloudWatch alarm `<stack>-no-mail-server-instance` on the group's `GroupInServiceInstances` metric (collected only with AlertEmail, at no cost) | ALARM once, OK when an instance runs again. AWS has no capacity for the instance types (Spot or On-Demand); a normal replacement leaves the group empty for a few minutes only. A new alarm goes from INSUFFICIENT_DATA to OK and sends one OK email: when AlertEmail is set on an existing stack and when maintenance ends (the alarm is made again). A stack update keeps the alarm and its state |
 
 At `READY`, `install-finish` also compares AlertEmail (read from the stack's parameters) with the topic's

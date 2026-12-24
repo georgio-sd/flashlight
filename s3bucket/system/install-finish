@@ -6,7 +6,8 @@
 # installing its helpers or mounting EFS.
 #
 #   install-finish result BASE_RC [USER_RC]   from UserData, after base.sh and user-script.sh; UserData then
-#                                             reboots, but only after a good install
+#                                             reboots, but only after a good install. BASE_RC: base.sh's exit code,
+#                                             over-MINUTES (stopped by its limit), os-... (not run, dnf upgrade was cut off)
 #   install-finish ready                      from cron after the reboot (scheduled only after a good install)
 #   install-finish alert "subject" "text"     sends an alert email (for the other scripts)
 #   install-finish address                    takes the Elastic IP (base.sh)
@@ -389,6 +390,9 @@ case "$1" in
       # a step that handles passwords runs untraced: its name instead (base.sh, secret_step)
       [ "$cmd" = secret_step ] && cmd="secret step: $(grep '^+ secret_step ' $log | tail -1 | cut -d' ' -f3-)"
       case "$base_rc" in
+        # UserData didn't run base.sh: dnf upgrade was cut off, and what it was installing may be there in part
+        os-over-*) failed "the update of the operating system (dnf upgrade) was stopped, still running after ${base_rc#os-over-} minutes: packages may be installed in part, so base.sh wasn't run" ;;
+        os-*) failed "the update of the operating system (dnf upgrade) was killed (exit ${base_rc#os-}, by the system when the memory is full): packages may be installed in part, so base.sh wasn't run" ;;
         # UserData stopped a hung install
         over-*) failed "base.sh still running after ${base_rc#over-} minutes, stopped at command '$cmd'" ;;
         # (124 also from a template up to 1.4: its limit of 60 minutes, or that of a command in base.sh)

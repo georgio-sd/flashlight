@@ -348,6 +348,10 @@ The release fixes what was done on `develop` and builds the bridge from the prev
     - an install that hangs after the data were upgraded (a long `sleep` at the end of `base.sh` in the stand's config
       bucket): it is stopped after 30 minutes, the data go back, FAILURE reaches the stack, and CloudFormation hasn't
       given up before that;
+    - an update with `install-finish` missing in the stand's config bucket: the email comes, the stack fails at once
+      (UserData's own FAILURE), and the server in service hasn't noticed anything;
+    - an update from a template with a limit of a few seconds for `dnf upgrade`: the install log in the config bucket has
+      a `FAILED` line that names it (the EFS isn't mounted yet, so the event log has none), and `base.sh` wasn't run;
     - the SUCCESS signal sent a second time by hand with the same instance ID while the update still runs, and what
       AWS answers;
     - an instance of the old group replaced during an update (terminate it by hand): CloudTrail has no `SignalResource`

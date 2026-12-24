@@ -630,6 +630,10 @@ Resources:
             mkdir -p /root/.aws
             printf '[default]\nretry_mode = standard\nmax_attempts = 6\n' > /root/.aws/config
             #
+            # Every dnf here and in base.sh leaves a mirror slower than 100 KB/s (for 30 seconds) for the next one. Its own
+            # limit is 1 KB/s: a download at 6 KB/s once made an install take 40 minutes
+            sed -i '/^\[main\]/a minrate=100k' /etc/dnf/dnf.conf
+            #
             # Steps that may hang (a download that never ends, for example) have a limit: TERM, and KILL a minute later.
             # "start" before such a step, "over MINUTES" after it: did it run into its limit? The time tells it, not the
             # exit code: timeout ends with 124, or 137 after KILL, but a command in the step can do that too (137: killed by
@@ -641,29 +645,87 @@ Resources:
             export IMAGE_OS="$(. /etc/os-release && echo "$PRETTY_NAME")"
             #
             # Updating the OS first, so everything below is installed and configured on the current
-            # package versions (a new kernel starts with the reboot at the end)
-            dnf upgrade -y >> /var/log/flashlight-install.log 2>&1
-            echo "dnf upgrade finished with code $? (details: /var/log/flashlight-install.log)"
+            # package versions (a new kernel starts with the reboot at the end). The image is that of the last stage 1
+            # update, so the older the server's release, the longer this takes.
+            # If it fails (no mirror answers, for example), the install goes on with the packages there are, and base.sh writes
+            # a WARN line (OS_UPDATE). If it was cut off, by the limit or killed, packages may be installed in part,
+            # a kernel that doesn't boot for example: then base.sh isn't run (base_rc), and a new instance starts afresh
+            start
+            timeout -k 1m 20m dnf upgrade -y >> /var/log/flashlight-install.log 2>&1
+            export OS_UPDATE=$?
+            base_rc=""
+            if [ $OS_UPDATE -ne 0 ] && over 20; then base_rc=os-over-20
+            elif [ $OS_UPDATE -gt 128 ]; then base_rc=os-$OS_UPDATE
+            fi
+            echo "dnf upgrade finished with code $OS_UPDATE $base_rc (details: /var/log/flashlight-install.log)"
             #
             # Installing awscli (AlmaLinux AppStream package)
             cd ~
-            dnf install -y awscli2
+            timeout -k 1m 5m dnf install -y awscli2
             #
             # install-finish decides what happens after the install (READY, or FAILED with retries/rollback)
-            aws s3 cp s3://${bucketconfig}/install-finish /usr/local/sbin/
+            timeout 1m aws s3 cp s3://${bucketconfig}/install-finish /usr/local/sbin/
             chmod 700 /usr/local/sbin/install-finish
+            if [ ! -x /usr/local/sbin/install-finish ]; then
+              # No AWS CLI, or the config bucket can't be read: install-finish can't report it, and base.sh isn't run, so a
+              # server that is in service stays as it is. This instance turns itself off in 30 minutes, which terminates
+              # it, and the Auto Scaling group starts a new one. The shutdown is set first, and every curl has a limit: whatever
+              # hangs below, the instance goes
+              echo "install-finish is missing: the install can't run, shutting down in 30 minutes"
+              shutdown -h +30 || by_hand=1
+              # no trace from here: it would put the instance role's keys into the system log
+              set +x
+              md=http://169.254.169.254/latest/meta-data
+              token=$(curl -s -m 10 -X PUT http://169.254.169.254/latest/api/token -H "X-aws-ec2-metadata-token-ttl-seconds: 300")
+              imds() { curl -s -m 10 -H "X-aws-ec2-metadata-token: $token" $md/$1; }
+              id=$(imds instance-id)
+              # the instance role's temporary keys; curl signs the requests with them (SigV4), so no AWS CLI is needed
+              creds=$(imds iam/security-credentials/$(imds iam/security-credentials/))
+              key() { sed -n "s/.*\"$1\" *: *\"\([^\"]*\)\".*/\1/p" <<< "$creds"; }
+              # api SERVICE NAME=VALUE...
+              api() {
+                local service=$1 pair
+                shift
+                for pair; do shift; set -- "$@" --data-urlencode "$pair"; done
+                curl -s -m 30 --retry 3 --aws-sigv4 "aws:amz:${AWS::Region}:$service" -H "X-Amz-Security-Token: $(key Token)" \
+                  --user "$(key AccessKeyId):$(key SecretAccessKey)" "$@" https://$service.${AWS::Region}.amazonaws.com/
+              }
+              # A stack operation that waits for this instance fails at once, not by its timeout. No operation: CloudFormation
+              # takes a signal then too, and nothing happens (seen with every SUCCESS after a replacement). An instance
+              # that the old group started during an update gets here too: its FAILURE was ignored (seen once)
+              api cloudformation Action=SignalResource Version=2010-05-15 StackName=${AWS::StackName} \
+                LogicalResourceId=AutoScalingGroup UniqueId=$id Status=FAILURE
+              # An alert email (AlertEmail), about every 35 minutes until an install works
+              if [ -n "$ALERT_TOPIC" ]; then
+                message="The mail server can't install on a new instance: the AWS CLI or the config bucket ${bucketconfig}
+            is not available. The instance shuts down in 30 minutes and the Auto Scaling group starts a new one, which
+            tries again; this email repeats until an install works. A stack create or update that runs now fails.
+
+            Stack: ${AWS::StackName} (${AWS::Region})
+            Instance: $id
+            Details: EC2 console, the instance, Actions > Monitor and troubleshoot > Get system log"
+                api sns Action=Publish Version=2010-03-31 "TopicArn=$ALERT_TOPIC" \
+                  "Subject=Flashlight ${maildomain}: the install can't start on a new instance" "Message=$message"
+              fi
+              [ -z "$by_hand" ] || { sleep 1800; shutdown -h now; }
+              exit 1
+            fi
             #
             # Deploying base software (usually 3 to 10 minutes, 14 when it first undoes an upgrade that another install left
             # unfinished). Stopped after 30 minutes (code over-30), it fails like any other install: install-finish brings the
             # data back and tells the stack, or tries again on a new instance and sends the alerts
-            aws s3 cp s3://${bucketconfig}/base.sh /root
-            chmod 744 /root/base.sh
-            start
-            timeout -k 1m 30m /root/base.sh >> /var/log/flashlight-install.log 2>&1
-            base_rc=$?
-            [ $base_rc -ne 0 ] && over 30 && base_rc=over-30
-            echo "base.sh finished with code $base_rc (details: /var/log/flashlight-install.log)"
-            rm /root/base.sh
+            if [ -z "$base_rc" ]; then
+              timeout 1m aws s3 cp s3://${bucketconfig}/base.sh /root
+              chmod 744 /root/base.sh
+              start
+              timeout -k 1m 30m /root/base.sh >> /var/log/flashlight-install.log 2>&1
+              base_rc=$?
+              [ $base_rc -ne 0 ] && over 30 && base_rc=over-30
+              echo "base.sh finished with code $base_rc (details: /var/log/flashlight-install.log)"
+              rm /root/base.sh
+            else
+              echo "base.sh isn't run: dnf upgrade was cut off" | tee -a /var/log/flashlight-install.log
+            fi
             #
             # Deploying user script if presented (optional: its failure is reported but doesn't fail the install)
             user_rc=""
@@ -682,45 +744,6 @@ Resources:
             #
             # Install result: keeps the install log, writes the EFS flag after a good install (READY follows the
             # reboot), or reports FAILED and then fails the stack operation or retries on a new instance
-            if [ ! -x /usr/local/sbin/install-finish ]; then
-              # Nothing above worked (no AWS CLI, or the config bucket can't be read), so install-finish can't
-              # report it. An alert email goes out here (AlertEmail), through the AWS CLI or, without it, through
-              # curl. Then the instance turns itself off in 30 minutes, which terminates it, and the Auto Scaling
-              # group starts a new one (an email about every 35 minutes until an install works); a stack
-              # operation fails by its timeout.
-              echo "install-finish is missing: the install can't run, shutting down in 30 minutes"
-              # no trace from here: it would put the instance role's keys into the system log
-              set +x
-              if [ -n "$ALERT_TOPIC" ]; then
-                md=http://169.254.169.254/latest/meta-data
-                token=$(curl -s -X PUT http://169.254.169.254/latest/api/token -H "X-aws-ec2-metadata-token-ttl-seconds: 300")
-                id=$(curl -s -H "X-aws-ec2-metadata-token: $token" $md/instance-id)
-                subject="Flashlight ${maildomain}: the install can't start on a new instance"
-                message="The mail server can't install on a new instance: the AWS CLI or the config bucket ${bucketconfig}
-            is not available. The instance shuts down in 30 minutes and the Auto Scaling group starts a new one, which
-            tries again; this email repeats until an install works.
-
-            Stack: ${AWS::StackName} (${AWS::Region})
-            Instance: $id
-            Details: EC2 console, the instance, Actions > Monitor and troubleshoot > Get system log"
-                if command -v aws > /dev/null; then
-                  aws sns publish --region ${AWS::Region} --topic-arn "$ALERT_TOPIC" --subject "$subject" --message "$message"
-                else
-                  # the instance role's temporary keys from the instance metadata; curl signs the request (SigV4)
-                  role=$(curl -s -H "X-aws-ec2-metadata-token: $token" $md/iam/security-credentials/)
-                  creds=$(curl -s -H "X-aws-ec2-metadata-token: $token" $md/iam/security-credentials/$role)
-                  key() { sed -n "s/.*\"$1\" *: *\"\([^\"]*\)\".*/\1/p" <<< "$creds"; }
-                  curl -s --aws-sigv4 "aws:amz:${AWS::Region}:sns" --user "$(key AccessKeyId):$(key SecretAccessKey)" \
-                    -H "X-Amz-Security-Token: $(key Token)" --data-urlencode Action=Publish \
-                    --data-urlencode Version=2010-03-31 --data-urlencode "TopicArn=$ALERT_TOPIC" \
-                    --data-urlencode "Subject=$subject" --data-urlencode "Message=$message" \
-                    https://sns.${AWS::Region}.amazonaws.com/
-                fi
-              fi
-              sleep 1800
-              shutdown -h now
-              exit 1
-            fi
             /usr/local/sbin/install-finish result $base_rc $user_rc >> /var/log/flashlight-install.log 2>&1
             # A good install reboots (new kernel and kernel settings; READY follows). A failed one doesn't: after
             # a reboot the services configured before the failure would start, on a half-configured server.
@@ -749,10 +772,10 @@ Resources:
       AutoScalingReplacingUpdate:
         WillReplace: True
     # An install takes 6 to 15 minutes and ends this wait with its signal, SUCCESS or FAILURE. The timeout is only for an
-    # instance that is gone or hangs without a word, so it is longer than all the limits of UserData together: whatever
+    # instance that is gone or hangs without a word, so it covers all the limits of UserData together: whatever
     # hangs, its own limit stops it first, and the data go back before the stack deletes the instance. In minutes, with the
-    # one before KILL: start 2, dnf upgrade 21, AWS CLI and downloads 6, base.sh 31, user-script.sh 11, reboot 6, READY 7,
-    # bringing the data back and the signal 12 (4 to 7 on small servers): 96. UserData passes the number on
+    # one before KILL: start 2, dnf upgrade 21, AWS CLI 6, four downloads 4, base.sh 31, user-script.sh 11, reboot 6,
+    # READY 7, bringing the data back and the signal 12 (4 to 7 on small servers): 100. UserData passes the number on
     # (STACK_TIMEOUT), change the two together
     CreationPolicy:
       ResourceSignal:
