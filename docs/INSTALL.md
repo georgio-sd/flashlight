@@ -841,8 +841,10 @@ The function returns an empty string for a good password, or the message the for
    ```
 
 **Your own install script.** For changes that aren't settings (extra packages, for example), upload your own
-`user-script.sh` to the config bucket: every new server runs it once after the install. The template with
-instructions is `s3bucket/system/user-script.sh` in the repository.
+`user-script.sh` to the config bucket: every new server runs it once after a good install. It has 10 minutes, then it
+is stopped and the server goes on without the rest of it; put longer work in a cron job. If it fails or is stopped,
+the event log has a `USER` line. The template with instructions is `s3bucket/system/user-script.sh` in the
+repository.
 
 ### fail2ban
 

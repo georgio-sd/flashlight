@@ -727,15 +727,20 @@ Resources:
               echo "base.sh isn't run: dnf upgrade was cut off" | tee -a /var/log/flashlight-install.log
             fi
             #
-            # Deploying user script if presented (optional: its failure is reported but doesn't fail the install)
+            # Deploying user script if presented (optional: its failure is reported but doesn't fail the install). Not after a
+            # failed base.sh: the server is half made, the data are about to go back, or another instance has the EFS.
+            # At most 10 minutes (code over-10): a hung script would keep install-finish from running
             user_rc=""
-            aws s3 ls s3://${bucketconfig}/user-script.sh
-            if [ $? -eq 0 ]; then
+            if [ "$base_rc" != 0 ]; then
+              echo "user-script.sh isn't run, if there is one: the install failed" | tee -a /var/log/flashlight-install.log
+            elif timeout 1m aws s3 ls s3://${bucketconfig}/user-script.sh; then
               echo "user-script.sh is presented (applying user configuration)..."
-              aws s3 cp s3://${bucketconfig}/user-script.sh /root
+              timeout 1m aws s3 cp s3://${bucketconfig}/user-script.sh /root
               chmod 744 /root/user-script.sh
-              /root/user-script.sh >> /var/log/flashlight-install.log 2>&1
+              start
+              timeout -k 1m 10m /root/user-script.sh >> /var/log/flashlight-install.log 2>&1
               user_rc=$?
+              [ $user_rc -ne 0 ] && over 10 && user_rc=over-10
               echo "user-script.sh finished with code $user_rc (details: /var/log/flashlight-install.log)"
               rm /root/user-script.sh
             else
@@ -744,7 +749,7 @@ Resources:
             #
             # Install result: keeps the install log, writes the EFS flag after a good install (READY follows the
             # reboot), or reports FAILED and then fails the stack operation or retries on a new instance
-            /usr/local/sbin/install-finish result $base_rc $user_rc >> /var/log/flashlight-install.log 2>&1
+            /usr/local/sbin/install-finish result "$base_rc" "$user_rc" >> /var/log/flashlight-install.log 2>&1
             # A good install reboots (new kernel and kernel settings; READY follows). A failed one doesn't: after
             # a reboot the services configured before the failure would start, on a half-configured server.
             # The reboot waits for cloud-init to finish (a reboot from inside this script would stop cloud-init in

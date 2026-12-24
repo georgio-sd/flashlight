@@ -7,7 +7,8 @@
 #
 #   install-finish result BASE_RC [USER_RC]   from UserData, after base.sh and user-script.sh; UserData then
 #                                             reboots, but only after a good install. BASE_RC: base.sh's exit code,
-#                                             over-MINUTES (stopped by its limit), os-... (not run, dnf upgrade was cut off)
+#                                             over-MINUTES (stopped by its limit), os-... (not run, dnf upgrade was cut off).
+#                                             USER_RC: the same of user-script.sh; empty if it wasn't run
 #   install-finish ready                      from cron after the reboot (scheduled only after a good install)
 #   install-finish alert "subject" "text"     sends an alert email (for the other scripts)
 #   install-finish address                    takes the Elastic IP (base.sh)
@@ -372,7 +373,12 @@ case "$1" in
       install -m 600 $log $efs/log/install/$(date +%Y%m%d-%H%M%S)-$id.log
       find $efs/log/install -name '*.log' -mtime +90 -delete
     fi
-    [ -n "$user_rc" ] && [ "$user_rc" != 0 ] && event USER "user-script.sh failed with code $user_rc (details in the install log)"
+    case "$user_rc" in
+      "" | 0) ;;
+      over-*) event USER "user-script.sh was stopped, still running after ${user_rc#over-} minutes; the server goes on without the rest of it (details in the install log)" ;;
+      137) event USER "user-script.sh failed with code 137 (killed, by the system when the memory is full; details in the install log)" ;;
+      *) event USER "user-script.sh failed with code $user_rc (details in the install log)" ;;
+    esac
     if [ "$base_rc" = 0 ] && ! efs_lost; then
       # the flag tells the next instances that the first install is done
       printf "Flashlight Mail Server v%s (re)deployed at %s\nDo not delete this file" \
