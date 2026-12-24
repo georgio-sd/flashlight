@@ -84,18 +84,21 @@ associations, SNS subscriptions), short-lived Spot requests, and the network obj
 
 ### Install
 
-1. **UserData** (in the launch template) sets up the basics: turns SELinux off, makes the AWS CLI retry
-   temporary errors and `dnf` leave slow mirrors (`minrate=100k`), installs the AWS CLI and downloads
-   `install-finish` (so it is known within a minute or two whether the config bucket can be read, and even an install
-   that can't go on is reported), updates the operating system (`dnf upgrade`), then
-   downloads and runs `base.sh` from the config bucket. Each of these steps has a time limit (see
-   [When an install fails](#when-an-install-fails)). A failed `dnf upgrade` doesn't stop the install, `base.sh` writes a
-   `WARN` line. One that was cut off, by its limit or because the memory was full, may leave packages installed in
-   part, so `base.sh` isn't run and the install fails. The install log goes to the root-only
-   `/var/log/flashlight-install.log`. It traces every command, except the steps that handle passwords and keys:
-   those show only a `+ secret_step <what it does>` line, so the log, also its copy in the config bucket, holds
+1. **UserData** (in the launch template) holds the stack's parameters and starts the install: it makes the AWS CLI retry
+   temporary errors and `dnf` leave slow mirrors (`minrate=100k`), installs the AWS CLI, downloads `install-start` from
+   the config bucket to `/root`, runs it and deletes it. It also reports the failure when nothing else can (see
+   [When an install fails](#when-an-install-fails)).
+2. **`install-start`** is the course of the install. It turns SELinux off, downloads `install-finish` (so it is known
+   within a minute or two whether an install that fails can be reported), updates the operating system (`dnf upgrade`) and
+   runs `base.sh`, `user-script.sh` and `install-finish result` (below), each step with a time limit. A failed
+   `dnf upgrade` doesn't stop the install, `base.sh` writes a `WARN` line. One that was cut off, by its limit or because
+   the memory was full, may leave packages installed in part, so `base.sh` isn't run and the install fails.
+   A line per step goes to the system log, which the EC2 console shows without SSH (the instance, Actions, Monitor
+   and troubleshoot, Get system log). What the steps print goes only to the root-only
+   `/var/log/flashlight-install.log`. It traces every command of `base.sh`, except the steps that handle passwords and
+   keys: those show only a `+ secret_step <what it does>` line, so the log, also its copy in the config bucket, holds
    no passwords.
-2. **`base.sh`** does the rest:
+3. **`base.sh`** does the rest:
    - turns off what the image runs but the server doesn't need: IPv6 (the VPC has none), amazon-ssm-agent, EC2
      Instance Connect (the package is removed: its SSH key lookup needs the instance metadata, which only root may
      reach), nm-cloud-setup (it sets
@@ -136,13 +139,13 @@ associations, SNS subscriptions), short-lived Spot requests, and the network obj
      instance taking over the EFS;
    - records the versions of the packages that work with the data, and writes the list of its services for the
      helper scripts.
-3. **`user-script.sh`**, if the admin put one into the config bucket, runs next, but not after a failed `base.sh`. It is
+4. **`user-script.sh`**, if the admin put one into the config bucket, runs next, but not after a failed `base.sh`. It is
    stopped after 10 minutes. Its failure is reported (`USER` line) but doesn't fail the install.
-4. **`install-finish result`** decides: on success it writes the EFS `flag` (the first install is done) and
+5. **`install-finish result`** decides: on success it writes the EFS `flag` (the first install is done) and
    schedules a check for after the reboot; on failure, see below. After a good install the instance reboots, into
    the new kernel if the update brought one. A failed install doesn't reboot, so the services configured before
    the failure never start on a half-configured server. Nor does one whose EFS another instance has taken over.
-5. **`install-finish ready`** runs once after the reboot: when all services of the list are up and the EFS is still
+6. **`install-finish ready`** runs once after the reboot: when all services of the list are up and the EFS is still
    this instance's, it writes `READY` to the event log and signals SUCCESS to CloudFormation. It waits up to 6
    minutes for the services (they start one after another, see [Services](#services)), during a stack operation
    not beyond the 88th minute of the group's 100, which leaves time to bring the data back. Before `READY` it takes the
@@ -203,12 +206,25 @@ signal to CloudFormation, which waits for the new group's instance. If its insta
 but the next try waits until the operation has ended: a new instance of the old group would take the EFS from the one
 the update installs, and make the update fail.
 
-If the install can't even start (the AWS CLI can't be installed, or the config bucket can't be read), or if a
-`dnf upgrade` that was cut off has broken the AWS CLI, `install-finish` can't report it. UserData then doesn't run `base.sh`, so a server that is in service keeps the EFS. It
-sets a shutdown in 30 minutes, which terminates the instance, and the Auto Scaling group starts a new one. Then it
-signals FAILURE, so a stack create or update fails at once, and sends the alert email, both with `curl`, which signs
-the requests with the instance role's keys. Until an install works, this repeats about every 35 minutes, with one alert
-email each time.
+`install-start` ends with code 0 after a good install and with 10 after one that failed and that `install-finish` has
+reported. After any other code (3: it stopped with a reason; or bash's own codes, when the script broke off or was
+killed) nobody has reported the failure yet, and UserData does. It stops `base.sh` and `user-script.sh`, should they
+still run, and calls `install-finish result`, which brings the data back like after any failed install. A `result` that
+is still at work isn't disturbed: the second call waits for it and takes its answer.
+
+If `install-finish` can't report the failure (the AWS CLI can't be installed, the config bucket can't be read, or a
+`dnf upgrade` that was cut off has broken the AWS CLI), UserData does it with `curl`, which signs the requests with the
+instance role's keys: FAILURE, so a stack create or update fails at once, and the alert email with the reason. Before
+that it sets a shutdown in 30 minutes, which terminates the instance, and the Auto Scaling group starts a new one. Until
+an install works, this repeats about every 35 minutes, with one alert email each time. `base.sh` hasn't run by then,
+so a server that is in service keeps the EFS.
+
+A signal outside a stack operation does no harm: CloudFormation takes it without an error, and nothing happens (seen with
+the SUCCESS after every replacement). An instance that the old group started during an update may send FAILURE this way too;
+the one time that happened, CloudFormation ignored it.
+
+This also catches a stage 2 that was updated to a new release before stage 1: the config bucket has no `install-start` (up
+to 1.4), nothing is installed, and the email asks about stage 1.
 
 ### Alert emails
 

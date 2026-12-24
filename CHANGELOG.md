@@ -201,7 +201,10 @@ folder is frozen.
   email, no further try. It now runs only after a good install and is stopped after 10 minutes. If yours takes
   longer, move the long part to a cron job.
 - New server: when the installer couldn't be downloaded from the config bucket, a stack update waited for its whole
-  timeout. It now fails at once, also without AlertEmail, and the server in service isn't touched.
+  timeout. It now fails at once, also without AlertEmail, and the server in service isn't touched. The email says why. The
+  same goes for a stage 2 that is updated to 1.5 before stage 1.
+- New server: if the install script itself broke off (killed because the memory was full, for example), nobody reported it,
+  and an upgrade of the data stayed half done. The data now go back and the failure is reported like any other.
 - New server: when AWS replaced the server while a stack update was running or rolling back (a Spot interruption, for
   example) and the install failed, there was no second try and no alert email. Now there are both, and the server
   reports nothing to the stack update, which waits for another one.

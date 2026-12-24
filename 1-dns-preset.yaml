@@ -235,6 +235,7 @@ Resources:
       - 'system/mailbox-cleanup'
       - 'system/calendar-cleanup'
       - 'system/outbound-alert'
+      - 'system/install-start'
       - 'system/install-finish'
       - 'system/imds'
       - 'system/instance-log'

@@ -17,8 +17,10 @@ A release `X.Y` consists of:
   repository: a new release folder starts as a copy of the previous one (Starting a version, step 4);
 - the tag `vX.Y` on `main`, its GitHub release with the release notes, and its section in `CHANGELOG.md`.
 
-Stage 1 copies the files listed in its `Files` property from `BaseUrl` into the stack's config bucket. The
-config bucket is flat: each file is stored by its name only, so file names must be unique across all folders.
+Stage 1 copies the files listed in its `Files` property from `BaseUrl` into the stack's config bucket. A listed file that
+isn't there fails the stage 1 update, so a new file goes into `vX.Y/` before anyone uses the template that lists it.
+Files that are no longer listed stay in a config bucket. The config bucket is flat: each file is stored by its name only,
+so file names must be unique across all folders.
 Instances read their files from the config bucket only, never from the public bucket.
 
 A published release folder is never changed. Users' stacks point to it, and stage 1 copies it again on later
@@ -348,10 +350,16 @@ The release fixes what was done on `develop` and builds the bridge from the prev
     - an install that hangs after the data were upgraded (a long `sleep` at the end of `base.sh` in the stand's config
       bucket): it is stopped after 30 minutes, the data go back, FAILURE reaches the stack, and CloudFormation hasn't
       given up before that;
-    - an update with `install-finish` missing in the stand's config bucket: the email comes, the stack fails at once
-      (UserData's own FAILURE), and the server in service hasn't noticed anything;
-    - an update from a template with a limit of a few seconds for `dnf upgrade`: the install log in the config bucket has
-      a `FAILED` line that names it (the EFS isn't mounted yet, so the event log has none), and `base.sh` wasn't run;
+    - an update with `install-start` missing in the stand's config bucket, as if stage 1 had been forgotten, and one with
+      `install-finish` missing: the email comes with the reason, the stack fails at once (UserData's own FAILURE), and the
+      server in service hasn't noticed anything;
+    - an update with a short limit for `dnf upgrade` in the bucket's `install-start`, so that it is cut off while it installs
+      packages: does the AWS CLI still work? The install log in the config bucket has a `FAILED` line that names it (the
+      EFS isn't mounted yet, so the event log has none), or UserData reports it, and `base.sh` wasn't run;
+    - the previous release's stage 2 template with the new installer files (a server between the stage 1 and the stage 2
+      update that is replaced): READY, with the `WARN` line about the template;
+    - the system log of each new instance (EC2 console): it shows how far the install got, and no password or key. And
+      `journalctl -b -1 | grep avc` has no refusals of SELinux from before `install-start` turned it off;
     - an update during which `user-script.sh` of the new instance sleeps for some minutes, and the old instance is
       terminated by hand meanwhile: its group's new instance takes the EFS, the install guard of the first one stops the
       script and MariaDB, that instance isn't rebooted, and the stack gets its FAILURE;

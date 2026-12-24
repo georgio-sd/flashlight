@@ -4,7 +4,7 @@
 #
 # A systemd unit of its own for this script and all it starts, flashlight-base.scope: the install guard (below) stops it by
 # this name, which means nothing else once it has ended. systemd-run --scope only moves the process there, so the
-# environment, UserData's time limit and the exit code are as without it.
+# environment, the time limit and the exit code are as without it.
 [ "$1" = in-scope ] || exec systemd-run --scope --quiet --collect --unit=flashlight-base "$0" in-scope
 #
 # The stack's variables come from UserData. Without them some steps would act on empty values (an empty
@@ -231,7 +231,7 @@ installer_release=$(/usr/local/sbin/upgrade-data release)
 if [ "$FLASHLIGHT_TEMPLATE" != "$installer_release" ]; then
   /usr/local/sbin/instance-log WARN "the stage 2 template is of Flashlight ${FLASHLIGHT_TEMPLATE:-older than 1.3}, the installer files in the config bucket of $installer_release: update stage 2 to $installer_release (docs/UPGRADING.md)"
 fi
-# The OS update (UserData, dnf upgrade) can fail, when no package mirror answers for example: the install goes on, and
+# The OS update (install-start, dnf upgrade) can fail, when no package mirror answers for example: the install goes on, and
 # without this line nobody would learn of it. (OS_UPDATE is empty with a template up to 1.4)
 if [ "${OS_UPDATE:-0}" != 0 ]; then
   /usr/local/sbin/instance-log WARN "the update of the operating system failed (dnf upgrade, exit $OS_UPDATE), the install goes on: some packages stay as old as the server image until the next rebuild (details in the install log)"
@@ -258,7 +258,7 @@ dnf install -y epel-release
 # EPEL builds for the newest RHEL minor release, and AlmaLinux can be a minor release behind it: the newest
 # EPEL packages may then need libraries this OS doesn't have yet (certbot did on AlmaLinux 10.2 vs EPEL 10.3).
 # EPEL keeps a branch per minor release, so use the one of this OS. The version is read after the OS update
-# in UserData, so a newer AlmaLinux release gets its matching EPEL branch. Whatever follows $releasever in the
+# (install-start), so a newer AlmaLinux release gets its matching EPEL branch. Whatever follows $releasever in the
 # metalink goes (epel-release 10-9 writes epel-$releasever${stream:+s}, which a plain match missed).
 os_version=$(. /etc/os-release && echo "$VERSION_ID")
 os_major=${os_version%.*}
