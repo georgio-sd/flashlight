@@ -14,11 +14,16 @@
 # shutting down, its MariaDB may still have the database open. RESUME is written when all of it is back;
 # until then it goes on trying, with a WARN line and an email after 6 minutes. If yet another instance's
 # flag appears meanwhile, it stops again at once: the address and the EFS are the new install's.
-# It doesn't take over while the data belong to a newer release (a stack update straight to a newer release,
-# without maintenance mode): a failed install brings its upgrade of the data back before it goes (upgrade-data
-# rollback), so this happens only if it couldn't, and this release can't run them. It then waits until the data
-# are back at its release (the upgrade backup restored by hand), or until a new install of the newer release
-# replaces it.
+# It takes over only if it can use the data as they are now (upgrade-data may-resume, asked every minute):
+# - They belong to a newer release (a stack update straight to a newer release, without maintenance mode): a
+#   failed install brings its upgrade of the data back before it goes (upgrade-data rollback), so this happens
+#   only if it couldn't, and this release can't run them. It waits until the data are back at its release (the
+#   upgrade backup restored by hand), or until a new install of the newer release replaces it.
+# - They may be changed in part (the other instance was gone in the middle of an upgrade or of undoing one), or
+#   were brought back to an older release: only a new install can put that right (upgrade-data run). This
+#   instance asks its group for one.
+# Both with an email, and the request, only when no stack operation runs: until then a new instance may be on its
+# way, and one more would take the EFS from it.
 #
 # imds and instance-log live in /usr/local/sbin
 export PATH=/usr/local/sbin:$PATH
@@ -87,22 +92,45 @@ while true; do
   if [ -n "$taker" ]; then
     systemctl stop $services_efs
     instance-log STOP "instance $taker took over the EFS: services, cron and spot watcher stopped"
-    # wait until the owner is gone (a newer owner, another flag, is followed instead) and the data are at a
-    # release this instance can run
-    warned=""
+    # wait until the owner is gone (a newer owner, another flag, is followed instead) and this instance can use the data
+    warned="" told="" unknown=0
     while sleep 60; do
       taker=$(owner)
       [ -n "$taker" ] && ! gone "$taker" && continue
-      if data=$(upgrade-data newer-data); then
-        [ -n "$warned" ] || instance-log STOP "instance ${taker:-?} upgraded the data to $data and is gone: services stay stopped. Update stage 2 to the new release again, or restore the upgrade backup (docs/UPGRADING.md)"
-        warned=1
-        continue
+      why=$(upgrade-data may-resume)
+      verdict=$?
+      [ $verdict = 0 ] && break
+      # (versions can't be read, so it isn't known yet)
+      [ $verdict = 3 ] && continue
+      if [ "$why" != "$warned" ]; then
+        instance-log STOP "instance ${taker:-?} is gone, but $why: services stay stopped"
+        warned=$why
       fi
-      break
+      # (a stack status that can't be read for half an hour isn't waited for)
+      [ -n "$told" ] && continue
+      install-finish busy
+      case $? in 0) unknown=0; continue ;; 2) unknown=$((unknown + 1)); [ $unknown -ge 30 ] || continue ;; esac
+      told=1
+      if [ $verdict = 1 ]; then
+        instance-log FAILED "the server is down: $why. Update stage 2 to the new release again, or restore the upgrade backup (docs/UPGRADING.md, \"If the upgrade fails\")"
+        install-finish alert "server is DOWN, its data belong to a newer release" "A stack update to a newer Flashlight release failed, and the data couldn't be brought back. The previous server can't use them, so mail is down.
+
+Reason: $why
+Next: run the stage 2 update to the new release again, or restore the backup made before the upgrade. Both are described in docs/UPGRADING.md, \"If the upgrade fails\"."
+      else
+        instance-log FAILED "the server is down: $why. Asking for a new instance: its install puts the data right (from the upgrade backup if they need it)"
+        install-finish alert "server is down, installing it on a new instance" "A newer server instance took the mail server over and is gone before it was finished. The previous one can't use the data as they are now, so it asked for a new instance: its install puts the data right. Mail is down until then (about 10 minutes).
+
+Reason: $why
+Another email follows only if that install fails."
+        install-finish replace
+      fi
     done
     # (not back: another instance has just taken the EFS over, so the services stop again at once)
     come_back "$taker" || continue
     instance-log RESUME "instance ${taker:-?} is gone (terminated): EFS, services and the Elastic IP are back on this instance"
+    # its own upgrade, if it lost the EFS before its READY: the server works on the data from now on
+    install-finish close
   fi
   sleep 15
 done

@@ -313,9 +313,10 @@ Backups made by releases before 1.3 have no `HISTORY`, and their dumps are not c
   [Upgrade steps](#upgrade-steps)). If such an update fails, the new instance brings the data back and the stack
   rolls back to the old instance, which resumes service by itself (a `RESUME` line). Only if the data couldn't
   be brought back (see [If the upgrade fails](#if-the-upgrade-fails)) does the old instance keep its services
-  stopped, as it can't run data of a newer release: it writes a `STOP ... upgraded the data` line to the event
-  log and waits until you run the update to the new release again, or restore the upgrade backup by hand (it
-  then resumes by itself within a minute).
+  stopped, as it can't run data of a newer release: it writes a `STOP ... the data belong to Flashlight ... now` line to
+  the event log (up to 1.4: `STOP ... upgraded the data`) and waits until you run the update to the new release
+  again, or restore the upgrade backup by hand (it then resumes by itself within a minute). With AlertEmail you also
+  get an email (from 1.5).
 
   After such a failure, put stage 1 back to your previous release at once (update it with the previous
   release's `1-dns-preset.yaml`), even though mail works again. Stage 1 still holds the new release's installer

@@ -39,8 +39,10 @@
 #                           on existing data, at every install: if the recorded package of web application NAME
 #                           isn't this release's PACKAGE, update it with the application's recipe (below), with a
 #                           backup of its folder and database, restored if the recipe fails
-#   upgrade-data newer-data succeeds if the data belong to a newer release than this one, and prints both
-#                           (services-shutdown: an older instance must not resume service on such data)
+#   upgrade-data may-resume services-shutdown: may this instance go back into service on the data, after another one had
+#                           them? Exit code: 0 yes; 1 no, they belong to a newer release; 2 no, they need a new install
+#                           (changed in part, or brought back to an older release); 3 versions can't be read now.
+#                           1 and 2 print why
 #   upgrade-data release    prints this installer's release
 #
 # Every upgrade backup folder (backup/upgrade-*) has a HISTORY file, one line per event: what the backup holds, how
@@ -593,12 +595,30 @@ case "$1" in
     done ;;
   set)
     set_value "$2" "$3" ;;
-  newer-data)
-    data=$(get flashlight)
-    echo "Flashlight $data (this instance: $this_release)"
-    newer "$data" "$this_release" ;;
+  may-resume)
+    data=$(get flashlight) pending=$(get upgrade_pending)
+    [ -n "$data" ] || exit 3
+    if newer "$data" "$this_release"; then
+      echo "the data belong to Flashlight $data now (this instance: $this_release)"
+      exit 1
+    fi
+    if newer "$this_release" "$data"; then
+      echo "the data were brought back to Flashlight $data (this instance: $this_release)"
+      exit 2
+    fi
+    [ -n "$pending" ] || exit 0
+    # This instance's own upgrade: its install was good (it reboots only then), only READY is missing. But another
+    # install that found the upgrade open may have begun to bring its backup back (restore: failed/, restored/)
+    if ! own $pending; then
+      echo "another instance's upgrade isn't finished ($pending), the data may be changed in part"
+      exit 2
+    fi
+    if [ -e $efs/$pending/failed ] || [ -e $efs/$pending/restored ]; then
+      echo "another instance began to undo this one's upgrade ($pending), the data may be brought back in part"
+      exit 2
+    fi ;;
   release)
     echo "$this_release" ;;
   *)
-    echo "usage: upgrade-data check | run | rollback | commit | commit-again | keep-log FILE | pack-closed | remove-old | set KEY VALUE | app NAME PACKAGE | newer-data | release"; exit 2 ;;
+    echo "usage: upgrade-data check | run | rollback | commit | commit-again | keep-log FILE | pack-closed | remove-old | set KEY VALUE | app NAME PACKAGE | may-resume | release"; exit 2 ;;
 esac

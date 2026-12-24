@@ -10,6 +10,9 @@
 #   install-finish ready                      from cron after the reboot (scheduled only after a good install)
 #   install-finish alert "subject" "text"     sends an alert email (for the other scripts)
 #   install-finish address                    takes the Elastic IP (base.sh)
+#   install-finish close                      the server works on the data: closes its upgrade (services-shutdown)
+#   install-finish busy                       does a stack operation run? Exit code: 0 yes, 1 no, 2 not known
+#   install-finish replace                    asks for a new instance in place of this one (services-shutdown)
 #
 # Good install: the EFS flag is written; after the reboot the main services must be running, then READY goes
 #   to instance.log and SUCCESS to CloudFormation.
@@ -243,6 +246,8 @@ Error: $err"
 # no longer the way back. If it can't be closed, the server stays in service all the same (going back would be
 # worse), but the next install would take the upgrade for an unfinished one
 close_upgrade() {
+  # (on the instance: the server was ready, so db-backup may close its upgrade later, upgrade-data commit-again)
+  touch /usr/local/etc/install-ready
   /usr/local/sbin/upgrade-data commit && return
   alert "one command is needed on the server" \
     "The mail server is installed and works. But the end of the data's upgrade couldn't be recorded on the mail storage (EFS), so the upgrade may still count as open. The next install (after a Spot interruption or for the scheduled rebuild, for example) would bring back the data from before the upgrade, and the changes made since then would be lost: new mailboxes, passwords, calendar events.
@@ -417,8 +422,6 @@ Next: once the metadata answer again, run on the server: sudo /usr/local/sbin/in
     elif [ -z "$down" ]; then
       close_upgrade
       event READY "installed and rebooted, services up"
-      # on the instance: it was READY, so db-backup may close its upgrade later (upgrade-data commit-again)
-      touch /usr/local/etc/install-ready
       # before the signal: after it, a stack update can complete within seconds and look like a replacement
       whose
       signal SUCCESS
@@ -441,6 +444,12 @@ Last failure log: s3://$BUCKET_CONFIG/$last"
     alert "$2" "$3" ;;
   address)
     take_address ;;
+  close)
+    close_upgrade ;;
+  busy)
+    case "$(stack_status)" in *_IN_PROGRESS) exit 0 ;; "") exit 2 ;; *) exit 1 ;; esac ;;
+  replace)
+    ask_new_instance ;;
   *)
-    echo "usage: install-finish result BASE_RC [USER_RC] | ready | alert SUBJECT TEXT | address"; exit 2 ;;
+    echo "usage: install-finish result BASE_RC [USER_RC] | ready | alert SUBJECT TEXT | address | close | busy | replace"; exit 2 ;;
 esac

@@ -170,6 +170,10 @@ folder is frozen.
   through, there is a `WARN` line and an email.
 - After a failed stack update the previous server wrote `RESUME`, "the Elastic IP is back", even when the address or a
   service wasn't. It now goes on trying until everything is back, and sends an email after 6 minutes.
+- After a failed stack update the previous server went back into service without looking whether an upgrade of the data
+  was still open: on data changed in part, or in a way that let the next install bring back old data over the new. It
+  now closes its own upgrade, and if the data need a new install, it asks for one and sends an email. If the data
+  belong to a newer release, you get an email too.
 - Stack updates: a previous server that was just coming back could take the public address from the new one, or stop its
   install. The new server now takes the address again before `READY`.
 - New server: `READY` is no longer written, and a stack update no longer ends well, when another instance has just

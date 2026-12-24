@@ -199,6 +199,7 @@ with it subscribes it again. The server never subscribes anyone itself.
 | CloudFormation didn't take the SUCCESS signal of a server that works | `install-finish` | One, also during a stack create or update: the stack rolls back and deletes this server, so the update must be run again |
 | The server is READY, but its upgrade of the data couldn't be closed, or its ID couldn't be read for the check | `install-finish` | One, also during a stack create or update, with the command to run |
 | The Elastic IP couldn't be taken once more during an install | `install-finish` | One |
+| The newer instance is gone, but the older one can't use the data | `services-shutdown` | One, when no stack operation runs any more: "its data belong to a newer release" (the admin acts), or "installing it on a new instance" (it asked for one) |
 | An older instance is taking over again after a newer one is gone, but its services or the Elastic IP aren't back after 6 minutes | `services-shutdown` | One, and one more ("up again") when everything is back |
 | The install can't start | UserData | One per attempt, about every 35 minutes. No "up again" afterwards: without the bucket and EFS the instance has nowhere to record the failure |
 | No instance for 15 minutes | CloudWatch alarm `<stack>-no-mail-server-instance` on the group's `GroupInServiceInstances` metric (collected only with AlertEmail, at no cost) | ALARM once, OK when an instance runs again. AWS has no capacity for the instance types (Spot or On-Demand); a normal replacement leaves the group empty for a few minutes only. A new alarm goes from INSUFFICIENT_DATA to OK and sends one OK email: when AlertEmail is set on an existing stack and when maintenance ends (the alarm is made again). A stack update keeps the alarm and its state |
@@ -237,8 +238,17 @@ Spot watcher, so it can't ask for yet another instance, and waits. What keeps ru
 locally (fail2ban, the virus scanner, Unbound); the event log gets this instance's `STOP` line. Usually it's
 terminated soon after. If instead the newer instance is terminated first (its install failed and the update
 rolled back), this one takes over again: its flag, its services, the Elastic IP. The failed instance has brought
-an upgrade of the data back before that; if it couldn't, this one doesn't take over data of a newer release. The
-`RESUME` line comes only when all services are up and the address is back. Until then it goes on trying, after 6
+an upgrade of the data back before that. If it couldn't, this one looks at what it finds (`upgrade-data
+may-resume`, every minute) and stays stopped, with a `STOP` line, when it can't use the data:
+
+- They belong to a newer release: it waits for a new install of that release, or for the upgrade backup restored by
+  hand. Once no stack operation runs any more, a `FAILED` line and an alert email say so.
+- They may be changed in part (the other instance was gone in the middle of an upgrade, or of undoing this one's), or
+  were brought back to an older release: only a new install can put that right. Once no stack operation runs any
+  more (until then a new instance may be on its way), it sends an alert email and asks its group for a new instance.
+
+If this instance's own upgrade is still open, because it lost the EFS just before its `READY`, it closes the upgrade once
+it is back in service. The `RESUME` line comes only when all services are up and the address is back. Until then it goes on trying, after 6
 minutes with a `WARN` line and an alert email. If yet another instance writes its flag meanwhile, this one stops
 again and leaves the address alone.
 
