@@ -151,7 +151,12 @@ none.
 - with `bash -e`, so the first failing command fails the migration;
 - after a backup of all databases and of the `etc`, `www`, `root` and `automation` folders;
 - one after another, from the data's release to the installer's release, so a user can skip releases. A release
-  step without a migration only raises the release recorded for the data.
+  step without a migration does nothing.
+
+The release recorded for the data (`flashlight=` in `versions`) is raised to the installer's release before the first
+migration, in one write with `upgrade_pending=`: while a migration runs, and if restoring after a failed one fails
+too, an older instance or installer must not take the data for its own. So a migration doesn't find its `<from>`
+in `versions`. Only restoring the backup lowers the release again.
 
 If a migration fails, everything is restored from the backup and the install stops. The upgrade stays open
 (`upgrade_pending=` in `versions`) until the install is READY (`upgrade-data commit` in `install-finish`): if the
@@ -168,8 +173,8 @@ Migrations live in `s3bucket/migrations/` and go into the stage 1 `Files` list. 
 stay in the list for good: a server several releases behind needs every step in between.
 
 To add a migration: put `upgrade-<from>-<to>.sh` into `s3bucket/migrations/`, name the step `<from>-<to>` in
-`migrations` in `system/upgrade-data` (a step that isn't listed runs no script, it only raises the data's
-release), and add the file to the stage 1 `Files` list.
+`migrations` in `system/upgrade-data` (a step that isn't listed runs no script), and add the file to the stage 1
+`Files` list.
 
 A migration runs before the steps that every new instance does where something is missing (the database of the
 storage statistics from `storage-stats.sql`, for example). It may only rely on what the data of `<from>` have; a

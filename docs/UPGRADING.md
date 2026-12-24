@@ -104,10 +104,10 @@ The new instance mounts EFS and compares the release of the data with its own re
 - **Same release:** a normal install. Only the configs and the instance are new.
 - **Older data:** it starts MariaDB and backs up everything an upgrade may touch: the databases and the `etc`,
   `www`, `root` and `automation` folders on EFS. Mail itself is never changed by an upgrade and is not in this
-  backup. Then it runs the data changes of the releases in between, one release after another (most releases
-  have none: then only the release recorded for the data is raised). If any of them fails, it restores the
-  whole backup, writes a `FAILED` line to the event log and stops. The backup stays in
-  `/mnt/mailserver/backup/upgrade-<from>-<to>-<date>` for 90 days.
+  backup. It records its own release for the data at once, so that no older release touches them from now on, and
+  runs the data changes of the releases in between, one release after another (most releases have none). If any
+  of them fails, it restores the whole backup, writes a `FAILED` line to the event log and stops. The backup stays
+  in `/mnt/mailserver/backup/upgrade-<from>-<to>-<date>` for 90 days.
 - **Newer data** (an older release installed over data of a newer one): it stops before changing anything and
   writes a `FAILED` line.
 
@@ -171,6 +171,25 @@ MariaDB's users, the `etc`, `www`, `root` and `automation` folders and `versions
 `upgrade_pending=`. Then it writes `data back at Flashlight <old release>` to the event log. An instance of the
 previous release that waits for the data then resumes by itself (`RESUME`); otherwise go back to your previous
 release, or run step 3 again.
+
+### If an old upgrade was left open
+
+```
+FAILED   an upgrade to Flashlight 1.4 was left open (backup/upgrade-1.1-1.4-20270301-021044), but the data are at 1.1: an older server may have worked on them since, so nothing was changed. What to do: ...
+```
+
+A failed upgrade was never undone, and the data were used by the older release afterwards. That could happen with an
+installer up to 1.4. Bringing the old backup back now would lose everything done since: new mailboxes, passwords,
+calendar events. So the install stops and leaves the choice to you. As root, on an instance that has the EFS (see
+[below](#if-the-upgrade-backup-isnt-whole) how to get one):
+
+- **Keep the data as they are now**, if the server has worked since that upgrade. Remove the mark of the open upgrade:
+  `sed -i '/^upgrade_pending=/d' /mnt/mailserver/versions`
+- **Go back to the backup**, if nobody has used the server since. Set the release named in the message:
+  `/usr/local/sbin/upgrade-data set flashlight 1.4`
+
+Then run step 3 again. The new install makes a new backup of the data (after bringing the old one back, in the second
+case) and upgrades them.
 
 ### If the upgrade backup isn't whole
 

@@ -112,9 +112,11 @@ associations, SNS subscriptions), short-lived Spot requests, and the network obj
      warnings, closes the instance metadata to everyone but root and limits webmail's network access
      (nftables), creates swap and raises the inotify limit for IMAP IDLE;
    - starts MariaDB and, if the data are from an older release, backs them up and upgrades them (see
-     [UPGRADING](UPGRADING.md)); the upgrade stays open until READY. An upgrade to this release that another
-     install left open (its instance was gone before READY: a Spot interruption, or another instance took the EFS
-     over) may have stopped halfway, so the data first go back to its backup, then are upgraded afresh;
+     [UPGRADING](UPGRADING.md)); the upgrade stays open until READY. From its start the data are recorded as this
+     release's, so an older instance doesn't take them back in the middle of it. An upgrade that another install
+     left open (its instance was gone before READY: a Spot interruption, or another instance took the EFS over), to
+     this release or an older one, may have stopped halfway, so the data first go back to its backup, then are
+     upgraded afresh;
      creates the database of the storage statistics where it is missing;
    - on existing data, updates a web application whose installed package (in `versions`) is older than the
      release's, with its own upgrade steps, a backup, and a restore on a failure;

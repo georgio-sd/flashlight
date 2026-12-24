@@ -133,6 +133,13 @@ folder is frozen.
   damaged, nothing is changed, and the event log says which one. Before, the databases whose dumps were missing were
   dropped from the server (their copies stayed in `failed/`). What to do then: docs/UPGRADING.md, "If the upgrade
   backup isn't whole".
+- Failed upgrades: while a release was changing the data, and when bringing them back failed, the data still counted
+  as the old release's, so the previous server could start working on half-changed data. They now count as the new
+  release's from the start of the upgrade.
+- An upgrade cut off halfway (a Spot interruption, for example) and followed by an install of the next release was
+  forgotten, and the new release was built on half-upgraded data. The data now go back to the backup first, whatever
+  release was being installed. If the data were used by an older server since, the install stops and asks: see
+  docs/UPGRADING.md, "If an old upgrade was left open".
 
 ## [1.4] - 2026-12-17
 

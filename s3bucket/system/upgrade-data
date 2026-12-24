@@ -5,7 +5,8 @@
 # Flashlight data version on EFS and data upgrades between releases.
 #
 # /mnt/mailserver/versions (key=value) records what the data on EFS belong to:
-#   flashlight=   release the data were last brought to (changed only by migrations below)
+#   flashlight=   release the data belong to: raised when their upgrade starts, before anything changes, and lowered
+#                 only when the backup is restored, so no older release touches data that are changed in part
 #   image=, os=   image and OS of the last installed instance (information only)
 #   roundcube=, larry=, postfixadmin=, phpmyadmin=   installed package of each web application
 #   mariadb=, dovecot=, rspamd=, valkey=   packages of the last installed instance that work with the data on EFS
@@ -19,7 +20,8 @@
 #                           bring them to this release step by step. A step listed in "migrations" runs its script
 #                           (upgrade-X-Y.sh from the config bucket; s3bucket/migrations/ in the repository); the
 #                           other steps change no data. A failing script restores the backup at once; otherwise the
-#                           upgrade stays open (upgrade_pending=) until the install is READY
+#                           upgrade stays open (upgrade_pending=) until the install is READY. An upgrade that an
+#                           earlier install left open, to this release or an older one, goes back first
 #   upgrade-data rollback   install-finish, when the install fails: an open upgrade to this release goes back, the
 #                           backup is restored (the services that write to EFS stopped first, and left stopped)
 #   upgrade-data commit     install-finish at READY: the upgrade is finished (its backup is kept for 90 days), and
@@ -59,9 +61,11 @@ efs=/mnt/mailserver
 file=$efs/versions
 
 get() { sed -n "s/^$1=//p" $file; }
+# set_value KEY VALUE [KEY VALUE...]: all in one write
 set_value() {
-  local tmp=$file.tmp
-  { grep -v "^$1=" $file 2> /dev/null; echo "$1=$2"; } > $tmp && mv $tmp $file
+  local tmp=$file.tmp keys="" lines=""
+  while [ $# -gt 0 ]; do keys="$keys|$1" lines="$lines$1=$2"$'\n'; shift 2; done
+  { grep -vE "^(${keys#|})=" $file 2> /dev/null; printf '%s' "$lines"; } > $tmp && mv $tmp $file
 }
 unset_value() {
   local tmp=$file.tmp
@@ -69,9 +73,23 @@ unset_value() {
 }
 # is version $1 newer than version $2?
 newer() { [ "$1" != "$2" ] && [ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | tail -1)" = "$1" ]; }
+# target PENDING: the release an open upgrade goes to (backup/upgrade-<from>-<to>-<date>)
+target() { local t=${1##*/upgrade-}; t=${t#*-}; echo "${t%%-*}"; }
+# stale PENDING: aren't the data at the release of this open upgrade? They always are: run writes flashlight= and
+# upgrade_pending= together, and restoring the backup takes both back. Only the code up to 1.4 (it raised flashlight=
+# after each step) or a hand could leave it otherwise, and then a server of an older release may have worked on the
+# data since: bringing back the backup would lose that work, so nothing does it by itself.
+stale() { [ "$(target "$1")" != "$(get flashlight)" ]; }
+# taken: does another instance have the EFS now? (it removed the flag this instance wrote, base.sh; not known without
+# the metadata)
+taken() {
+  local id
+  id=$(imds instance-id) && [ -n "$id" ] && [ -f /usr/local/etc/efs-flag-written ] && [ ! -f $efs/flag-ec2id-$id ]
+}
 # note DIR "text": a line in the backup folder's HISTORY
 note() { [ -d $1 ] && printf '%s %s %s\n' "$(date '+%F %T')" "$(imds instance-id 2> /dev/null)" "$2" >> $1/HISTORY; }
-# the backups this instance made (on the instance, not on EFS): keep-log puts the log of a failed install there
+# the backups this instance made (on the instance, not on EFS): keep-log puts the log of a failed install there, commit
+# tells this instance's upgrade from another's
 made=/usr/local/etc/upgrade-backups
 made_backup() { echo "$1" >> $made; }
 
@@ -185,7 +203,7 @@ restore() {
     rc=1
   fi
   load $users || rc=1
-  [ $rc = 0 ] && cp -p $dir/versions $file
+  [ $rc = 0 ] && cp -p $dir/versions $file.tmp && mv $file.tmp $file
 }
 
 # Web application recipes: the folder on EFS and the database of each application, and update_NAME, which installs
@@ -307,21 +325,26 @@ case "$1" in
       exit 1
     fi ;;
   run)
-    # An upgrade to this release that another install started and didn't finish (its instance was stopped by a Spot
-    # interruption, or by another instance taking the EFS over): it may have stopped in the middle of a step, and its
-    # backup is the last state known to be whole. The data go back to it first, and this install upgrades them
-    # afresh. (image= and os= are this instance's, set before)
+    # An upgrade that another install started and didn't finish (its instance was stopped by a Spot interruption, or by
+    # another instance taking the EFS over), to this release or to an older one: it may have stopped in the middle of
+    # a step, and its backup is the last state known to be whole. The data go back to it first, and this install
+    # upgrades them afresh. (An upgrade to a newer release never gets here: check stopped the install. image= and
+    # os= are this instance's, set before)
     pending=$(get upgrade_pending)
-    if [[ "$pending" == backup/upgrade-*-$this_release-* ]]; then
-      dir=$efs/$pending
-      image=$(get image) os=$(get os)
-      instance-log UPGRADE "an unfinished upgrade to $this_release ($pending): the data go back to its backup first"
-      if ! restore $dir; then
-        note $dir "an install found this upgrade unfinished, and restoring this backup failed: restore it by hand"
-        instance-log FAILED "the unfinished upgrade couldn't be undone: restore $pending by hand (docs/UPGRADING.md)"
+    if [ -n "$pending" ]; then
+      dir=$efs/$pending to=$(target $pending)
+      if stale $pending; then
+        instance-log FAILED "an upgrade to Flashlight $to was left open ($pending), but the data are at $(get flashlight): an older server may have worked on them since, so nothing was changed. What to do: docs/UPGRADING.md, \"If an old upgrade was left open\""
         exit 1
       fi
-      set_value image "$image"; set_value os "$os"
+      image=$(get image) os=$(get os)
+      instance-log UPGRADE "an unfinished upgrade to $to ($pending): the data go back to its backup first"
+      if ! restore $dir; then
+        note $dir "an install found this upgrade unfinished, and restoring this backup failed: restore it by hand"
+        instance-log FAILED "the unfinished upgrade to $to couldn't be undone: restore $pending by hand (docs/UPGRADING.md)"
+        exit 1
+      fi
+      set_value image "$image" os "$os"
       note $dir "an install found this upgrade unfinished; the data were restored from this backup, failed/ is what it left"
       instance-log UPGRADE "data back at Flashlight $(get flashlight); upgrading afresh"
     fi
@@ -350,13 +373,12 @@ case "$1" in
     made_backup $dir
     note $dir "data upgrade Flashlight $data -> $this_release: files.tar.gz, db-*.sql.gz (listed in databases), users.sql.gz and versions are the data before it"
     # open until the install is READY (commit); a failed install brings the data back from the backup (rollback).
-    # The backup's own copy of versions doesn't have this line, so restoring it closes the upgrade too.
-    set_value upgrade_pending ${dir#$efs/}
+    # The backup's own copy of versions doesn't have this line, so restoring it closes the upgrade too. The release
+    # goes up now, not after the steps: a step changes the data in part, and if it stops there (or restoring fails
+    # too), an older server or installer must not take them for its own.
+    set_value flashlight $this_release upgrade_pending ${dir#$efs/}
     for step in $steps; do
-      if [[ " $migrations " != *" $step "* ]]; then
-        set_value flashlight ${step#*-}
-        continue
-      fi
+      [[ " $migrations " == *" $step "* ]] || continue
       script=$dir/upgrade-$step.sh
       if [ -n "$MIGRATIONS_DIR" ]; then cp $MIGRATIONS_DIR/upgrade-$step.sh $script
       else aws s3 cp s3://$BUCKET_CONFIG/upgrade-$step.sh $script --quiet
@@ -371,7 +393,6 @@ case "$1" in
         fi
         exit 1
       fi
-      set_value flashlight ${step#*-}
       instance-log UPGRADE "step $step done"
     done
     # upgrade backups are kept for 90 days, like the install logs
@@ -379,9 +400,17 @@ case "$1" in
     instance-log UPGRADE "data now at $this_release" ;;
   rollback)
     pending=$(get upgrade_pending)
-    [ -n "$pending" ] || exit 0
-    # only an upgrade to this release (one left open by an attempt at another release isn't this installer's to undo)
-    [[ "$pending" == backup/upgrade-*-$this_release-* ]] || exit 0
+    [ -n "$pending" ] || { echo "upgrade-data: no upgrade is open, nothing to undo"; exit 0; }
+    # only an upgrade to this release: an installer that check stopped, because the data belong to a newer release, gets
+    # here too, and the newer release's open upgrade isn't its to undo
+    if [ "$(target $pending)" != $this_release ]; then
+      echo "upgrade-data: the open upgrade ($pending) is to another release than this one ($this_release), nothing undone"
+      exit 0
+    fi
+    if stale $pending; then
+      echo "upgrade-data: $pending was left open earlier, and the data are at $(get flashlight) now, nothing undone"
+      exit 0
+    fi
     # only while the EFS is this instance's (after base.sh wrote its flag): one that another instance took over is
     # the other install's to finish or undo
     id=$(imds instance-id)
@@ -410,13 +439,28 @@ case "$1" in
       exit 1
     fi ;;
   commit)
-    # The install is READY: the upgrade is finished (also one left open by an earlier attempt). Failed attempts at this
-    # release or an older one are closed: the nightly pack-closed packs what they left. A rollback never gets here,
-    # so going back to the previous release closes nothing.
+    # The install is READY: the upgrade is finished. Failed attempts at this release or an older one are closed: the
+    # nightly pack-closed packs what they left. A rollback never gets here, so going back to the previous release
+    # closes nothing.
+    # While this instance has the EFS, the open upgrade is its own: no install gets past run with another one open (run
+    # brings it back, or stops the install), run alone opens one, and only the instance that has the EFS runs it.
+    # Another install's can be there only after that instance took the EFS over (after our reboot, base.sh's guard has
+    # ended): it is left to it. If one was there all the same, it is closed too, with a warning: from READY on the
+    # server works on these data, and with the upgrade left open the next install would bring back its old backup.
     pending=$(get upgrade_pending)
     [ -n "$pending" ] || exit 0
+    own=""; grep -qsxF "$efs/$pending" $made && own=1
+    if [ -z "$own" ] && taken; then
+      instance-log WARN "another instance has the EFS now: the open upgrade is left to it ($pending)"
+      exit 0
+    fi
     unset_value upgrade_pending
-    note $efs/$pending "the upgrade to Flashlight $this_release finished (install READY)"
+    if [ -n "$own" ]; then
+      note $efs/$pending "the upgrade to Flashlight $this_release finished (install READY)"
+    else
+      note $efs/$pending "closed: Flashlight $this_release is READY on these data, this backup is no longer the way back"
+      instance-log WARN "$pending was still open, an upgrade this install didn't start: closed, the data stay as they are"
+    fi
     for d in $efs/backup/upgrade-*; do
       [[ ${d##*/} =~ ^upgrade-[0-9.]+-([0-9.]+)-[0-9]{8}-[0-9]{6}$ ]] || continue
       [ -d $d/failed ] && [ $d != $efs/$pending ] && ! newer ${BASH_REMATCH[1]} $this_release &&
