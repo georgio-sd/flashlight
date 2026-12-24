@@ -342,6 +342,15 @@ The release fixes what was done on `develop` and builds the bridge from the prev
     its services work (each takes its own folder on EFS). Two failures in a row matter: what the first one leaves
     behind (a MariaDB user, for one) goes into the second one's backup. How long bringing the data back took is in
     the event log and in the backup's `HISTORY`.
+    When `install-finish` or `services-shutdown` changed: a server that comes back after a failed update runs its own
+    version of them, the previous release's. So test the coming back with a second update, from a server that already
+    runs the new release. Look also at what only AWS can show:
+    - the SUCCESS signal sent a second time by hand with the same instance ID while the update still runs, and what
+      AWS answers;
+    - an instance of the old group replaced during an update (terminate it by hand): CloudTrail has no `SignalResource`
+      from it, neither SUCCESS nor FAILURE;
+    - the Elastic IP taken away from the new instance before its `READY` (associate it with the old one by hand): it
+      is back on the new one at `READY`.
 13. **Publish the files.** Make sure `vX.Y/packages/` holds exactly the release's packages: the ones it updates
     (steps 6 to 8) replaced, the old ones removed. Upload `s3bucket/` to
     `s3://flashlight-mail-server/vX.Y/` once more, keeping the layout, so the folder matches the release, and check

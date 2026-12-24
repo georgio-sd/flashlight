@@ -137,7 +137,9 @@ associations, SNS subscriptions), short-lived Spot requests, and the network obj
    the new kernel if the update brought one. A failed install doesn't reboot, so the services configured before
    the failure never start on a half-configured server.
 5. **`install-finish ready`** runs once after the reboot: when all services of the list are up (it waits up to
-   2 minutes), it writes `READY` to the event log and signals SUCCESS to CloudFormation.
+   2 minutes) and the EFS is still this instance's, it writes `READY` to the event log and signals SUCCESS to
+   CloudFormation. It needs the instance's ID from the instance metadata and waits up to 3 minutes for it; without
+   it there is no check, only a `FAILED` line with the command that makes the check later.
 
 An install takes 6 to 10 minutes from the instance's start to READY, depending on the instance type and on
 whether the antivirus database must be downloaded.
@@ -158,7 +160,9 @@ Then:
 - **during a replacement by the Auto Scaling group** (Spot, price check, rebuild, health check): it tries a new
   instance after 5 minutes, up to 3 failed installs in 3 hours. After that the last instance stays up for
   diagnosis. With AlertEmail, the first failure and the last one send an alert email, and so does the first
-  working install after failures (see [Alert emails](#alert-emails)).
+  working install after failures (see [Alert emails](#alert-emails)). If the group doesn't take the request for a
+  new instance, the instance shuts down, which terminates it, and the group starts a new one. If another instance
+  took the EFS over during the 5 minutes, nothing is asked for: a new instance would take the EFS from it.
 
 If the install can't even start (the AWS CLI can't be installed, or the config bucket can't be read), there is no
 `install-finish` to report it. UserData then sends the alert email itself (with the AWS CLI, or without it with
@@ -223,8 +227,8 @@ every 5 seconds. Two installs can meet when the old instance is replaced by its 
 installs the new one (a Spot interruption at that moment). The newer flag wins: the older install is stopped at
 once (`base.sh` with the command it runs, then what it started that writes to EFS; `STOP ... took over the EFS
 during this install`), and `install-finish` changes nothing more on EFS: no rollback, no retry, `FAILED another
-instance took over the EFS during this install`, FAILURE to a stack operation. The instance stays idle until it is
-terminated. The newer install goes on alone; if it finds an upgrade left open by the stopped one, it undoes it
+instance took over the EFS before this install was READY`, FAILURE to a stack operation. The instance stays idle
+until it is terminated. The same happens if the EFS is taken over after the reboot, just before `READY`. The newer install goes on alone; if it finds an upgrade left open by the stopped one, it undoes it
 first (above).
 
 ### The event log

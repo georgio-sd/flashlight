@@ -20,7 +20,8 @@
 #     a row are tried on new instances, 5 minutes apart; after that the instance stays up for diagnosis
 #   A failed install isn't rebooted: the services configured before the failure would start half-configured.
 # Install stopped because another instance took the EFS over (base.sh's install guard): nothing is undone (the data
-#   are the other install's), no retry; FAILED, and FAILURE to a stack operation. The instance stays idle.
+#   are the other install's), no retry; FAILED, and FAILURE to a stack operation. The instance stays idle. The same if
+#   it is taken over after the install, before READY.
 # Alert emails (stack parameter AlertEmail, SNS topic ALERT_TOPIC), only for replacements by the ASG, not for
 #   stack operations (the person updating the stack watches them): the first failed install ("retrying"), the
 #   last one ("giving up"), and READY after failures ("recovered"). READY also checks that every AlertEmail
@@ -46,10 +47,17 @@ fi
 
 imds() {
   local token
-  token=$(curl -s -X PUT http://169.254.169.254/latest/api/token -H "X-aws-ec2-metadata-token-ttl-seconds: 60")
-  curl -s -f -H "X-aws-ec2-metadata-token: $token" http://169.254.169.254/latest/meta-data/$1
+  token=$(curl -s -m 2 -X PUT http://169.254.169.254/latest/api/token -H "X-aws-ec2-metadata-token-ttl-seconds: 60")
+  curl -s -f -m 2 -H "X-aws-ec2-metadata-token: $token" http://169.254.169.254/latest/meta-data/$1
 }
-id=$(imds instance-id)
+# This instance's ID. Right after boot the metadata may not answer yet, and without the ID the flag on the EFS would
+# look lost, and CloudFormation wouldn't take the signal. At most 3 minutes (20 times: 4 seconds of asking, 5 of
+# pause): without a limit the install would hang in silence until CloudFormation gives it up.
+for try in $(seq 20); do
+  id=$(imds instance-id) && [ -n "$id" ] && break
+  id=""
+  sleep 5
+done
 pool="$(imds instance-type)/$(imds placement/availability-zone)"
 
 # the same line format as /usr/local/sbin/instance-log, written directly (that helper may not exist yet)
@@ -106,15 +114,18 @@ check_subscriptions() {
   done
 }
 
+# (without the ID CloudFormation can't tell whose signal it is, and refuses it)
 signal() {
+  [ -n "$id" ] || return 1
   aws_do cloudformation signal-resource --stack-name "$STACK" --logical-resource-id AutoScalingGroup \
     --unique-id "$id" --status "$1" --region "$AWS_REGION" 2> /dev/null
 }
 
-# Another instance took the EFS over during this install: base.sh wrote this instance's flag, and it is gone (the
-# install guard of base.sh has stopped the install). The data are the other instance's now: nothing is undone.
+# Another instance took the EFS over: base.sh wrote this instance's flag, and it is gone (during the install the guard
+# of base.sh has stopped it; after the reboot services-shutdown stops the services). The data are the other
+# instance's now: nothing is undone. (Not known without the ID)
 efs_lost() {
-  [ -f /usr/local/etc/efs-flag-written ] && mountpoint -q $efs && [ ! -f $efs/flag-ec2id-$id ]
+  [ -n "$id" ] && [ -f /usr/local/etc/efs-flag-written ] && mountpoint -q $efs && [ ! -f $efs/flag-ec2id-$id ]
 }
 
 # An upgrade of the data from an older release that this install started (upgrade-data run) and didn't finish:
@@ -127,6 +138,16 @@ rollback_upgrade() {
   /usr/local/sbin/upgrade-data keep-log $log
 }
 
+# ask the Auto Scaling group to replace this instance; if it doesn't take the request, this instance turns itself off:
+# that terminates it (InstanceInitiatedShutdownBehavior), and the group replaces it too
+ask_new_instance() {
+  local err
+  err=$(aws_do autoscaling terminate-instance-in-auto-scaling-group --instance-id "$id" \
+    --no-should-decrement-desired-capacity --region "$AWS_REGION" 2>&1 > /dev/null) && return
+  event REPLACE "the group didn't take the request (${err//$'\n'/ }), shutting down instead: it then starts a new instance"
+  [ "$DRY_RUN" = 1 ] || shutdown -h now
+}
+
 failed() {
   local reason=$1 status kind where attempts
   if efs_lost; then
@@ -134,7 +155,7 @@ failed() {
     # the EFS from the one that has it); a stack operation fails as always
     where="s3://$BUCKET_CONFIG/install-logs/lost-$(date +%Y%m%d-%H%M%S)-$id.log"
     aws s3 cp $log "$where" --quiet || where="(upload failed) $log on the instance"
-    event FAILED "another instance took over the EFS during this install, which stopped there ($reason): nothing on EFS changed by this instance after that, and it stays idle; install log: $where"
+    event FAILED "another instance took over the EFS before this install was READY, which stopped there ($reason): nothing on EFS changed by this instance after that, and it stays idle; install log: $where"
     status=${STACK_STATUS:-$(aws cloudformation describe-stacks --stack-name "$STACK" --region "$AWS_REGION" \
       --query 'Stacks[0].StackStatus' --output text 2> /dev/null)}
     [[ "$status" == *_IN_PROGRESS ]] && signal FAILURE
@@ -175,8 +196,12 @@ Reason: $reason
 Next: a new instance tries again in $(( ${RETRY_PAUSE:-300} / 60 )) minutes (attempt $attempts of $max_attempts). Another email follows when an install works, or when the last attempt fails.
 Install log: $where"
         sleep ${RETRY_PAUSE:-300}
-        aws_do autoscaling terminate-instance-in-auto-scaling-group --instance-id "$id" \
-          --no-should-decrement-desired-capacity --region "$AWS_REGION" > /dev/null
+        # (another instance may have the EFS by now, a stack update's for example: a new one would take it from it)
+        if efs_lost; then
+          event FAILED "another instance took over the EFS meanwhile: no new instance is asked for, this one stays idle"
+        else
+          ask_new_instance
+        fi
       else
         event FAILED "giving up after $attempts failed installs in 3 hours; this instance stays up for diagnosis"
         alert "server is DOWN, install failed $attempts times" \
@@ -228,13 +253,27 @@ case "$1" in
       fi
     fi ;;
   ready)
+    if [ -z "$id" ]; then
+      event FAILED "no READY check: the instance metadata didn't give this instance's ID for 3 minutes. The server may work, but a stack operation waits for its signal in vain, and an upgrade of the data stays open. Once the metadata answer, run: sudo /usr/local/sbin/install-finish ready"
+      alert "the new server couldn't be checked" \
+        "The new instance is installed, but the instance metadata service of AWS didn't answer for 3 minutes, so its READY check wasn't made. The server may work all the same.
+
+A stack operation waits for this check and fails without it after 30 minutes, and an upgrade of the data stays open: the next install would bring back the data from before it.
+Next: once the metadata answer again, run on the server: sudo /usr/local/sbin/install-finish ready"
+      exit 1
+    fi
     # services may still be starting: wait up to 2 minutes
     for i in $(seq 24); do
+      efs_lost && break
       down=$(for s in $services; do systemctl is-active -q $s || echo -n "$s "; done); down=${down% }
       [ -z "$down" ] && break
       sleep 5
     done
-    if [ -z "$down" ]; then
+    # the services of this instance may still run when another one has just taken the EFS over (services-shutdown looks
+    # every 15 seconds): no READY then, a stack operation would end without a working server
+    if efs_lost; then
+      failed "before its READY check"
+    elif [ -z "$down" ]; then
       # an upgrade of the data, if this install made one, is finished: its backup is no longer the way back
       /usr/local/sbin/upgrade-data commit
       event READY "installed and rebooted, services up"

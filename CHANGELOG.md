@@ -160,6 +160,12 @@ folder is frozen.
   then deleted. Files are now written aside and get their name only when they are whole.
 - Upgrade backups older than 90 days were deleted only at the next upgrade. The nightly backup now does it, except for
   the backup of an upgrade that isn't finished.
+- New server: if the instance metadata of AWS didn't answer in the first moments after the reboot, a good install was
+  not reported to CloudFormation, which then rolled the stack update back. The server now waits for it.
+- New server: `READY` is no longer written, and a stack update no longer ends well, when another instance has just
+  taken the mail storage over.
+- New server: when an install failed and the Auto Scaling group didn't take the request for another try, no try
+  followed, and the server stayed down. The instance now shuts down, and the group starts a new one.
 - Upgrades: a database of your own with a space in its name stopped every upgrade, and a MariaDB user with one kept a
   failed upgrade from being undone.
 
