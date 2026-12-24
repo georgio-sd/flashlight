@@ -93,25 +93,34 @@ note() { [ -d $1 ] && printf '%s %s %s\n' "$(date '+%F %T')" "$(imds instance-id
 made=/usr/local/etc/upgrade-backups
 made_backup() { echo "$1" >> $made; }
 
+# The names of databases and MariaDB users may have spaces (the admin's own ones): they are read line by line, and
+# whatever holds one, the names of the dumps too, is quoted. (< /dev/null: a command in such a loop must not read the
+# rest of the list)
+#
+# databases: all but MariaDB's own, one per line (--raw: the names as they are, nothing escaped)
+databases() {
+  local all
+  all=$(mariadb -N -B --raw -u root -e 'SHOW DATABASES') || return 1
+  grep -vxE 'information_schema|performance_schema|mysql|sys' <<< "$all" || true
+}
 # dump FILE.sql.gz OPTIONS...: a compressed dump; fails if mariadb-dump fails, not only gzip
-dump() { local out=$1; shift; ( set -o pipefail; mariadb-dump -u root "$@" | gzip > $out ); }
+dump() { local out=$1; shift; ( set -o pipefail; mariadb-dump -u root "$@" < /dev/null | gzip > "$out" ); }
 # cat_dump FILE: the text of a dump (.sql.gz; .sql in backups made before 1.3)
-cat_dump() { case $1 in *.gz) gunzip -c $1 ;; *) cat $1 ;; esac; }
+cat_dump() { case $1 in *.gz) gunzip -c "$1" ;; *) cat "$1" ;; esac; }
 # load FILE: a dump into MariaDB
-load() { ( set -o pipefail; cat_dump $1 | mariadb -u root ); }
+load() { ( set -o pipefail; cat_dump "$1" | mariadb -u root ); }
 
 # Backup of everything a migration may change (mail itself is never changed by migrations)
 backup() {
-  local dir=$1 db dbs
+  local dir=$1 db
   mkdir -p $dir && chmod 700 $dir || return 1
   cp -p $file $dir/versions || return 1
   dump $dir/users.sql.gz --system=users --insert-ignore || return 1
-  dbs=$(mariadb -N -B -u root -e 'SHOW DATABASES') || return 1
-  for db in $(grep -vxE 'information_schema|performance_schema|mysql|sys' <<< "$dbs"); do
-    dump $dir/db-$db.sql.gz --single-transaction --routines --events --databases $db || return 1
-  done
-  # what must be here for a restore (whole)
-  grep -vxE 'information_schema|performance_schema|mysql|sys' <<< "$dbs" > $dir/databases || return 1
+  # (the list also tells a restore what must be here: whole)
+  databases > $dir/databases && [ -s $dir/databases ] || return 1
+  while IFS= read -r db; do
+    dump "$dir/db-$db.sql.gz" --single-transaction --routines --events --databases "$db" || return 1
+  done < $dir/databases
   # (of temporary files and logs only the empty folders, with their owners: a restored server needs them. rspamd/ is
   # there only with the spam filter. GNU tar applies --exclude only to the paths after it)
   tar czf $dir/files.tar.gz -C $efs \
@@ -155,7 +164,7 @@ whole() {
 # failed/attempt-2, attempt-3 and so on. The release in versions goes back last, only if all the rest worked: data
 # restored in part still belong to the new release, so an older instance doesn't take them over.
 restore() {
-  local dir=$1 sql db dbs d users keep u bad failed rc=0 n=1 start=$SECONDS databases
+  local dir=$1 sql db dbs d users keep u bad failed rc=0 n=1 start=$SECONDS start_db
   if ! bad=$(whole $dir); then
     note $dir "not restored, nothing changed: this backup isn't whole (missing or damaged: $bad)"
     instance-log FAILED "${dir#$efs/} isn't whole (missing or damaged: $bad), so nothing was restored or changed. What to do: docs/UPGRADING.md, \"If the upgrade backup isn't whole\""
@@ -186,24 +195,26 @@ restore() {
   fi
   # The databases as they are now are saved before they are dropped. A database that can't be saved (damaged, no space)
   # doesn't stop the restore: one the backup has is restored all the same, any other stays, as it is the only copy.
-  databases=$SECONDS
-  dbs=$(mariadb -N -B -u root -e 'SHOW DATABASES') || return 1
-  for db in $(grep -vxE 'information_schema|performance_schema|mysql|sys' <<< "$dbs"); do
-    if dump $failed/db-$db.sql.gz --single-transaction --routines --events --databases $db; then
-      [ -f $dir/db-$db.sql.gz ] || [ -f $dir/db-$db.sql ] || mariadb -u root -e "DROP DATABASE \`$db\`" || rc=1
+  start_db=$SECONDS
+  dbs=$(databases) || return 1
+  while IFS= read -r db; do
+    [ -n "$db" ] || continue
+    if dump "$failed/db-$db.sql.gz" --single-transaction --routines --events --databases "$db"; then
+      [ -f "$dir/db-$db.sql.gz" ] || [ -f "$dir/db-$db.sql" ] ||
+        mariadb -u root -e "DROP DATABASE \`$db\`" < /dev/null || rc=1
       continue
     fi
-    rm -f $failed/db-$db.sql.gz
-    if [ -f $dir/db-$db.sql.gz ] || [ -f $dir/db-$db.sql ]; then
+    rm -f "$failed/db-$db.sql.gz"
+    if [ -f "$dir/db-$db.sql.gz" ] || [ -f "$dir/db-$db.sql" ]; then
       instance-log WARN "database $db couldn't be saved to ${failed#$efs/} as the failed install left it; it is restored from the backup all the same"
     else
       instance-log WARN "database $db couldn't be saved to ${failed#$efs/} and isn't in the backup, so it wasn't dropped: the next upgrade may stop at its backup, repair or drop this database by hand before it"
     fi
-  done
+  done <<< "$dbs"
   for sql in $dir/db-*.sql $dir/db-*.sql.gz; do
-    [ -f $sql ] || continue
+    [ -f "$sql" ] || continue
     db=${sql##*/db-}; db=${db%.gz}; db=${db%.sql}
-    { mariadb -u root -e "DROP DATABASE IF EXISTS \`$db\`" && load $sql; } || rc=1
+    { mariadb -u root -e "DROP DATABASE IF EXISTS \`$db\`" && load "$sql"; } || rc=1
   done
   if [ -f $dir/users.sql.gz ]; then users=$dir/users.sql.gz; else users=$dir/users.sql; fi
   # MariaDB's users as in the backup: a user the failed install made goes, with its privileges (they may name tables
@@ -211,15 +222,15 @@ restore() {
   # case a load stopped halfway. Only when the backup's list could be read (it always has root).
   keep=$(cat_dump $users | sed -n 's/^CREATE USER IF NOT EXISTS \(`[^`]*`@`[^`]*`\).*/\1/p')
   if grep -qxF '`root`@`localhost`' <<< "$keep"; then
-    for u in $(mariadb -N -B -u root -e "SELECT CONCAT('\`', user, '\`@\`', host, '\`') FROM mysql.user WHERE is_role = 'N'"); do
-      grep -qxF "$u" <<< "$keep" || mariadb -u root -e "DROP USER $u" || rc=1
-    done
+    while IFS= read -r u; do
+      grep -qxF "$u" <<< "$keep" || mariadb -u root -e "DROP USER $u" < /dev/null || rc=1
+    done < <(mariadb -N -B --raw -u root -e "SELECT CONCAT('\`', user, '\`@\`', host, '\`') FROM mysql.user WHERE is_role = 'N'")
     mariadb -u root -e 'DROP ROLE IF EXISTS mariadb_dump_import_role' || rc=1
   else
     rc=1
   fi
   load $users || rc=1
-  note $dir "restoring this backup $([ $rc = 0 ] || echo 'failed and ')took $((SECONDS - start)) s ($((SECONDS - databases)) s of it the databases); the state before it is in ${failed#$dir/}/"
+  note $dir "restoring this backup $([ $rc = 0 ] || echo 'failed and ')took $((SECONDS - start)) s ($((SECONDS - start_db)) s of it the databases); the state before it is in ${failed#$dir/}/"
   [ $rc = 0 ] && cp -p $dir/versions $file.tmp && mv $file.tmp $file
 }
 

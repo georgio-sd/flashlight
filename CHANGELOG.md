@@ -147,6 +147,8 @@ folder is frozen.
   domains) are in the upgrade backup too, and go back with the rest.
 - Failed upgrades: the databases as the failed install left them are kept in the backup's `failed/` before the old
   ones are restored. How long bringing the data back took is in the event log and in `HISTORY`.
+- Upgrades: a database of your own with a space in its name stopped every upgrade, and a MariaDB user with one kept a
+  failed upgrade from being undone.
 
 ## [1.4] - 2026-12-17
 
