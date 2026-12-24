@@ -199,6 +199,7 @@ with it subscribes it again. The server never subscribes anyone itself.
 | CloudFormation didn't take the SUCCESS signal of a server that works | `install-finish` | One, also during a stack create or update: the stack rolls back and deletes this server, so the update must be run again |
 | The server is READY, but its upgrade of the data couldn't be closed, or its ID couldn't be read for the check | `install-finish` | One, also during a stack create or update, with the command to run |
 | The Elastic IP couldn't be taken once more during an install | `install-finish` | One |
+| The newer instance is gone, but the older one can't read which release the data belong to for 6 minutes | `services-shutdown` | One, and one more ("up again") when it is back |
 | The newer instance is gone, but the older one can't use the data | `services-shutdown` | One, when no stack operation runs any more: "its data belong to a newer release" (the admin acts), or "installing it on a new instance" (it asked for one) |
 | An older instance is taking over again after a newer one is gone, but its services or the Elastic IP aren't back after 6 minutes | `services-shutdown` | One, and one more ("up again") when everything is back |
 | The install can't start | UserData | One per attempt, about every 35 minutes. No "up again" afterwards: without the bucket and EFS the instance has nowhere to record the failure |
@@ -246,13 +247,17 @@ may-resume`, every minute) and stays stopped, with a `STOP` line, when it can't 
 - They may be changed in part (the other instance was gone in the middle of an upgrade, or of undoing this one's), or
   were brought back to an older release: only a new install can put that right. Once no stack operation runs any
   more (until then a new instance may be on its way), it sends an alert email and asks its group for a new instance.
+- The file `versions` can't be read, so it isn't known: it goes on looking, after 6 minutes with a `WARN` line and an
+  alert email.
 
 Before its services start, it puts its own block of cron jobs back into the crontab: the failed install, with other
 parameters, may have written another one (without the price check when changing from Spot to On-Demand, for example).
-If this instance's own upgrade is still open, because it lost the EFS just before its `READY`, it closes the upgrade once
-it is back in service. The `RESUME` line comes only when all services are up and the address is back. Until then it goes on trying, after 6
-minutes with a `WARN` line and an alert email. If yet another instance writes its flag meanwhile, this one stops
-again and leaves the address alone.
+If this instance's own upgrade is still open, because it lost the EFS just before its `READY`, it closes the upgrade as
+soon as the services that use the EFS run. The `RESUME` line comes only when all services are up and the address is
+back. Until then it goes on trying: every minute it starts the services that aren't up, every 15 seconds it takes the
+address, and after 6 minutes there is a `WARN` line and an alert email. A restart of the server in the middle changes
+nothing: a mark on its disk (`/usr/local/etc/coming-back`) makes it go on where it was. If yet another instance writes
+its flag meanwhile, this one stops again and leaves the address alone.
 
 An instance that is still installing is guarded the same way: from its flag on, a guard in `base.sh` checks it
 every 5 seconds. Two installs can meet when the old instance is replaced by its own group while a stack update
@@ -759,7 +764,7 @@ test CA; switching to `production` with a stack update replaces it on the next n
 | Every 10 minutes | `outbound-alert` (spam filter): warns the admin about mailboxes that may have been taken over (see [Outgoing mail and compromised mailboxes](#outgoing-mail-and-compromised-mailboxes)) |
 | Daily 04:15 | `storage-stats`: the night's snapshot for the Mail storage statistics page (see [Mail storage statistics](#mail-storage-statistics)) |
 | Daily 05:40 | `valkey-check` (spam filter): a `WARN` line while Valkey is over 85% of its memory cap |
-| Daily 22:55 | `db-backup`: dumps of Flashlight's databases and MariaDB's users to `backup/`, 28 days; deletes upgrade backups after 90 days (`upgrade-data remove-old`) packs what failed upgrade attempts left once a later upgrade worked (`upgrade-data pack-closed`), and closes this server's upgrade if `READY` couldn't (`upgrade-data commit-again`) |
+| Daily 22:55 | `db-backup`: dumps of Flashlight's databases and MariaDB's users to `backup/`, 28 days; deletes upgrade backups after 90 days (`upgrade-data remove-old`), packs what failed upgrade attempts left once a later upgrade worked (`upgrade-data pack-closed`), and closes this server's upgrade if `READY` couldn't (`upgrade-data commit-again`) |
 | Saturday-to-Sunday 01:15 | `spotprices.py` (Spot) |
 | Sundays 03:15 | `rebuild-check` (RebuildAfterDays > 0) |
 | Twice a day | Certificate renewal |

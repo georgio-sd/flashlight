@@ -169,7 +169,8 @@ folder is frozen.
   and deleted the good server, with no trace in the event log. The signal is now repeated, and if it doesn't get
   through, there is a `WARN` line and an email.
 - After a failed stack update the previous server wrote `RESUME`, "the Elastic IP is back", even when the address or a
-  service wasn't. It now goes on trying until everything is back, and sends an email after 6 minutes.
+  service wasn't. It now goes on trying until everything is back, also after a restart, starts the missing services
+  again every minute, and sends an email after 6 minutes.
 - After a failed stack update the previous server went back into service without looking whether an upgrade of the data
   was still open: on data changed in part, or in a way that let the next install bring back old data over the new. It
   now closes its own upgrade, and if the data need a new install, it asks for one and sends an email. If the data

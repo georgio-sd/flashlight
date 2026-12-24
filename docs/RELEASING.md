@@ -349,6 +349,8 @@ The release fixes what was done on `develop` and builds the bridge from the prev
       AWS answers;
     - an instance of the old group replaced during an update (terminate it by hand): CloudTrail has no `SignalResource`
       from it, neither SUCCESS nor FAILURE;
+    - the old server rebooted while it is coming back and doesn't have the address yet: it goes on by itself, the address
+      is back, `RESUME` is in the event log, and `versions` has no `upgrade_pending=`;
     - the Elastic IP taken away from the new instance before its `READY` (associate it with the old one by hand): it
       is back on the new one at `READY`.
 13. **Publish the files.** Make sure `vX.Y/packages/` holds exactly the release's packages: the ones it updates

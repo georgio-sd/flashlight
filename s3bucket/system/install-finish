@@ -49,10 +49,11 @@ max_attempts=3
 # failure: clamd may take 2 minutes, Rspamd after it 1 (base.sh, their ready.conf), a crashed service starts again after
 # 30 seconds, and Postfix comes last.
 services_minutes=6
-# But a stack operation waits only 30 minutes for the signal, from the creation of the group: CreationPolicy (PT30M) of
-# the group in 2-deployment.yaml. From this minute on READY waits no longer (2 minutes in any case), so there is still
-# time to bring the data back. It depends on that CreationPolicy: change the two together.
-stack_deadline=24
+# But a stack operation waits only so many minutes for the signal, from the creation of the group: CreationPolicy (PT30M)
+# of the group in 2-deployment.yaml. Change the two together.
+stack_timeout=30
+# From this minute on READY waits no longer (2 minutes in any case), so there is still time to bring the data back
+stack_deadline=$((stack_timeout - 6))
 # the services that must be up after the install: base.sh lists them (they depend on the stack's parameters)
 services=${SERVICES:-"mariadb postfix dovecot httpd php-fpm opendkim"}
 if [ -z "$SERVICES" ] && [ -f /usr/local/etc/flashlight-services ]; then
@@ -194,7 +195,7 @@ signal() {
   [ -z "$foreign" ] || return 0
   # (without the ID CloudFormation can't tell whose signal it is, and refuses it)
   [ -n "$id" ] || return 1
-  [ $1 = SUCCESS ] && limit=1800
+  [ $1 = SUCCESS ] && limit=$((stack_timeout * 60))
   until err=$(aws_do cloudformation signal-resource --stack-name "$STACK" --logical-resource-id AutoScalingGroup \
       --unique-id "$id" --status "$1" --region "$AWS_REGION" 2>&1 > /dev/null); do
     # after a replacement nothing waits for the signal
@@ -395,14 +396,15 @@ case "$1" in
       alert "the new server couldn't be checked" \
         "The new instance is installed, but the instance metadata service of AWS didn't answer for 3 minutes, so its READY check wasn't made. The server may work all the same.
 
-A stack operation waits for this check and fails without it after 30 minutes, and an upgrade of the data stays open: the next install would bring back the data from before it.
+A stack operation waits for this check and fails without it after $stack_timeout minutes, and an upgrade of the data stays open: the next install would bring back the data from before it.
 Next: once the metadata answer again, run on the server: sudo /usr/local/sbin/install-finish ready"
       exit 1
     fi
-    # services may still be starting
+    # services may still be starting (for the signal of an older group's instance no operation waits any more, also when
+    # the stack's status couldn't be read)
     whose
     limit=$((services_minutes * 60))
-    if [ $kind != replace ] && [ -n "$group_age" ]; then
+    if [ $kind != replace ] && [ -n "$group_age" ] && [ $group_age -lt $((stack_timeout * 60)) ]; then
       left=$((stack_deadline * 60 - group_age))
       [ $left -ge 120 ] || left=120
       [ $left -ge $limit ] || limit=$left

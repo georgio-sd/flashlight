@@ -12,8 +12,9 @@
 # this instance takes over again: EFS flag, services, cron and the Elastic IP (an SSH session to the
 # temporary public IP drops at that moment). It waits for "terminated": while the other instance is still
 # shutting down, its MariaDB may still have the database open. RESUME is written when all of it is back;
-# until then it goes on trying, with a WARN line and an email after 6 minutes. If yet another instance's
-# flag appears meanwhile, it stops again at once: the address and the EFS are the new install's.
+# until then it goes on trying, with a WARN line and an email after 6 minutes, and also after a restart
+# (coming_back below). If yet another instance's flag appears meanwhile, it stops again at once: the address
+# and the EFS are the new install's.
 # It takes over only if it can use the data as they are now (upgrade-data may-resume, asked every minute):
 # - They belong to a newer release (a stack update straight to a newer release, without maintenance mode): a
 #   failed install brings its upgrade of the data back before it goes (upgrade-data rollback), so this happens
@@ -23,7 +24,8 @@
 #   were brought back to an older release: only a new install can put that right (upgrade-data run). This
 #   instance asks its group for one.
 # Both with an email, and the request, only when no stack operation runs: until then a new instance may be on its
-# way, and one more would take the EFS from it.
+# way, and one more would take the EFS from it. If the versions file can't be read, it isn't known yet: it goes on
+# looking, with a WARN line and an email after 6 minutes.
 #
 # imds and instance-log live in /usr/local/sbin
 export PATH=/usr/local/sbin:$PATH
@@ -36,6 +38,19 @@ me=flag-ec2id-$id
 services_efs="mariadb postfix dovecot httpd php-fpm opendkim crond logrotate.timer certbot-renew.timer"
 services_running="mariadb postfix dovecot httpd php-fpm opendkim crond"
 [ -f /usr/local/etc/flashlight-services ] && . /usr/local/etc/flashlight-services
+# On the instance: it is coming back into service after the instance named in it, and isn't done yet. The flag of that
+# instance goes first, so after a restart in the middle nothing else tells. (Second line: an email said it is down)
+coming_back=/usr/local/etc/coming-back
+
+# down SERVICE...: those that don't run
+down() { local s; for s in "$@"; do systemctl is-active -q $s || echo -n "$s "; done; }
+
+# one email that the server is down or not whole; "up again" follows when it is back
+alert_down() {
+  alerted=1
+  [ -f $coming_back ] && echo alerted >> $coming_back
+  install-finish alert "$1" "$2"
+}
 
 # the instance that owns the EFS now (the newest foreign flag), or nothing
 owner() {
@@ -63,33 +78,39 @@ own_crontab() {
 
 # come_back TAKER: this instance goes back into service after TAKER is gone. Fails when another instance's flag appears.
 come_back() {
-  local address="" err="" down waited=0 said=""
+  local all address="" err="" missing="" waited=0 said="" closed="" open=""
   # Only TAKER's flag goes: a new instance may be writing its own at this moment, and without it its install would stop.
   # If one did, ours goes again: with both there, the new instance would take this one for its successor
+  printf '%s\n' "$1" ${alerted:+alerted} > $coming_back
   rm -f /mnt/mailserver/flag-ec2id-$1
   printf "Do not delete this file" > /mnt/mailserver/$me
+  own_crontab
+  all=$(printf '%s\n' $services_efs $services_running | sort -u)
   while [ -z "$(owner)" ]; do
-    # (--no-block: the services need up to some minutes, and the flags are looked at meanwhile)
-    if [ $waited = 0 ]; then
-      own_crontab
-      systemctl start --no-block $services_efs
+    missing=$(down $all)
+    # Every minute those that aren't up are started (again): not all of them do it by themselves after a failure.
+    # (--no-block: they need up to some minutes, and the flags are looked at meanwhile)
+    [ -n "$missing" ] && [ $((waited % 60)) = 0 ] && systemctl start --no-block $missing
+    # Its own upgrade, if it lost the EFS before its READY, is closed as soon as the services that use the EFS run: the
+    # server works on the data from then on, whatever else is still missing
+    if [ -z "$closed" ] && ! grep -qxFf <(printf '%s\n' $services_efs) <(printf '%s\n' $missing); then
+      install-finish close
+      closed=1
     fi
     if [ -z "$address" ]; then
       err=$(aws ec2 associate-address --instance-id "$id" --allocation-id "$(cat /usr/local/etc/eip-allocation-id)" \
         --allow-reassociation --region "$region" 2>&1 > /dev/null) && address=1
     fi
-    down=$(for s in $services_running; do systemctl is-active -q $s || echo -n "$s "; done)
-    if [ -n "$address" ] && [ -z "$down" ]; then
-      [ -z "$said" ] || install-finish alert "server is up again" "The mail server is back in service, with all of its services and its public address."
-      return 0
-    fi
+    [ -n "$closed" ] && [ -n "$address" ] && [ -z "$missing" ] && return 0
     if [ $waited -ge 360 ] && [ -z "$said" ]; then
-      said="${down:+services not running: ${down% }}"
+      said="${missing:+services not running: ${missing% }}"
       [ -n "$address" ] || said="${said:+$said; }the Elastic IP isn't back (${err//$'\n'/ })"
+      [ -n "$closed" ] || open="
+Until all services that use the mail storage run, an upgrade of the data stays open, if there is one: the next install would bring back the data from before it."
       instance-log WARN "instance $1 is gone, but this one isn't back in service after 6 minutes: $said. It goes on trying"
-      install-finish alert "the previous server can't take over again" "A newer server instance took over and is gone (a failed stack update, for example). The previous one is taking over again, but after 6 minutes something is still missing, and it goes on trying. Mail may be down.
+      alert_down "the previous server can't take over again" "A newer server instance took over and is gone (a failed stack update, for example). The previous one is taking over again, but after 6 minutes something is still missing, and it goes on trying. Mail may be down.
 
-Missing: $said
+Missing: $said$open
 Another email follows when everything is back."
     fi
     sleep 15
@@ -101,21 +122,51 @@ Another email follows when everything is back."
 
 while true; do
   taker=$(owner)
-  if [ -n "$taker" ]; then
-    systemctl stop $services_efs
-    instance-log STOP "instance $taker took over the EFS: services, cron and spot watcher stopped"
+  if [ -n "$taker" ] || [ -f $coming_back ]; then
+    alerted=$(grep -sx alerted $coming_back) stopped="" pause=60
+    if [ -n "$taker" ]; then
+      systemctl stop $services_efs
+      stopped=1 last=$taker
+      instance-log STOP "instance $taker took over the EFS: services, cron and spot watcher stopped"
+    else
+      # restarted in the middle of coming back (at a reboot the services have started by themselves): it goes on from
+      # the question whether the data can be used
+      last=$(head -1 $coming_back)
+      pause=0
+    fi
     # wait until the owner is gone (a newer owner, another flag, is followed instead) and this instance can use the data
-    warned="" told="" unknown=0
-    while sleep 60; do
+    warned="" told="" unknown=0 unread=0
+    while sleep $pause; do
+      pause=60
       taker=$(owner)
-      [ -n "$taker" ] && ! gone "$taker" && continue
+      if [ -n "$taker" ] && ! gone "$taker"; then
+        # (after a restart, services still running: back to the top, which stops them)
+        [ -n "$stopped" ] || continue 2
+        continue
+      fi
+      [ -n "$taker" ] && last=$taker
       why=$(upgrade-data may-resume)
       verdict=$?
       [ $verdict = 0 ] && break
-      # (versions can't be read, so it isn't known yet)
-      [ $verdict = 3 ] && continue
+      if [ -z "$stopped" ]; then
+        systemctl stop $services_efs
+        stopped=1
+      fi
+      # (it isn't known yet)
+      if [ $verdict = 3 ]; then
+        unread=$((unread + 1))
+        if [ $unread = 6 ]; then
+          instance-log WARN "instance ${last:-?} is gone, but this one can't come back: /mnt/mailserver/versions can't be read, so it isn't known whether it can use the data. It goes on looking"
+          alert_down "server is down, the state of its data can't be read" "A newer server instance took over and is gone (a failed stack update, for example). The previous one would take over again, but it can't read the file that tells which release the data belong to (/mnt/mailserver/versions), so it doesn't touch them. It looks again every minute. Mail is down until then.
+
+Next: look at the file on the server. If the mail storage (EFS) doesn't answer, wait or see the AWS Health Dashboard; if the file is missing, restore it from a copy of the EFS (AWS Backup).
+Another email follows when the server is back."
+        fi
+        continue
+      fi
+      unread=0
       if [ "$why" != "$warned" ]; then
-        instance-log STOP "instance ${taker:-?} is gone, but $why: services stay stopped"
+        instance-log STOP "instance ${last:-?} is gone, but $why: services stay stopped"
         warned=$why
       fi
       # (a stack status that can't be read for half an hour isn't waited for)
@@ -125,13 +176,13 @@ while true; do
       told=1
       if [ $verdict = 1 ]; then
         instance-log FAILED "the server is down: $why. Update stage 2 to the new release again, or restore the upgrade backup (docs/UPGRADING.md, \"If the upgrade fails\")"
-        install-finish alert "server is DOWN, its data belong to a newer release" "A stack update to a newer Flashlight release failed, and the data couldn't be brought back. The previous server can't use them, so mail is down.
+        alert_down "server is DOWN, its data belong to a newer release" "A stack update to a newer Flashlight release failed, and the data couldn't be brought back. The previous server can't use them, so mail is down.
 
 Reason: $why
 Next: run the stage 2 update to the new release again, or restore the backup made before the upgrade. Both are described in docs/UPGRADING.md, \"If the upgrade fails\"."
       else
         instance-log FAILED "the server is down: $why. Asking for a new instance: its install puts the data right (from the upgrade backup if they need it)"
-        install-finish alert "server is down, installing it on a new instance" "A newer server instance took the mail server over and is gone before it was finished. The previous one can't use the data as they are now, so it asked for a new instance: its install puts the data right. Mail is down until then (about 10 minutes).
+        alert_down "server is down, installing it on a new instance" "A newer server instance took the mail server over and is gone before it was finished. The previous one can't use the data as they are now, so it asked for a new instance: its install puts the data right. Mail is down until then (about 10 minutes).
 
 Reason: $why
 Another email follows only if that install fails."
@@ -139,10 +190,10 @@ Another email follows only if that install fails."
       fi
     done
     # (not back: another instance has just taken the EFS over, so the services stop again at once)
-    come_back "$taker" || continue
-    instance-log RESUME "instance ${taker:-?} is gone (terminated): EFS, services and the Elastic IP are back on this instance"
-    # its own upgrade, if it lost the EFS before its READY: the server works on the data from now on
-    install-finish close
+    come_back "$last" || continue
+    instance-log RESUME "instance ${last:-?} is gone (terminated): EFS, services and the Elastic IP are back on this instance"
+    [ -z "$alerted" ] || install-finish alert "server is up again" "The mail server is back in service, with all of its services and its public address."
+    rm -f $coming_back
   fi
   sleep 15
 done
