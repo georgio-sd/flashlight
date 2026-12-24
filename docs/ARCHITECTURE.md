@@ -46,8 +46,9 @@ CloudFormation exports. That's why stage 1 can't change its domain list or the i
 | SNS topic, up to 3 email subscriptions, CloudWatch alarm | Alert emails, only with AlertEmail (see [Alert emails](#alert-emails)) |
 
 The Auto Scaling group uses a mixed instances policy with up to two interchangeable types (InstanceType and
-InstanceType2) and, for Spot, the `price-capacity-optimized` allocation strategy. It waits up to 30 minutes for
-the instance's success signal (CreationPolicy). A stack update that changes the launch template creates a new
+InstanceType2) and, for Spot, the `price-capacity-optimized` allocation strategy. It waits up to 100 minutes for
+the instance's signal (CreationPolicy); a good or a failed install ends that wait at once (see
+[When an install fails](#when-an-install-fails)). A stack update that changes the launch template creates a new
 Auto Scaling group (AutoScalingReplacingUpdate): the old instance runs until the new one has signalled success,
 and if the new one fails, the update rolls back and the old one stays.
 
@@ -86,7 +87,7 @@ associations, SNS subscriptions), short-lived Spot requests, and the network obj
 1. **UserData** (in the launch template) sets up the basics: turns SELinux off, makes the AWS CLI retry
    temporary errors, updates the operating system (`dnf upgrade`), installs the AWS CLI, downloads
    `install-finish` first (so even an install that can't go on is reported), then downloads and runs `base.sh`
-   from the config bucket, stopping it after 60 minutes if it hangs. The install log goes to the root-only
+   from the config bucket, stopping it after 30 minutes if it hangs. The install log goes to the root-only
    `/var/log/flashlight-install.log`. It traces every command, except the steps that handle passwords and keys:
    those show only a `+ secret_step <what it does>` line, so the log, also its copy in the config bucket, holds
    no passwords.
@@ -140,7 +141,7 @@ associations, SNS subscriptions), short-lived Spot requests, and the network obj
 5. **`install-finish ready`** runs once after the reboot: when all services of the list are up and the EFS is still
    this instance's, it writes `READY` to the event log and signals SUCCESS to CloudFormation. It waits up to 6
    minutes for the services (they start one after another, see [Services](#services)), during a stack operation
-   not beyond the 24th minute of the group's 30, which leaves time to bring the data back. Before `READY` it takes the
+   not beyond the 88th minute of the group's 100, which leaves time to bring the data back. Before `READY` it takes the
    Elastic IP once more, for the same reason as above; if that fails, there is a `WARN` line and an email, and the
    install goes on. If CloudFormation doesn't
    take the signal, it is repeated as long as the operation runs; if the operation then fails all the same, there
@@ -153,8 +154,8 @@ whether the antivirus database must be downloaded.
 ### When an install fails
 
 `install-finish` keeps the install log in the config bucket (`install-logs/`), which survives even when the stack
-rolls back and deletes the EFS, and writes a `FAILED` line naming the command that failed. An install still
-running after 60 minutes (hung on a download, for example) is stopped and fails the same way. If the install
+rolls back and deletes the EFS, and writes a `FAILED` line naming the command that failed. A `base.sh` still
+running after 30 minutes (hung on a download, for example) is stopped and fails the same way. If the install
 upgraded the data from an older release, it first brings them back from the upgrade backup (`upgrade-data
 rollback`, with the services that write to EFS stopped), so a failed upgrade leaves the data at the old release. If it
 can't (another instance has the EFS, or the install failed before `/var/lib/mysql` was linked to the EFS), the
@@ -162,13 +163,33 @@ upgrade stays open, and the next install brings the data back first.
 Then:
 
 - **during a stack create or update:** it signals FAILURE at once, so the rollback starts in a minute instead of
-  after the 30-minute timeout. No retry: the person running the update takes over.
+  after the timeout. No retry: the person running the update takes over.
 - **during a replacement by the Auto Scaling group** (Spot, price check, rebuild, health check): it tries a new
   instance after 5 minutes, up to 3 failed installs in 3 hours. After that the last instance stays up for
   diagnosis. With AlertEmail, the first failure and the last one send an alert email, and so does the first
   working install after failures (see [Alert emails](#alert-emails)). If the group doesn't take the request for a
   new instance, the instance shuts down, which terminates it, and the group starts a new one. If another instance
   took the EFS over during the 5 minutes, nothing is asked for: a new instance would take the EFS from it.
+
+The timeout of the stack (CreationPolicy, 100 minutes from the creation of the group) is only for an instance that is
+gone or hangs without a word. It is longer than all the limits of the install together, so whatever hangs, its own
+limit stops it first, and the data go back before CloudFormation deletes the instance:
+
+| Step | Limit, minutes (one of them until KILL) | Usual |
+|---|---|---|
+| Start of the instance | 2 | 1 |
+| `dnf upgrade` | 21 | 1 to 5 |
+| AWS CLI and downloads | 6 | under 1 |
+| `base.sh` | 31 | 3 to 10; 14 when it first undoes an unfinished upgrade |
+| `user-script.sh` | 11 | the admin's |
+| Reboot | 6 | under 1 |
+| `READY` and the Elastic IP | 7 | under 1, up to 4 |
+| Bringing the data back, the log, the signal | 12 | 4 to 7 |
+| All | 96 | |
+
+It also leaves room for a second instance, when AWS takes the new Spot instance back during an update: the count goes on
+from the creation of the group. UserData passes the number to `install-finish` (`STACK_TIMEOUT`); without it (a stage 2
+template up to 1.4) `install-finish` counts with that template's 30 minutes.
 
 `install-finish` tells the two apart by the age of the instance's group, as the old group can replace its instance
 during a stack update too (a Spot interruption at that moment, or while the update rolls back). A group older than

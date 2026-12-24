@@ -183,6 +183,11 @@ folder is frozen.
   install. The new server now takes the address again before `READY`.
 - New server: `READY` is no longer written, and a stack update no longer ends well, when another instance has just
   taken the mail storage over.
+- Stack updates: when the install of the new server hung, CloudFormation deleted it after 30 minutes, before the
+  install's own limit (60 minutes) could stop it, and an upgrade of the data stayed half done. The install is now
+  stopped after 30 minutes, brings the data back and reports the failure. CloudFormation waits up to 100 minutes, only
+  for a server that is gone without a word: a good or a failed install ends the wait at once, as before. An update also
+  has the time now when AWS takes the new Spot instance back in the middle of it.
 - New server: when AWS replaced the server while a stack update was running or rolling back (a Spot interruption, for
   example) and the install failed, there was no second try and no alert email. Now there are both, and the server
   reports nothing to the stack update, which waits for another one.

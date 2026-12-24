@@ -20,7 +20,7 @@
 #   before it, see upgrade-data rollback). FAILED goes to instance.log, and the install log is also kept in the
 #   config bucket (install-logs/), which survives even a rolled-back stack. Then:
 #   - stack being created or updated: FAILURE goes to CloudFormation at once (rollback in a minute instead of
-#     a 30-minute timeout); no retries, the person updating the stack takes over
+#     after the stack's timeout); no retries, the person updating the stack takes over
 #   - instance replaced by the ASG (spot, price check, scheduled rebuild, health check): up to 3 installs in
 #     a row are tried on new instances, 5 minutes apart; after that the instance stays up for diagnosis. The old
 #     group can do that during a stack operation too: then the next try waits until the operation has ended
@@ -36,8 +36,8 @@
 #   address is subscribed and confirmed (WARN lines otherwise).
 # A failed user-script.sh is only reported (USER line): it's an optional addition and doesn't fail the install.
 #
-# Needs STACK, AWS_REGION and BUCKET_CONFIG, optional ALERT_TOPIC, MAIL_DOMAIN and ANTIVIRUS (exported by UserData;
-# saved for the after-reboot run).
+# Needs STACK, AWS_REGION and BUCKET_CONFIG, optional ALERT_TOPIC, MAIL_DOMAIN, ANTIVIRUS and STACK_TIMEOUT (exported by
+# UserData; saved for the after-reboot run).
 # Testing: DRY_RUN=1 only prints the AWS actions; STACK_STATUS=... pretends a stack status; RETRY_PAUSE=seconds;
 # SERVICES=... replaces the list of services checked after the reboot
 #
@@ -49,11 +49,6 @@ max_attempts=3
 # failure: clamd may take 2 minutes, Rspamd after it 1 (base.sh, their ready.conf), a crashed service starts again after
 # 30 seconds, and Postfix comes last.
 services_minutes=6
-# But a stack operation waits only so many minutes for the signal, from the creation of the group: CreationPolicy (PT30M)
-# of the group in 2-deployment.yaml. Change the two together.
-stack_timeout=30
-# From this minute on READY waits no longer (2 minutes in any case), so there is still time to bring the data back
-stack_deadline=$((stack_timeout - 6))
 # the services that must be up after the install: base.sh lists them (they depend on the stack's parameters)
 services=${SERVICES:-"mariadb postfix dovecot httpd php-fpm opendkim"}
 if [ -z "$SERVICES" ] && [ -f /usr/local/etc/flashlight-services ]; then
@@ -61,6 +56,14 @@ if [ -z "$SERVICES" ] && [ -f /usr/local/etc/flashlight-services ]; then
   services=$services_running
 fi
 [ -f $env_file ] && . $env_file
+# A stack operation waits only so many minutes for the signal, from the creation of the group: the CreationPolicy of the
+# group in 2-deployment.yaml. UserData passes it on, a template up to 1.4 doesn't: it is 30 there.
+stack_timeout=30
+[[ "$STACK_TIMEOUT" =~ ^[0-9]+$ ]] && stack_timeout=$STACK_TIMEOUT
+# From this minute on READY waits no longer (2 minutes in any case), so there is still time to bring the data back (4 to 7
+# minutes on small servers), to keep the log and to send the signal. Of the 30 minutes of an old template only 6 are kept
+# for that: with more, a slow install would have too little for its READY
+stack_deadline=$((stack_timeout - (stack_timeout > 30 ? 12 : 6)))
 
 imds() {
   local token
@@ -188,7 +191,7 @@ wait_for_stack() {
 
 # signal SUCCESS|FAILURE: to the stack operation that waits for this instance (whose, before it). A lost SUCCESS makes
 # CloudFormation roll the update back and delete a good server, so a call that fails is repeated: SUCCESS as long as the
-# operation runs (30 minutes at most), FAILURE for 5 minutes (without it the operation fails by its timeout). A
+# operation runs (as long as its timeout at most), FAILURE for 5 minutes (without it the operation fails by its timeout). A
 # failed call may have got through all the same, and the same ID isn't taken twice: so what counts is the stack.
 signal() {
   local err now waited=0 limit=300
@@ -374,8 +377,8 @@ case "$1" in
       printf "Flashlight Mail Server v%s (re)deployed at %s\nDo not delete this file" \
         "$(/usr/local/sbin/upgrade-data release)" "$(date)" > $efs/flag
       # after the reboot: check the services, then READY (cron-boot-runner runs /etc/cron.once once)
-      printf 'STACK=%q\nAWS_REGION=%q\nBUCKET_CONFIG=%q\nALERT_TOPIC=%q\nMAIL_DOMAIN=%q\nANTIVIRUS=%q\n' \
-        "$STACK" "$AWS_REGION" "$BUCKET_CONFIG" "$ALERT_TOPIC" "$MAIL_DOMAIN" "$ANTIVIRUS" > $env_file
+      printf 'STACK=%q\nAWS_REGION=%q\nBUCKET_CONFIG=%q\nALERT_TOPIC=%q\nMAIL_DOMAIN=%q\nANTIVIRUS=%q\nSTACK_TIMEOUT=%q\n' \
+        "$STACK" "$AWS_REGION" "$BUCKET_CONFIG" "$ALERT_TOPIC" "$MAIL_DOMAIN" "$ANTIVIRUS" "$STACK_TIMEOUT" > $env_file
       mkdir -p /etc/cron.once
       # (its lines also go to the install log)
       printf '#!/bin/bash\n/usr/local/sbin/install-finish ready >> %s 2>&1\n' $log > /etc/cron.once/install-ready
@@ -385,10 +388,14 @@ case "$1" in
       cmd=$(grep '^+ ' $log | tail -1 | awk '{print $2}')
       # a step that handles passwords runs untraced: its name instead (base.sh, secret_step)
       [ "$cmd" = secret_step ] && cmd="secret step: $(grep '^+ secret_step ' $log | tail -1 | cut -d' ' -f3-)"
-      # 124: UserData's timeout stopped a hung install
-      if [ "$base_rc" = 124 ]; then failed "base.sh still running after 60 minutes, stopped at command '$cmd'"
-      else failed "base.sh exit $base_rc at command '$cmd'"
-      fi
+      case "$base_rc" in
+        # UserData stopped a hung install
+        over-*) failed "base.sh still running after ${base_rc#over-} minutes, stopped at command '$cmd'" ;;
+        # (124 also from a template up to 1.4: its limit of 60 minutes, or that of a command in base.sh)
+        124) failed "base.sh exit 124 (a time limit) at command '$cmd'" ;;
+        137) failed "base.sh exit 137 (killed, by the system when the memory is full) at command '$cmd'" ;;
+        *) failed "base.sh exit $base_rc at command '$cmd'" ;;
+      esac
     fi ;;
   ready)
     if [ -z "$id" ]; then

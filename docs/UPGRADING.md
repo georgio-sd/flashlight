@@ -42,7 +42,10 @@ itself during the upgrade and then records its own release for the data (see [Wh
 3. Download the templates of the new release from its page on
    [GitHub](https://github.com/georgio-sd/flashlight/releases): `1-dns-preset.yaml`, `2-deployment.yaml` and
    `x-maintenance.yaml`.
-4. Plan for about 30 minutes without mail service. Other mail servers keep the messages they couldn't deliver
+4. Plan for about 30 minutes without mail service, from the start of step 1; an upgrade without trouble takes 12 to
+   16. When the new install fails, step 3 has to be run again. If it hangs, that is known after 45 minutes, so about an
+   hour in all; if the new instance is gone without a word, after up to 100 minutes, about two hours in all (you can
+   [cancel the update](#cancelling-an-update) earlier). Other mail servers keep the messages they couldn't deliver
    and retry for several days, so incoming mail arrives after the upgrade. Webmail and IMAP are unavailable
    during this time.
 
@@ -118,7 +121,7 @@ failure, and the event log shows:
 
 ```
 UPGRADE  the install failed: the data go back to Flashlight 1.0 from backup/upgrade-1.0-1.1-20270301-021044
-UPGRADE  data back at Flashlight 1.0, as before the upgrade, in 25 s (this install's state kept in backup/upgrade-1.0-1.1-20270301-021044/failed)
+UPGRADE  data back at Flashlight 1.0, as before the upgrade, in 290 s (this install's state kept in backup/upgrade-1.0-1.1-20270301-021044/failed)
 FAILED   base.sh exit 1 at command '...'; install log: ...
 ```
 
@@ -127,6 +130,8 @@ In the rare case that the server is ready, but the end of the upgrade can't be r
 close the upgrade by hand on it, before it is replaced the next time (also by a Spot interruption or the scheduled
 rebuild): `sudo /usr/local/sbin/upgrade-data commit`. The next install would otherwise take the upgrade for an
 unfinished one and bring back the data from before it. The nightly backup tries to close it too.
+
+Bringing the data back takes 4 to 7 minutes on a small server, longer with large databases.
 
 A failed upgrade leaves your data exactly as before it, at the previous release. Mail that arrived in the
 minutes the new instance ran stays, since mail isn't in the backup, and so does what the spam filter learned.
@@ -156,8 +161,8 @@ database with `gunzip -c db-<database>.sql.gz | mariadb` as root.
 `Parameter validation failed: assertion error: ...`, which says what to choose. Nothing changed: choose the value
 (see "Upgrading from \<your release>" in the CHANGELOG) and run the same step again.
 
-When the new instance fails to install, step 3 fails within a few minutes and CloudFormation rolls the stage 2
-stack back to maintenance mode. The server stays down until you act. To find the cause:
+When the new instance fails to install, step 3 fails, usually after 10 to 25 minutes, and CloudFormation rolls the
+stage 2 stack back to maintenance mode. The server stays down until you act. To find the cause:
 
 - `/mnt/mailserver/log/instance.log` shows how far it got.
 - The folder of the upgrade backup (see [What's in backup/](#whats-in-backup)) has the story of the attempt in
@@ -174,7 +179,7 @@ Then either:
 
 Only if the data couldn't be brought back do they still belong to the new release, and the previous release
 refuses to touch them: the event log shows `FAILED the data couldn't be brought back`, or no `data back at`
-line at all (the instance was gone before it could, after CloudFormation's 30-minute timeout, for example), and
+line at all (the instance was gone before it could, for example because the update was cancelled), and
 `/mnt/mailserver/versions` still has `flashlight=` of the new release and an `upgrade_pending=` line with the
 backup. Then run step 3 again, after fixing the cause if you know it. The new install finds the unfinished
 upgrade, brings the data back from its backup first (`UPGRADE an unfinished upgrade to X.Y ...: the data go back
@@ -205,6 +210,25 @@ MariaDB's users, the `etc`, `www`, `root`, `automation` and `rspamd` folders and
 `upgrade_pending=`. Then it writes `data back at Flashlight <old release>` to the event log. An instance of the
 previous release that waits for the data then resumes by itself (`RESUME`); otherwise go back to your previous
 release, or run step 3 again.
+
+### Cancelling an update
+
+A new instance that is gone or hangs without a word is given up after 100 minutes. You can end the update earlier in the
+CloudFormation console (the stage 2 stack, Stack actions, Cancel update stack). CloudFormation then deletes the new
+instance at once, and the data are **not** brought back. What that means depends on how far it got:
+
+- **It hadn't taken the EFS over yet** (the event log has no `BOOT` line from it): nothing has changed, cancelling is
+  safe. A server that was in service goes on as before.
+- **It had taken the EFS over:** the upgrade of the data may be left open. Run step 3 again: the new install brings the
+  data back first and upgrades them afresh.
+
+Without maintenance mode (a stage 2 update to a newer release while the server is in service), the previous server may
+not come back by itself after that: the data belong to the new release already, and it can't use them. The event log
+then has a `STOP` line that ends with `services stay stopped`, and a previous server of 1.5 or later also sends an email
+(AlertEmail). Run the stage 2 update again too. After an update that only changes settings, without a new release, the
+previous server comes back by itself (`RESUME`).
+
+Don't cancel an update that only takes long: a failed install reports itself, after it has brought the data back.
 
 ### If an old upgrade was left open
 

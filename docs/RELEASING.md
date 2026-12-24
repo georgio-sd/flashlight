@@ -345,6 +345,9 @@ The release fixes what was done on `develop` and builds the bridge from the prev
     When `install-finish` or `services-shutdown` changed: a server that comes back after a failed update runs its own
     version of them, the previous release's. So test the coming back with a second update, from a server that already
     runs the new release. Look also at what only AWS can show:
+    - an install that hangs after the data were upgraded (a long `sleep` at the end of `base.sh` in the stand's config
+      bucket): it is stopped after 30 minutes, the data go back, FAILURE reaches the stack, and CloudFormation hasn't
+      given up before that;
     - the SUCCESS signal sent a second time by hand with the same instance ID while the update still runs, and what
       AWS answers;
     - an instance of the old group replaced during an update (terminate it by hand): CloudTrail has no `SignalResource`

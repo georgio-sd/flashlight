@@ -591,6 +591,9 @@ Resources:
             export INSTANCE_LIFECYCLE=${InstanceLifecycle}
             export REBUILD_AFTER_DAYS=${RebuildAfterDays}
             export ALERT_TOPIC=${alerttopic}
+            # How many minutes the stack waits for install-finish's signal: the CreationPolicy of the group below. Change
+            # the two together
+            export STACK_TIMEOUT=100
             #
             export TIMEZONE=${TimeZone}
             export ADMIN_EMAIL=${AdminEmail}
@@ -627,6 +630,13 @@ Resources:
             mkdir -p /root/.aws
             printf '[default]\nretry_mode = standard\nmax_attempts = 6\n' > /root/.aws/config
             #
+            # Steps that may hang (a download that never ends, for example) have a limit: TERM, and KILL a minute later.
+            # "start" before such a step, "over MINUTES" after it: did it run into its limit? The time tells it, not the
+            # exit code: timeout ends with 124, or 137 after KILL, but a command in the step can do that too (137: killed by
+            # the kernel because the memory was full)
+            start() { began=$(cut -d. -f1 /proc/uptime); }
+            over() { [ $(($(cut -d. -f1 /proc/uptime) - began)) -ge $(($1 * 60)) ]; }
+            #
             # OS of the image itself, before the update (recorded in /mnt/mailserver/versions)
             export IMAGE_OS="$(. /etc/os-release && echo "$PRETTY_NAME")"
             #
@@ -643,14 +653,15 @@ Resources:
             aws s3 cp s3://${bucketconfig}/install-finish /usr/local/sbin/
             chmod 700 /usr/local/sbin/install-finish
             #
-            # Deploying base software. A hung install (a download that never ends, for example) is stopped after
-            # 60 minutes and fails like any other, so install-finish retries it and sends the alerts (a normal
-            # install takes 6-10 minutes)
+            # Deploying base software (usually 3 to 10 minutes, 14 when it first undoes an upgrade that another install left
+            # unfinished). Stopped after 30 minutes (code over-30), it fails like any other install: install-finish brings the
+            # data back and tells the stack, or tries again on a new instance and sends the alerts
             aws s3 cp s3://${bucketconfig}/base.sh /root
             chmod 744 /root/base.sh
-            timeout -k 1m 60m /root/base.sh >> /var/log/flashlight-install.log 2>&1
+            start
+            timeout -k 1m 30m /root/base.sh >> /var/log/flashlight-install.log 2>&1
             base_rc=$?
-            [ $base_rc -eq 124 ] && echo "base.sh stopped: still running after 60 minutes" | tee -a /var/log/flashlight-install.log
+            [ $base_rc -ne 0 ] && over 30 && base_rc=over-30
             echo "base.sh finished with code $base_rc (details: /var/log/flashlight-install.log)"
             rm /root/base.sh
             #
@@ -737,10 +748,15 @@ Resources:
     UpdatePolicy:
       AutoScalingReplacingUpdate:
         WillReplace: True
-    # an install takes 4 to 12 minutes (slower instance types, regions and package mirrors), with a reserve
+    # An install takes 6 to 15 minutes and ends this wait with its signal, SUCCESS or FAILURE. The timeout is only for an
+    # instance that is gone or hangs without a word, so it is longer than all the limits of UserData together: whatever
+    # hangs, its own limit stops it first, and the data go back before the stack deletes the instance. In minutes, with the
+    # one before KILL: start 2, dnf upgrade 21, AWS CLI and downloads 6, base.sh 31, user-script.sh 11, reboot 6, READY 7,
+    # bringing the data back and the signal 12 (4 to 7 on small servers): 96. UserData passes the number on
+    # (STACK_TIMEOUT), change the two together
     CreationPolicy:
       ResourceSignal:
-        Timeout: PT30M
+        Timeout: PT100M
     Properties:
       DesiredCapacity: 1
       MinSize: 1
