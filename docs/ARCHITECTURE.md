@@ -148,7 +148,9 @@ whether the antivirus database must be downloaded.
 rolls back and deletes the EFS, and writes a `FAILED` line naming the command that failed. An install still
 running after 60 minutes (hung on a download, for example) is stopped and fails the same way. If the install
 upgraded the data from an older release, it first brings them back from the upgrade backup (`upgrade-data
-rollback`, with the services that write to EFS stopped), so a failed upgrade leaves the data at the old release.
+rollback`, with the services that write to EFS stopped), so a failed upgrade leaves the data at the old release. If it
+can't (another instance has the EFS, or the install failed before `/var/lib/mysql` was linked to the EFS), the
+upgrade stays open, and the next install brings the data back first.
 Then:
 
 - **during a stack create or update:** it signals FAILURE at once, so the rollback starts in a minute instead of

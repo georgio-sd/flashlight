@@ -167,12 +167,26 @@ backup. Then run step 3 again, after fixing the cause if you know it. The new in
 upgrade, brings the data back from its backup first (`UPGRADE an unfinished upgrade to X.Y ...: the data go back
 to its backup first`), and then upgrades them afresh.
 
-If that fails too, restore the backup by hand on an instance of the new release that is still up (a replacement
-that gave up after three attempts stays up for diagnosis). As root:
+If that fails too, restore the backup by hand. As root:
 
     /usr/local/sbin/upgrade-data rollback
 
-It does what a failed install does. It stops the services that write to EFS and puts back the databases,
+It works only on an instance that
+
+- was installed from **the release the upgrade goes to** (the second number in the name of the backup). On another
+  release it says so and changes nothing;
+- **has the EFS:** `ls /mnt/mailserver/flag-ec2id-*` shows this instance's own ID. Otherwise the event log says
+  `instance i-... has the EFS, not this one`, or `this instance never took the EFS over` (its install failed before
+  that);
+- **has its databases on the EFS:** `readlink /var/lib/mysql` shows `/mnt/mailserver/mysql`. An install that failed
+  early hasn't linked them yet (`/var/lib/mysql isn't on the EFS`): a restore would put them on the instance's own
+  disk.
+
+Usually that is a replacement that gave up after three attempts: it stays up for diagnosis. On an instance it
+doesn't work on, `rollback` changes nothing and the upgrade stays open. Then run step 3 again: the new install
+takes the EFS over and brings the data back first.
+
+`rollback` does what a failed install does. It stops the services that write to EFS and puts back the databases,
 MariaDB's users, the `etc`, `www`, `root`, `automation` and `rspamd` folders and `versions` from the backup named in
 `upgrade_pending=`. Then it writes `data back at Flashlight <old release>` to the event log. An instance of the
 previous release that waits for the data then resumes by itself (`RESUME`); otherwise go back to your previous

@@ -23,7 +23,9 @@
 #                           upgrade stays open (upgrade_pending=) until the install is READY. An upgrade that an
 #                           earlier install left open, to this release or an older one, goes back first
 #   upgrade-data rollback   install-finish, when the install fails: an open upgrade to this release goes back, the
-#                           backup is restored (the services that write to EFS stopped first, and left stopped)
+#                           backup is restored (the services that write to EFS stopped first, and left stopped). Only
+#                           on the instance that has the EFS, once its /var/lib/mysql is the link to it; otherwise
+#                           nothing changes and the upgrade stays open
 #   upgrade-data commit     install-finish at READY: the upgrade is finished (its backup is kept for 90 days), and
 #                           failed attempts at this release or an older one are closed
 #   upgrade-data keep-log FILE   install-finish, when the install fails: the install log goes into each backup this
@@ -439,12 +441,26 @@ case "$1" in
       echo "upgrade-data: $pending was left open earlier, and the data are at $(get flashlight) now, nothing undone"
       exit 0
     fi
-    # only while the EFS is this instance's (after base.sh wrote its flag): one that another instance took over is
-    # the other install's to finish or undo
+    # Only while this instance has the EFS (its flag is there, base.sh): before it took the EFS over, or after another
+    # one did, the data are the other install's to finish or undo, or the next one's. Nothing is lost by leaving them:
+    # the upgrade stays open, and the next install brings the data back first (run).
+    left="nothing was undone, the upgrade stays open ($pending)"
     id=$(imds instance-id)
-    if [ -f /usr/local/etc/efs-flag-written ] && [ ! -f $efs/flag-ec2id-$id ]; then
-      instance-log UPGRADE "the install failed, but another instance has the EFS now: its data are left to it ($pending)"
-      exit 0
+    if [ -z "$id" ] || [ ! -f $efs/flag-ec2id-$id ]; then
+      other=$(find $efs -maxdepth 1 -name 'flag-ec2id-*' -printf '%f\n' | head -1)
+      if [ -z "$id" ]; then why="this instance's ID can't be read, so it isn't known whose the EFS is"
+      elif [ -n "$other" ]; then why="instance ${other#flag-ec2id-} has the EFS, not this one"
+      else why="this instance never took the EFS over"
+      fi
+      instance-log UPGRADE "$why: $left. If no other install is running, start a new install (docs/UPGRADING.md): it brings the data back first"
+      exit 1
+    fi
+    # And only into the databases on the EFS: an install that stopped before it linked them would start an empty
+    # MariaDB on its own disk, and the databases would go there
+    if [ "$(readlink /var/lib/mysql)" != $efs/mysql ]; then
+      note $efs/$pending "not restored: the install failed before /var/lib/mysql was linked to the EFS; the next install does it"
+      instance-log FAILED "/var/lib/mysql isn't on the EFS (the install stopped before that): $left. Start a new install (docs/UPGRADING.md): it brings the data back first"
+      exit 1
     fi
     dir=$efs/$pending
     from=$(sed -n 's/^flashlight=//p' $dir/versions 2> /dev/null)
