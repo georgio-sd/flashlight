@@ -280,6 +280,11 @@ What that means:
 | `upgrade-<from>-<to>-<date>/` | Backup made before a data upgrade from release `<from>` to `<to>` | 90 days |
 | `upgrade-<application>-<date>/` | Backup made before an update of a web application (`roundcube`, `postfixadmin`) | 90 days |
 
+The nightly `db-backup` deletes what is older, only after a night when every dump worked; for an upgrade backup it
+writes a `BACKUP ... older than 90 days, deleted` line to the event log. The 90 days count from the last change in the
+folder (when `failed/` was packed, for example). The backup of an upgrade that is still open (`upgrade_pending=` in
+`versions`) is never deleted.
+
 Every upgrade backup folder has a `HISTORY` file, one line per event: what the backup holds, how the upgrade
 ended (finished, or failed and rolled back), and what was packed later. Read it first. The other files:
 

@@ -31,6 +31,7 @@
 #   upgrade-data keep-log FILE   install-finish, when the install fails: the install log goes into each backup this
 #                           instance made (install.log)
 #   upgrade-data pack-closed     db-backup, every night: packs failed/ of closed attempts and old/ left unpacked
+#   upgrade-data remove-old      db-backup, after a good night: deletes upgrade backups older than 90 days
 #   upgrade-data set KEY VALUE
 #   upgrade-data app NAME PACKAGE
 #                           on existing data, at every install: if the recorded package of web application NAME
@@ -347,8 +348,6 @@ case "$1" in
       [ -d $d/failed ] && [ $d != $bk ] && ! grep -qs ' closed: ' $d/HISTORY || continue
       note $d "closed: $name updated to $package (${bk#$efs/})"
     done
-    # upgrade backups are kept for 90 days, like the install logs
-    find $efs/backup -maxdepth 1 -name 'upgrade-*' -mtime +90 -exec rm -rf {} +
     instance-log UPGRADE "$name now at $package" ;;
   check)
     if [ ! -f $file ]; then
@@ -440,8 +439,6 @@ case "$1" in
       fi
       instance-log UPGRADE "step $step done"
     done
-    # upgrade backups are kept for 90 days, like the install logs
-    find $efs/backup -maxdepth 1 -name 'upgrade-*' -mtime +90 -exec rm -rf {} +
     instance-log UPGRADE "data now at $this_release" ;;
   rollback)
     pending=$(get upgrade_pending)
@@ -549,6 +546,16 @@ case "$1" in
         fi
       done
     done ;;
+  remove-old)
+    # db-backup, after a good night: upgrade backups are kept for 90 days, like the install logs (counted from the last
+    # change in the folder, its packing for example). Never the one of an open upgrade: it is the way back, however
+    # old. Without a readable versions it isn't known which one that is, so nothing goes.
+    [ -n "$(get flashlight)" ] || { instance-log WARN "old upgrade backups stay: ${file#$efs/} can't be read"; exit 1; }
+    pending=$(get upgrade_pending)
+    find $efs/backup -maxdepth 1 -name 'upgrade-*' -mtime +90 | while IFS= read -r d; do
+      [ "$d" = "$efs/$pending" ] && continue
+      rm -rf "$d" && instance-log BACKUP "${d#$efs/}: older than 90 days, deleted"
+    done ;;
   set)
     set_value "$2" "$3" ;;
   newer-data)
@@ -558,5 +565,5 @@ case "$1" in
   release)
     echo "$this_release" ;;
   *)
-    echo "usage: upgrade-data check | run | rollback | commit | keep-log FILE | pack-closed | set KEY VALUE | app NAME PACKAGE | newer-data | release"; exit 2 ;;
+    echo "usage: upgrade-data check | run | rollback | commit | keep-log FILE | pack-closed | remove-old | set KEY VALUE | app NAME PACKAGE | newer-data | release"; exit 2 ;;
 esac

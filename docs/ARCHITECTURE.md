@@ -723,7 +723,7 @@ test CA; switching to `production` with a stack update replaces it on the next n
 | Every 10 minutes | `outbound-alert` (spam filter): warns the admin about mailboxes that may have been taken over (see [Outgoing mail and compromised mailboxes](#outgoing-mail-and-compromised-mailboxes)) |
 | Daily 04:15 | `storage-stats`: the night's snapshot for the Mail storage statistics page (see [Mail storage statistics](#mail-storage-statistics)) |
 | Daily 05:40 | `valkey-check` (spam filter): a `WARN` line while Valkey is over 85% of its memory cap |
-| Daily 22:55 | `db-backup`: dumps of all databases to `backup/`, 28 days; packs what failed upgrade attempts left once a later upgrade worked (`upgrade-data pack-closed`) |
+| Daily 22:55 | `db-backup`: dumps of Flashlight's databases and MariaDB's users to `backup/`, 28 days; deletes upgrade backups after 90 days (`upgrade-data remove-old`) and packs what failed upgrade attempts left once a later upgrade worked (`upgrade-data pack-closed`) |
 | Saturday-to-Sunday 01:15 | `spotprices.py` (Spot) |
 | Sundays 03:15 | `rebuild-check` (RebuildAfterDays > 0) |
 | Twice a day | Certificate renewal |
@@ -861,7 +861,8 @@ themselves and are rarely needed.
 - **Upgrades:** before a data upgrade, the new instance backs up the databases and the `etc`, `www`, `root`,
   `automation` and `rspamd` folders, and restores them if the upgrade or the rest of the install fails before READY
   ([UPGRADING](UPGRADING.md)). The backup is checked first; if a file of it is missing or damaged, nothing is changed.
-  Before a web application update, the same for the application's database and folder. Kept 90 days.
+  Before a web application update, the same for the application's database and folder. Kept 90 days: `db-backup`
+  deletes older ones after a good night, never the one of an upgrade that is still open.
 
 ## Releases and upgrades
 

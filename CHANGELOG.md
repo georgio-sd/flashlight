@@ -155,6 +155,8 @@ folder is frozen.
 - Backups: if the server went in the middle of writing one (a Spot interruption, for example), the cut-off file looked
   like a good one: a nightly database dump, or the archive of a web application's old version, whose unpacked folder was
   then deleted. Files are now written aside and get their name only when they are whole.
+- Upgrade backups older than 90 days were deleted only at the next upgrade. The nightly backup now does it, except for
+  the backup of an upgrade that isn't finished.
 - Upgrades: a database of your own with a space in its name stopped every upgrade, and a MariaDB user with one kept a
   failed upgrade from being undone.
 
