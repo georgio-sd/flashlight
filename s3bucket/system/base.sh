@@ -177,6 +177,9 @@ printf "Do not delete this file" > /mnt/mailserver/flag-ec2id-$instid
 # (install-finish and upgrade-data rollback: this instance wrote its flag, so a missing one means another instance
 # took the EFS over)
 touch /usr/local/etc/efs-flag-written
+# The Elastic IP again: an instance that was just coming back (services-shutdown) may have taken it after us, before it
+# could see the flag. (install-finish: a failure is only reported)
+/usr/local/sbin/install-finish address || true
 #
 # Install guard. While the install runs, another instance may take the EFS over (its flag replaces this one's): an
 # Auto Scaling replacement started during a stack update, for example. Two installs on one EFS break each other (two

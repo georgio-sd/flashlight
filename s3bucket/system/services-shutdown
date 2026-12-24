@@ -9,9 +9,11 @@
 # certificate renewal timers, the spot watcher), database first, and waits.
 # Usually this instance is terminated soon after (spot replacement, rebuild, successful stack update).
 # But if the newer instance is terminated first (its install failed and the stack update rolled back),
-# this instance takes over again: EFS flag, services, cron, and the Elastic IP last (an SSH session to the
+# this instance takes over again: EFS flag, services, cron and the Elastic IP (an SSH session to the
 # temporary public IP drops at that moment). It waits for "terminated": while the other instance is still
-# shutting down, its MariaDB may still have the database open.
+# shutting down, its MariaDB may still have the database open. RESUME is written when all of it is back;
+# until then it goes on trying, with a WARN line and an email after 6 minutes. If yet another instance's
+# flag appears meanwhile, it stops again at once: the address and the EFS are the new install's.
 # It doesn't take over while the data belong to a newer release (a stack update straight to a newer release,
 # without maintenance mode): a failed install brings its upgrade of the data back before it goes (upgrade-data
 # rollback), so this happens only if it couldn't, and this release can't run them. It then waits until the data
@@ -27,6 +29,7 @@ me=flag-ec2id-$id
 # the services that write to the EFS: base.sh lists them (they depend on the stack's parameters, and include the
 # log rotation and certificate renewal timers, cron and the spot watcher); systemd orders the stops and starts
 services_efs="mariadb postfix dovecot httpd php-fpm opendkim crond logrotate.timer certbot-renew.timer"
+services_running="mariadb postfix dovecot httpd php-fpm opendkim crond"
 [ -f /usr/local/etc/flashlight-services ] && . /usr/local/etc/flashlight-services
 
 # the instance that owns the EFS now (the newest foreign flag), or nothing
@@ -42,6 +45,41 @@ gone() {
   out=$(aws ec2 describe-instances --instance-ids "$1" --region "$region" \
     --query 'Reservations[0].Instances[0].State.Name' --output text 2>&1)
   [ "$out" = terminated ] || [ "$out" = None ] || [[ "$out" == *InvalidInstanceID.NotFound* ]]
+}
+
+# come_back TAKER: this instance goes back into service after TAKER is gone. Fails when another instance's flag appears.
+come_back() {
+  local address="" err="" down waited=0 said=""
+  # Only TAKER's flag goes: a new instance may be writing its own at this moment, and without it its install would stop.
+  # If one did, ours goes again: with both there, the new instance would take this one for its successor
+  rm -f /mnt/mailserver/flag-ec2id-$1
+  printf "Do not delete this file" > /mnt/mailserver/$me
+  while [ -z "$(owner)" ]; do
+    # (--no-block: the services need up to some minutes, and the flags are looked at meanwhile)
+    [ $waited -gt 0 ] || systemctl start --no-block $services_efs
+    if [ -z "$address" ]; then
+      err=$(aws ec2 associate-address --instance-id "$id" --allocation-id "$(cat /usr/local/etc/eip-allocation-id)" \
+        --allow-reassociation --region "$region" 2>&1 > /dev/null) && address=1
+    fi
+    down=$(for s in $services_running; do systemctl is-active -q $s || echo -n "$s "; done)
+    if [ -n "$address" ] && [ -z "$down" ]; then
+      [ -z "$said" ] || install-finish alert "server is up again" "The mail server is back in service, with all of its services and its public address."
+      return 0
+    fi
+    if [ $waited -ge 360 ] && [ -z "$said" ]; then
+      said="${down:+services not running: ${down% }}"
+      [ -n "$address" ] || said="${said:+$said; }the Elastic IP isn't back (${err//$'\n'/ })"
+      instance-log WARN "instance $1 is gone, but this one isn't back in service after 6 minutes: $said. It goes on trying"
+      install-finish alert "the previous server can't take over again" "A newer server instance took over and is gone (a failed stack update, for example). The previous one is taking over again, but after 6 minutes something is still missing, and it goes on trying. Mail may be down.
+
+Missing: $said
+Another email follows when everything is back."
+    fi
+    sleep 15
+    waited=$((waited + 15))
+  done
+  rm -f /mnt/mailserver/$me
+  return 1
 }
 
 while true; do
@@ -62,11 +100,8 @@ while true; do
       fi
       break
     done
-    rm -f /mnt/mailserver/flag-ec2id-*
-    printf "Do not delete this file" > /mnt/mailserver/$me
-    systemctl start $services_efs
-    aws ec2 associate-address --instance-id "$id" --allocation-id "$(cat /usr/local/etc/eip-allocation-id)" \
-      --allow-reassociation --region "$region" > /dev/null
+    # (not back: another instance has just taken the EFS over, so the services stop again at once)
+    come_back "$taker" || continue
     instance-log RESUME "instance ${taker:-?} is gone (terminated): EFS, services and the Elastic IP are back on this instance"
   fi
   sleep 15

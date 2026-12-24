@@ -168,6 +168,10 @@ folder is frozen.
 - Stack updates: when the signal that the new server works got lost on its way to CloudFormation, the stack rolled back
   and deleted the good server, with no trace in the event log. The signal is now repeated, and if it doesn't get
   through, there is a `WARN` line and an email.
+- After a failed stack update the previous server wrote `RESUME`, "the Elastic IP is back", even when the address or a
+  service wasn't. It now goes on trying until everything is back, and sends an email after 6 minutes.
+- Stack updates: a previous server that was just coming back could take the public address from the new one, or stop its
+  install. The new server now takes the address again before `READY`.
 - New server: `READY` is no longer written, and a stack update no longer ends well, when another instance has just
   taken the mail storage over.
 - New server: when AWS replaced the server while a stack update was running or rolling back (a Spot interruption, for

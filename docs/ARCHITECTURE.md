@@ -105,7 +105,8 @@ associations, SNS subscriptions), short-lived Spot requests, and the network obj
      a stage 2 update to it always replaces the instance);
    - associates the Elastic IP;
    - writes its own flag `flag-ec2id-<instance id>` on EFS, which makes any other running instance stop its
-     services, and starts the install guard, which stops this install if another instance takes the EFS over
+     services, takes the Elastic IP once more (an instance that was just coming back may have taken it before it could
+     see the flag), and starts the install guard, which stops this install if another instance takes the EFS over
      (see [Only one instance](#only-one-instance));
    - installs the packages (EPEL from the branch of this AlmaLinux minor release, a `WARN` if the pin fails;
      ClamAV also from the next branch, see [What it checks](#what-it-checks)), quiets known harmless
@@ -139,7 +140,9 @@ associations, SNS subscriptions), short-lived Spot requests, and the network obj
 5. **`install-finish ready`** runs once after the reboot: when all services of the list are up and the EFS is still
    this instance's, it writes `READY` to the event log and signals SUCCESS to CloudFormation. It waits up to 6
    minutes for the services (they start one after another, see [Services](#services)), during a stack operation
-   not beyond the 24th minute of the group's 30, which leaves time to bring the data back. If CloudFormation doesn't
+   not beyond the 24th minute of the group's 30, which leaves time to bring the data back. Before `READY` it takes the
+   Elastic IP once more, for the same reason as above; if that fails, there is a `WARN` line and an email, and the
+   install goes on. If CloudFormation doesn't
    take the signal, it is repeated as long as the operation runs; if the operation then fails all the same, there
    is a `WARN` line and an alert email. It needs the instance's ID from the instance metadata and waits up to 3 minutes for it; without
    it there is no check, only a `FAILED` line with the command that makes the check later.
@@ -195,6 +198,8 @@ with it subscribes it again. The server never subscribes anyone itself.
 | An install after a replacement failed | `install-finish` | The first failure ("retrying"; a new instance tries 5 minutes later), the last of 3 failures within 3 hours ("server is DOWN"; that instance stays up for diagnosis), and the first working install after failures ("up again"; the newest failure log it reported is kept in `log/alert-last-failure` on EFS, so each run of failures gets one). If the stack's status can't be read, one email ("no retry") and no further attempt. Stack creates and updates send none: the person running them watches |
 | CloudFormation didn't take the SUCCESS signal of a server that works | `install-finish` | One, also during a stack create or update: the stack rolls back and deletes this server, so the update must be run again |
 | The server is READY, but its upgrade of the data couldn't be closed, or its ID couldn't be read for the check | `install-finish` | One, also during a stack create or update, with the command to run |
+| The Elastic IP couldn't be taken once more during an install | `install-finish` | One |
+| An older instance is taking over again after a newer one is gone, but its services or the Elastic IP aren't back after 6 minutes | `services-shutdown` | One, and one more ("up again") when everything is back |
 | The install can't start | UserData | One per attempt, about every 35 minutes. No "up again" afterwards: without the bucket and EFS the instance has nowhere to record the failure |
 | No instance for 15 minutes | CloudWatch alarm `<stack>-no-mail-server-instance` on the group's `GroupInServiceInstances` metric (collected only with AlertEmail, at no cost) | ALARM once, OK when an instance runs again. AWS has no capacity for the instance types (Spot or On-Demand); a normal replacement leaves the group empty for a few minutes only. A new alarm goes from INSUFFICIENT_DATA to OK and sends one OK email: when AlertEmail is set on an existing stack and when maintenance ends (the alarm is made again). A stack update keeps the alarm and its state |
 
@@ -232,7 +237,10 @@ Spot watcher, so it can't ask for yet another instance, and waits. What keeps ru
 locally (fail2ban, the virus scanner, Unbound); the event log gets this instance's `STOP` line. Usually it's
 terminated soon after. If instead the newer instance is terminated first (its install failed and the update
 rolled back), this one takes over again: its flag, its services, the Elastic IP. The failed instance has brought
-an upgrade of the data back before that; if it couldn't, this one doesn't take over data of a newer release.
+an upgrade of the data back before that; if it couldn't, this one doesn't take over data of a newer release. The
+`RESUME` line comes only when all services are up and the address is back. Until then it goes on trying, after 6
+minutes with a `WARN` line and an alert email. If yet another instance writes its flag meanwhile, this one stops
+again and leaves the address alone.
 
 An instance that is still installing is guarded the same way: from its flag on, a guard in `base.sh` checks it
 every 5 seconds. Two installs can meet when the old instance is replaced by its own group while a stack update

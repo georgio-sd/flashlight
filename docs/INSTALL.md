@@ -217,13 +217,16 @@ after a failure, and the new instance installs itself. With AlertEmail you get a
 | server is up again | An install worked after failed ones |
 | the stack update didn't learn that the new server works | The new server is ready, but AWS CloudFormation didn't take its signal for half an hour, and rolls the update back. Run the same update again |
 | one command is needed on the server | The new server works, but the end of the data's upgrade couldn't be recorded. Run the command in the email soon: otherwise the next install brings back the data from before the upgrade |
+| check the server's public address | The new server works, but taking the public address once more, to be sure, failed. The email says how to check it |
+| the previous server can't take over again | After a failed stack update the previous server is taking over again, but its services or the public address aren't back after 6 minutes. It goes on trying; "server is up again" follows when it worked |
 | the new server couldn't be checked | The instance metadata of AWS didn't answer for 3 minutes after the reboot. The email has the command that makes the check later |
 | the install can't start on a new instance | The new instance can't even begin the install (the AWS CLI or the config bucket isn't available). It repeats about every 35 minutes until an install works. No "up again" email follows here: the instance can't record the failure anywhere, so when these emails stop, check that mail works |
 | ALARM: "...-no-mail-server-instance" | For 15 minutes AWS couldn't start any instance: no free capacity of the instance types. AWS keeps trying; for a server sooner, update the stack with On-Demand or a second instance type |
 | OK: "...-no-mail-server-instance" | An instance runs again (the install itself is reported by the emails above). One OK email also comes right after the alarm is made: when you first set AlertEmail on a running server and when you switch maintenance off. It only shows the emails arrive |
 
 A failed stack create or update sends no email: the stack rolls back, and you see it in the console. Only the
-three emails about a new server that works, or couldn't be checked, come during a stack operation too.
+emails about a server that works but needs your help, or a previous server that can't take over again, come during a
+stack operation too.
 
 - **Use outside addresses.** When the server is down, it can't receive mail, so an address on one of its own
   domains would never get the alert. AdminEmail stays as it is; AlertEmail can be the same outside address or

@@ -9,6 +9,7 @@
 #                                             reboots, but only after a good install
 #   install-finish ready                      from cron after the reboot (scheduled only after a good install)
 #   install-finish alert "subject" "text"     sends an alert email (for the other scripts)
+#   install-finish address                    takes the Elastic IP (base.sh)
 #
 # Good install: the EFS flag is written; after the reboot the main services must be running, then READY goes
 #   to instance.log and SUCCESS to CloudFormation.
@@ -217,6 +218,27 @@ Next: look at the stack in the CloudFormation console. If it was rolled back, ru
   done
 }
 
+# The Elastic IP to this instance. base.sh takes it before it writes its flag, and again (address) right after it; ready
+# takes it once more, before READY. An older instance that is just coming back (services-shutdown) may have taken it in
+# between: it sees the new flag only at its next look, one of 1.4 after its services have started, a minute later.
+# Without the address the install goes on: the server works, and what is missing is said.
+take_address() {
+  local try err
+  [ -f /usr/local/etc/eip-allocation-id ] || return
+  for try in 1 2 3 4 5 6; do
+    # (another instance has the EFS now: the address is its own)
+    efs_lost && return
+    err=$(aws_do ec2 associate-address --instance-id "$id" --allocation-id "$(cat /usr/local/etc/eip-allocation-id)" \
+      --allow-reassociation --region "$AWS_REGION" 2>&1 > /dev/null) && return
+    [ $try = 6 ] || sleep 10
+  done
+  event WARN "the Elastic IP couldn't be taken again, it may be on another instance (${err//$'\n'/ })"
+  alert "check the server's public address" \
+    "The new instance took the server's Elastic IP at the start of its install. Taking it again, to be sure, failed, so it may be on another instance now. If mail doesn't work, associate the address with this instance in the EC2 console (Elastic IPs, Actions, Associate).
+
+Error: $err"
+}
+
 # The server works on the data now: the upgrade of the data, if this install made one, is finished, and its backup is
 # no longer the way back. If it can't be closed, the server stays in service all the same (going back would be
 # worse), but the next install would take the upgrade for an unfinished one
@@ -387,6 +409,7 @@ Next: once the metadata answer again, run on the server: sudo /usr/local/sbin/in
       sleep 5
       waited=$((waited + 5))
     done
+    [ -n "$down" ] || take_address
     # the services of this instance may still run when another one has just taken the EFS over (services-shutdown looks
     # every 15 seconds): no READY then, a stack operation would end without a working server
     if efs_lost; then
@@ -416,6 +439,8 @@ Last failure log: s3://$BUCKET_CONFIG/$last"
     fi ;;
   alert)
     alert "$2" "$3" ;;
+  address)
+    take_address ;;
   *)
-    echo "usage: install-finish result BASE_RC [USER_RC] | ready | alert SUBJECT TEXT"; exit 2 ;;
+    echo "usage: install-finish result BASE_RC [USER_RC] | ready | alert SUBJECT TEXT | address"; exit 2 ;;
 esac
