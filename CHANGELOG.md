@@ -187,6 +187,10 @@ folder is frozen.
   meetings from people outside no longer reached the calendar, Flashlight's cron jobs were those of the failed server
   (no weekly price check after a failed change from Spot to On-Demand), and the virus scanner's signatures were gone
   after a failed switching-off of the antivirus.
+- New server: when Amazon Route 53 didn't answer or refused while a replacement checked the DNS records of your domains, its
+  install failed, and mail stayed down until another one worked. The install now goes on, as the records are there from
+  before; you get an email with the command that checks them later. One domain with a problem no longer keeps the others
+  from their records.
 - Stack updates: a previous server that was just coming back could take the public address from the new one, or stop its
   install. The new server now takes the address again before `READY`.
 - New server: `READY` is no longer written, and a stack update no longer ends well, when another instance has just

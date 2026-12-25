@@ -2,7 +2,7 @@
 # Copyright 2020-2026 Samson (https://github.com/georgio-sd)
 # SPDX-License-Identifier: LicenseRef-PolyForm-Shield-1.0.0 (see LICENSE)
 """
-Writes the server's mail DNS records to Route 53 (run by base.sh at every install).
+Writes the server's mail DNS records to Route 53 (run by base.sh at every install, and by hand if that failed).
 
 usage: dnsupd.py DOMAINS ZONE_IDS EIP MAIL_HOST
   DOMAINS   comma-separated mail domains; ZONE_IDS their Route 53 zones in the same order
@@ -21,15 +21,22 @@ The records:
                             record yet (the admin may have changed the policy or added a report address)
   <MAIL_HOST>               SPF of the host name itself (checked for bounces, which have an empty sender),
                             by the same rule as the domain's
+
+A domain whose records can't be read or written (its zone is gone, say) doesn't keep the others from theirs. The exit
+code is 1 then, and the last line names the domains that weren't done.
 """
 import base64
 import subprocess
 import sys
 
 import boto3
+from botocore.config import Config
+from botocore.exceptions import BotoCoreError, ClientError
 
 TTL = 3600
-route53 = boto3.client('route53')
+# The server doesn't take mail while it waits for this: seconds for an answer, not boto3's minute, and three tries
+route53 = boto3.client('route53', config=Config(connect_timeout=5, read_timeout=10,
+                                                retries={'mode': 'standard', 'total_max_attempts': 3}))
 
 
 def txt(*strings):
@@ -91,32 +98,49 @@ def upsert(name, values):
         'Name': name, 'Type': 'TXT', 'TTL': TTL, 'ResourceRecords': [{'Value': v} for v in values]}}
 
 
+def update(domain, zone_id, eip, mail_host):
+    """the records of one domain, and of the mail host if it is in this zone (else None)"""
+    dkim_name = 'mail._domainkey.' + domain
+    dkim = dkim_value(domain)
+    dkim_now = txt_values(zone_id, dkim_name)
+    spf, spf_status = txt_with_spf(zone_id, domain, eip)
+    changes = [upsert(dkim_name, [dkim]), upsert(domain, spf)]
+    status = ['DKIM ' + ('unchanged' if [plain(v) for v in dkim_now] == [plain(dkim)]
+                         else 'replaced' if dkim_now else 'created'),
+              'SPF ' + spf_status]
+    dmarc = [v for v in txt_values(zone_id, '_dmarc.' + domain) if plain(v).lower().startswith('v=dmarc1')]
+    if dmarc:
+        status.append('DMARC kept (' + plain(dmarc[0]) + ')')
+    else:
+        changes.append(upsert('_dmarc.' + domain, [txt('v=DMARC1; p=reject; sp=reject; adkim=r; aspf=r')]))
+        status.append('DMARC created (p=reject)')
+    if mail_host:
+        host_spf, host_status = txt_with_spf(zone_id, mail_host, eip)
+        changes.append(upsert(mail_host, host_spf))
+        status.append('SPF of ' + mail_host + ' ' + host_status)
+    route53.change_resource_record_sets(HostedZoneId=zone_id, ChangeBatch={'Changes': changes})
+    print('dnsupd: %s: %s' % (domain, '; '.join(status)))
+
+
 def main():
     domains = sys.argv[1].split(',')
     zone_ids = sys.argv[2].split(',')
     eip, mail_host = sys.argv[3], sys.argv[4]
 
+    failed = []
     for i, (domain, zone_id) in enumerate(zip(domains, zone_ids)):
-        dkim_name = 'mail._domainkey.' + domain
-        dkim = dkim_value(domain)
-        dkim_now = txt_values(zone_id, dkim_name)
-        spf, spf_status = txt_with_spf(zone_id, domain, eip)
-        changes = [upsert(dkim_name, [dkim]), upsert(domain, spf)]
-        status = ['DKIM ' + ('unchanged' if [plain(v) for v in dkim_now] == [plain(dkim)]
-                             else 'replaced' if dkim_now else 'created'),
-                  'SPF ' + spf_status]
-        dmarc = [v for v in txt_values(zone_id, '_dmarc.' + domain) if plain(v).lower().startswith('v=dmarc1')]
-        if dmarc:
-            status.append('DMARC kept (' + plain(dmarc[0]) + ')')
-        else:
-            changes.append(upsert('_dmarc.' + domain, [txt('v=DMARC1; p=reject; sp=reject; adkim=r; aspf=r')]))
-            status.append('DMARC created (p=reject)')
-        if i == 0:
-            host_spf, host_status = txt_with_spf(zone_id, mail_host, eip)
-            changes.append(upsert(mail_host, host_spf))
-            status.append('SPF of ' + mail_host + ' ' + host_status)
-        route53.change_resource_record_sets(HostedZoneId=zone_id, ChangeBatch={'Changes': changes})
-        print('dnsupd: %s: %s' % (domain, '; '.join(status)))
+        try:
+            update(domain, zone_id, eip, mail_host if i == 0 else None)
+        except (BotoCoreError, ClientError, subprocess.CalledProcessError) as error:
+            print('dnsupd: %s: %s' % (domain, error))
+            failed.append(domain)
+            # no answer at all (no connection, a timeout): the other zones wouldn't get one either
+            if isinstance(error, BotoCoreError):
+                failed += domains[i + 1:]
+                break
+    if failed:
+        print('dnsupd: not done: ' + ', '.join(failed))
+        sys.exit(1)
 
 
 if __name__ == '__main__':

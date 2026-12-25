@@ -193,6 +193,15 @@ sed -i 's/^daemon = 1/daemon = 0/' /etc/tuned/tuned-main.conf
 #
 get_files
 #
+# upload/ in the config bucket: the admin's place for files from the server to keep (aws s3 cp FILE
+# s3://$BUCKET_CONFIG/upload/). Besides install-logs/, it is the only place in the bucket the server can write to.
+# An empty file there reminds the admin of it. (Files in the bucket also stop the stage 1 stack deletion until
+# the bucket is emptied by hand, so nothing there is lost by accident.)
+marker=upload/the-mail-server-can-write-to-this-folder
+aws s3api head-object --bucket $BUCKET_CONFIG --key $marker > /dev/null 2>&1 ||
+  aws s3api put-object --bucket $BUCKET_CONFIG --key $marker > /dev/null ||
+  echo "base.sh: could not create s3://$BUCKET_CONFIG/$marker"
+#
 # Installing amazon-efs-utils (prebuilt RPM, see build/efs-utils.md) and mounting EFS
 dnf install -y $FLASHLIGHT_FILES/$efs_rpm
 mkdir /mnt/mailserver
@@ -478,7 +487,9 @@ chmod 744 /usr/bin/cron-boot-runner
 # Up to here the server in service hasn't noticed anything: the only traces on the EFS are lines in its event log. If a
 # package or a file couldn't be had, or a step hung, this install has ended and mail goes on. From the flag on mail stands
 # still until this server is READY, so everything that comes from outside is already here: nothing below downloads or
-# installs anything (but for the certificate of a first install and the DNS records).
+# installs anything. What still needs an answer from outside has a time limit, and on data that exist its failure
+# doesn't end the install: EC2 (the address once more, whether the previous server is gone), the certificate (a first
+# install; CertificateMode changed from staging to production) and the DNS records.
 #
 # The data again: minutes have passed, and another install may have taken them to a newer release
 /usr/local/sbin/upgrade-data check
@@ -507,7 +518,7 @@ printf "Do not delete this file" > /mnt/mailserver/flag-ec2id-$instid
 touch /usr/local/etc/efs-flag-written
 # The Elastic IP again: an instance that was just coming back (services-shutdown) may have taken it after us, before it
 # could see the flag. (install-finish: a failure is only reported)
-/usr/local/sbin/install-finish address || true
+timeout 2m /usr/local/sbin/install-finish address || true
 # (on a first install the folder of the event log isn't there yet)
 mkdir -p /mnt/mailserver/log
 #
@@ -549,15 +560,16 @@ fi
 stopped() {
   local state
   grep -qsE "^[^ ]+ [^ ]+ $1 .* STOP +instance $instid took over the EFS" /mnt/mailserver/log/instance.log && return
-  state=$(aws ec2 describe-instances --instance-ids $1 --region $AWS_REGION \
+  state=$(timeout 15 aws ec2 describe-instances --instance-ids $1 --region $AWS_REGION \
     --query 'Reservations[0].Instances[0].State.Name' --output text 2>&1) || true
   [ "$state" = terminated ] || [ "$state" = None ] || [[ "$state" == *InvalidInstanceID.NotFound* ]]
 }
-for try in $(seq 45); do
+give_up=$(( $(cut -d. -f1 /proc/uptime) + 180 ))
+while true; do
   running=""
   for id in $previous; do stopped $id || running="$running $id"; done
   previous=${running# }
-  if [ -z "$previous" ]; then break; fi
+  if [ -z "$previous" ] || [ "$(cut -d. -f1 /proc/uptime)" -ge $give_up ]; then break; fi
   sleep 3
 done
 if [ -n "$previous" ]; then
@@ -581,15 +593,6 @@ fi
 put shutdown-log.service /etc/systemd/system
 systemctl daemon-reload
 systemctl enable --now shutdown-log
-#
-# upload/ in the config bucket: the admin's place for files from the server to keep (aws s3 cp FILE
-# s3://$BUCKET_CONFIG/upload/). Besides install-logs/, it is the only place in the bucket the server can write to.
-# An empty file there reminds the admin of it. (Files in the bucket also stop the stage 1 stack deletion until
-# the bucket is emptied by hand, so nothing there is lost by accident.)
-marker=upload/the-mail-server-can-write-to-this-folder
-aws s3api head-object --bucket $BUCKET_CONFIG --key $marker > /dev/null 2>&1 ||
-  aws s3api put-object --bucket $BUCKET_CONFIG --key $marker > /dev/null ||
-  echo "base.sh: could not create s3://$BUCKET_CONFIG/$marker"
 #
 # The admin's exceptions to webmail's network rule (webmail-firewall, above)
 custom_file /mnt/mailserver/etc/nftables/webmail.nft \
@@ -830,10 +833,11 @@ unit_env certbot-renew "RENEW_HOOK="
 chmod 744 /etc/letsencrypt/renewal-hooks/deploy/srv-reload
 # CertificateMode can be switched from staging to production with a stack update: the next instance replaces
 # the test certificate on EFS with a trusted one (same names and key type; renewals then use production too).
-# If that fails (e.g. Let's Encrypt limits), the server keeps working on the test certificate.
+# If that fails (e.g. Let's Encrypt limits), or takes more than 5 minutes, the server keeps working on the test
+# certificate.
 if [ "$CERT_MODE" = 'production' ] && \
    openssl x509 -in /etc/letsencrypt/live/$MAIL_DOMAIN/cert.pem -noout -issuer | grep -q STAGING; then
-  if certbot certonly --dns-route53 --key-type rsa -d $MAIL_DOMAIN,$ADMIN_DOMAIN -m $ADMIN_EMAIL \
+  if timeout -k 10 5m certbot certonly --dns-route53 --key-type rsa -d $MAIL_DOMAIN,$ADMIN_DOMAIN -m $ADMIN_EMAIL \
        --cert-name $MAIL_DOMAIN --force-renewal --agree-tos --non-interactive; then
     /usr/local/sbin/instance-log CERT "test certificate replaced with a trusted one (CertificateMode=production)"
   else
@@ -1424,7 +1428,21 @@ find $dkim -type d -exec chmod 750 {} +
 find $dkim -type f -exec chmod 640 {} +
 put dnsupd.py /usr/local/sbin/dnsupd.py
 chmod 700 /usr/local/sbin/dnsupd.py
-/usr/local/sbin/dnsupd.py "$DOMAIN_NAMES" "$DOMAIN_ZONE_IDS" "$EIP" "$MAIL_DOMAIN"
+# On data that exist the records are there from the installs before, so mail works also when Route 53 doesn't answer, and
+# the install goes on. But a domain that has just been added has none yet, so the admin must know, and gets the command.
+# A first install ends here: without its records the mail of every domain would fail the checks of other servers
+if ! timeout -k 10 2m /usr/local/sbin/dnsupd.py "$DOMAIN_NAMES" "$DOMAIN_ZONE_IDS" "$EIP" "$MAIL_DOMAIN"; then
+  if [ ! -f $flag ]; then stop_install "the DNS records can't be written to Route 53 (details in the install log)"; fi
+  dns_command="sudo /usr/local/sbin/dnsupd.py $DOMAIN_NAMES $DOMAIN_ZONE_IDS $EIP $MAIL_DOMAIN"
+  /usr/local/sbin/instance-log WARN "the DNS records of the mail domains (DKIM, SPF, DMARC) weren't all checked, Route 53 didn't answer or refused (details in the install log). Once it answers, run: $dns_command"
+  timeout 1m /usr/local/sbin/install-finish alert "the DNS records weren't checked" \
+    "The install of the new server goes on, but the DNS records of the mail domains (DKIM, SPF, DMARC) couldn't all be checked: Route 53 didn't answer or refused.
+
+Records that were there stay as they are. A domain that you have just added may have none yet: other servers may refuse its mail or take it for spam until it has.
+
+Once Route 53 answers again, run on the server: $dns_command
+Its last line names the domains that weren't done; without such a line everything is in order." || true
+fi
 # OpenDKIM reads our config on EFS (local file, rewritten at every install)
 echo "OPTIONS=\"-x $dkim/opendkim.conf\"" > /etc/sysconfig/opendkim
 efs_unit opendkim

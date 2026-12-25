@@ -131,12 +131,22 @@ associations, SNS subscriptions), short-lived Spot requests, and the network obj
      a stage 2 update to it always replaces the instance);
    - waits until the previous server has stopped its services (its `STOP` line), at most 3 minutes.
 
-   *The data and the settings.* Nothing is downloaded or installed any more, but for the certificate of a first install:
+   *The data and the settings.* Nothing is downloaded or installed any more. Three things still need an answer from
+   outside. Each has a time limit, and on data that exist none of them ends the install:
+   - EC2: the Elastic IP once more (2 minutes), and whether the previous server is gone (within the 3 minutes above);
+   - Let's Encrypt: the certificate of a first install, which ends without it, and a trusted one in place of the test
+     certificate when CertificateMode is switched to production (5 minutes; if it fails, the test one stays, with a
+     `CERT` line);
+   - Route 53: the SPF, DKIM and DMARC records (2 minutes; if they can't be checked, a `WARN` line and an alert email
+     with the command for later). A first install ends without them.
+
+   The rest is done on the instance and the EFS:
    - makes the services that keep data on EFS start only after it is mounted, and start again by themselves
      30 seconds after a crash;
    - makes sure that no other MariaDB has the databases open, starts MariaDB and, if the data are from an older release,
-     backs them up and upgrades them (see [UPGRADING](UPGRADING.md)); the upgrade stays open until READY. From its start the data are recorded as this
-     release's, so an older instance doesn't take them back in the middle of it. An upgrade that another install
+     backs them up and upgrades them (see [UPGRADING](UPGRADING.md)); the upgrade stays open until READY. From its
+     start the data are recorded as this release's, so an older instance doesn't take them back in the middle of it.
+     An upgrade that another install
      left open (its instance was gone before READY: a Spot interruption, or another instance took the EFS over), to
      this release or an older one, may have stopped halfway, so the data first go back to its backup, then are
      upgraded afresh;
@@ -257,6 +267,7 @@ with it subscribes it again. The server never subscribes anyone itself.
 | CloudFormation didn't take the SUCCESS signal of a server that works | `install-finish` | One, also during a stack create or update: the stack rolls back and deletes this server, so the update must be run again |
 | The server is READY, but its upgrade of the data couldn't be closed, or its ID couldn't be read for the check | `install-finish` | One, also during a stack create or update, with the command to run |
 | The Elastic IP couldn't be taken once more during an install | `install-finish` | One |
+| The DNS records of the mail domains couldn't all be checked during an install on existing data | `base.sh` | One, also during a stack create or update, with the command to run |
 | The newer instance is gone, but the older one can't read which release the data belong to for 6 minutes | `services-shutdown` | One, and one more ("up again") when it is back |
 | The newer instance is gone, but the older one can't use the data | `services-shutdown` | One, when no stack operation runs any more: "its data belong to a newer release" (the admin acts), or "installing it on a new instance" (it asked for one) |
 | An older instance is taking over again after a newer one is gone, but its services or the Elastic IP aren't back after 6 minutes | `services-shutdown` | One, and one more ("up again") when everything is back |
@@ -360,7 +371,7 @@ exist only while the step runs, and not by process numbers.
 | BACKUP | The daily database dump |
 | ALERT | A mailbox that may be compromised |
 | CHECK, ERROR | The weekly Spot price check: its decision with the prices, or why it couldn't compare |
-| WARN | Something works with less than planned or needs a look: swap made smaller, EPEL not pinned to the AlmaLinux minor release, ClamAV of the next EPEL branch kept out (it needs other packages), oletools not installed, the storage statistics database not set up or the nightly statistics had errors, an alert email not sent or an AlertEmail address not confirmed, the spam filter's data over 85% of Valkey's memory cap, a second SPF record of a domain deleted, a web application newer than the release's kept |
+| WARN | Something works with less than planned or needs a look: swap made smaller, EPEL not pinned to the AlmaLinux minor release, ClamAV of the next EPEL branch kept out (it needs other packages), oletools not installed, the storage statistics database not set up or the nightly statistics had errors, an alert email not sent or an AlertEmail address not confirmed, the spam filter's data over 85% of Valkey's memory cap, a second SPF record of a domain deleted, the DNS records of the mail domains not all checked, a web application newer than the release's kept |
 | USER | The admin's user-script.sh failed, was stopped after 10 minutes, or couldn't be downloaded |
 
 The file isn't rotated: a server in normal use adds about 30 KB a month.
@@ -816,6 +827,11 @@ own records: an SPF record that already allows the server's address (with an `in
 say) and any existing DMARC record. A name may have only one SPF record (with two, every SPF check fails), so
 next to the one that allows the server's address `dnsupd.py` deletes any other, with a WARN line in
 instance.log that shows it. A domain removed from the stack loses its DKIM key and Flashlight's records.
+
+A domain whose records can't be read or written doesn't keep the others from theirs; without any answer from Route 53
+`dnsupd.py` gives up after three short tries. It then ends with an error, and its last line names the domains that weren't
+done. A first install stops there. On existing data the install goes on, as the records are there from before; only a
+domain added just now has none, so the admin gets an email with the command that writes them.
 
 The records of stage 1 (A, MX, SRV and their TXT) have a TTL of 3 hours (10800 seconds): they change only when
 the stack does. SPF, DKIM and DMARC have 1 hour (3600), so a change of them, by the server or the admin, is
