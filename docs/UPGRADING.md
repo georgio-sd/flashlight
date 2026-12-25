@@ -40,6 +40,15 @@ itself during the upgrade and then records its own release for the data (see [Wh
    ```
 
    The `flashlight=` line is the release.
+
+   On a server in service the file must have no `upgrade_pending=` line: with it, the new server would first bring
+   back the data from before that earlier upgrade, over all the work done since. If it has one, look in the event log
+   (`/mnt/mailserver/log/instance.log`) for a `READY` line of the instance that wrote the `UPGRADE` lines of that
+   upgrade:
+
+   - **There is one:** the upgrade was finished and only its mark has stayed. Remove it:
+     `sudo sed -i '/^upgrade_pending=/d' /mnt/mailserver/versions`
+   - **There is none:** see [If an old upgrade was left open](#if-an-old-upgrade-was-left-open) first.
 3. Download the templates of the new release from its page on
    [GitHub](https://github.com/georgio-sd/flashlight/releases): `1-dns-preset.yaml`, `2-deployment.yaml` and
    `x-maintenance.yaml`.
