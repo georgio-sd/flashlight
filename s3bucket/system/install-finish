@@ -242,8 +242,10 @@ take_address() {
   for try in 1 2 3 4 5 6; do
     # (another instance has the EFS now: the address is its own)
     efs_lost && return
+    # (when the address has just moved here, a new connection may get lost, and the AWS CLI waits a minute for an answer
+    # before it tries again: mail stands still meanwhile)
     err=$(aws_do ec2 associate-address --instance-id "$id" --allocation-id "$(cat /usr/local/etc/eip-allocation-id)" \
-      --allow-reassociation --region "$AWS_REGION" 2>&1 > /dev/null) && return
+      --allow-reassociation --region "$AWS_REGION" --cli-connect-timeout 5 --cli-read-timeout 10 2>&1 > /dev/null) && return
     [ $try = 6 ] || sleep 10
   done
   event WARN "the Elastic IP couldn't be taken again, it may be on another instance (${err//$'\n'/ })"
