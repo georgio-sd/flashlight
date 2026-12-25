@@ -64,6 +64,11 @@ this_release=${THIS_RELEASE:-$this_release}
 releases=${RELEASES:-$releases}
 migrations=${MIGRATIONS-$migrations}
 export PATH=/usr/local/sbin:$PATH
+# get_file NAME TARGET: a file of the installer: from the folder that base.sh has downloaded them to, or, by hand, from
+# the config bucket
+get_file() {
+  if [ -d "$FLASHLIGHT_FILES" ]; then cp $FLASHLIGHT_FILES/$1 $2; else aws s3 cp s3://$BUCKET_CONFIG/$1 $2 --quiet; fi
+}
 efs=/mnt/mailserver
 file=$efs/versions
 
@@ -320,7 +325,7 @@ case "$1" in
     if ! { mkdir -p $bk && chmod 700 $bk && made_backup $bk &&
         note $bk "$name update $installed -> $package: ${db:+db-$db.sql.gz and }old/ are the version before it" &&
         { [ -z "$db" ] || dump $bk/db-$db.sql.gz --single-transaction --routines --events --databases $db; } &&
-        aws s3 cp s3://$BUCKET_CONFIG/$package $pkg --quiet && mv $dir $old; }; then
+        get_file $package $pkg && mv $dir $old; }; then
       [ -d $bk ] && note $bk "backup or download failed, nothing changed"
       instance-log FAILED "$name: backup or download failed, nothing changed"
       exit 1
@@ -438,7 +443,7 @@ case "$1" in
       [[ " $migrations " == *" $step "* ]] || continue
       script=$dir/upgrade-$step.sh
       if [ -n "$MIGRATIONS_DIR" ]; then cp $MIGRATIONS_DIR/upgrade-$step.sh $script
-      else aws s3 cp s3://$BUCKET_CONFIG/upgrade-$step.sh $script --quiet
+      else get_file upgrade-$step.sh $script
       fi && bash -e $script
       if [ $? -ne 0 ]; then
         if restore $dir; then

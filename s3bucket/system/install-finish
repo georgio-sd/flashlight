@@ -429,7 +429,10 @@ case "$1" in
       cmd=$(grep '^+ ' $log | tail -1 | awk '{print $2}')
       # a step that handles passwords runs untraced: its name instead (base.sh, secret_step)
       [ "$cmd" = secret_step ] && cmd="secret step: $(grep '^+ secret_step ' $log | tail -1 | cut -d' ' -f3-)"
-      case "$base_rc" in
+      # base.sh stopped by itself and said why (base.sh, stop_install)
+      why=$(sed -n 's/^base.sh stopped itself: //p' $log | tail -1)
+      case "${why:+said}$base_rc" in
+        said[1-9]*) failed "base.sh stopped: $why" ;;
         # install-start stopped a hung install
         over-*) failed "base.sh still running after ${base_rc#over-} minutes, stopped at command '$cmd'" ;;
         # (124 also from a template up to 1.4: its limit of 60 minutes, or that of a command in base.sh)

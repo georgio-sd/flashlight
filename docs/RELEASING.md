@@ -19,6 +19,8 @@ A release `X.Y` consists of:
 
 Stage 1 copies the files listed in its `Files` property from `BaseUrl` into the stack's config bucket. A listed file that
 isn't there fails the stage 1 update, so a new file goes into `vX.Y/` before anyone uses the template that lists it.
+A file that `base.sh` uses is also in its own list (`need`, by the stack's parameters): it downloads all of them at once
+and stops if one isn't there.
 Files that are no longer listed stay in a config bucket. The config bucket is flat: each file is stored by its name only,
 so file names must be unique across all folders.
 Instances read their files from the config bucket only, never from the public bucket.

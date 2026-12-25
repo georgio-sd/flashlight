@@ -76,6 +76,60 @@ custom_file() {
 # the install fails there) and turns the trace off; "set -x" turns it back on. Errors still reach the log.
 secret_step() { { set +x; } 2> /dev/null; }
 #
+# The install ends here, for a reason that the failed command alone doesn't tell: install-finish puts it into the event
+# log and the emails
+stop_install() { echo "base.sh stopped itself: $1"; exit 1; }
+#
+# The files of the installer, from the config bucket: all that this install needs, by the stack's parameters, in one
+# download into a folder on the instance, and then a look whether each is there. So a missing file, or a bucket that
+# doesn't answer, stops the install at once, and the download takes seconds; one file at a time took most of a minute.
+# A file that the script uses must be in this list (and in the stage 1 Files list). upgrade-data takes the migrations
+# and the applications' packages from the folder too (FLASHLIGHT_FILES). It is deleted at the end of the script.
+export FLASHLIGHT_FILES=/root/flashlight-files
+efs_rpm=amazon-efs-utils-4.0.2-1.el10.x86_64.rpm
+rspamd_rpm=rspamd-4.3.4-1.el10.x86_64.rpm
+pfa_tar=postfixadmin-v4.0.7-php74.tar.gz
+pma_tar=phpMyAdmin-5.2.3-all-languages.tar.gz
+rc_tar=roundcubemail-1.7.7-complete.tar.gz
+larry_tar=roundcube-larry-03ccd35.tar.gz
+cal_tar=roundcube-kolab-calendar-3.6.1-fl21.tar.gz
+dav_tar=sabredav-4.7.1-fl21.tar.gz
+postfix_maps="virtual_mailbox_domains virtual_mailbox_maps virtual_alias_domain_mailbox_maps virtual_alias_maps
+  virtual_alias_domain_maps virtual_alias_domain_catchall_maps relay_domains sender_login_maps"
+automation="replace-instance rebuild-check mailbox-cleanup calendar-cleanup db-backup outbound-alert valkey-check
+  storage-stats forwarding-list"
+need="$efs_rpm imds instance-log instance-shutdown-log upgrade-data secrets shutdown-log.service
+  $pfa_tar $pma_tar config.local.php config.inc.php storage-stats.sql
+  $automation double-inst-prot.service services-shutdown
+  main.cf master.cf $(printf '%s.cf ' $postfix_maps) dovecot.conf dovecot-mysql.conf
+  $rc_tar $larry_tar config.inc.php.rc
+  $cal_tar $dav_tar domain_directory.php domain_directory_book.php client_address.php calendar-config.inc.php
+  libkolab-config.inc.php caldav-server.php caldav.sql directory-views.sql
+  sites.conf admin-index.html favicon.svg storage-stats.php opendkim.conf dnsupd.py"
+[ "$INSTANCE_LIFECYCLE" = 'Spot' ] && need="$need spot-instance-shutdown spotprices.py autoshutdown.service"
+# (attachment_lists: used again in the spam filter's part)
+attachment_lists=""
+[ "$ATTACHMENT_POLICY" != 'Score' ] && attachment_lists="gmail"
+[ "$ATTACHMENT_POLICY" = 'Strict' ] && attachment_lists="gmail strict"
+if [ "$ANTISPAM" = 'ENABLED' ]; then
+  need="$need $rspamd_rpm rspamd.asc flashlight.lua olefy-requirements.txt olefy.py"
+  [ -n "$attachment_lists" ] && need="$need $(printf 'attachments-%s.map ' $attachment_lists)"
+  [ -n "${DQS_KEY:+set}" ] && need="$need spamhaus-dqs-rbl.conf spamhaus-dqs-rbl_group.conf"
+fi
+[ "$FAIL2BAN" = 'ENABLED' ] && need="$need jail.local flashlight-dav.conf custom.local"
+get_files() {
+  local file missing="" only=()
+  for file in $need; do only+=(--include "$file"); done
+  mkdir -p $FLASHLIGHT_FILES
+  aws s3 cp --recursive --only-show-errors s3://$BUCKET_CONFIG/ $FLASHLIGHT_FILES/ --exclude '*' "${only[@]}" \
+    --include 'upgrade-*.sh' || stop_install "the installer's files can't be downloaded from the config bucket $BUCKET_CONFIG"
+  for file in $need; do [ -s $FLASHLIGHT_FILES/$file ] || missing="$missing $file"; done
+  [ -z "$missing" ] || stop_install "not in the config bucket $BUCKET_CONFIG:$missing"
+}
+# put FILE TARGET: one of them to its place. (install: always a new file, never through a link or into a script that a
+# job of the previous server is just running from the EFS)
+put() { install -m 644 $FLASHLIGHT_FILES/$1 $2; }
+#
 # Setting up system settings
 timedatectl set-timezone $TIMEZONE
 hostnamectl set-hostname $MAIL_DOMAIN
@@ -129,12 +183,10 @@ done
 # only keep about 27 MB of memory
 sed -i 's/^daemon = 1/daemon = 0/' /etc/tuned/tuned-main.conf
 #
+get_files
+#
 # Installing amazon-efs-utils (prebuilt RPM, see build/efs-utils.md) and mounting EFS
-cd ~
-efs_rpm=amazon-efs-utils-4.0.2-1.el10.x86_64.rpm
-aws s3 cp s3://$BUCKET_CONFIG/$efs_rpm .
-dnf install -y ./$efs_rpm
-rm $efs_rpm
+dnf install -y $FLASHLIGHT_FILES/$efs_rpm
 mkdir /mnt/mailserver
 # A unique NFS client identity for this instance. Without it Linux introduces itself to EFS by the hostname,
 # which the old and the new instance share during a replacement: EFS takes them for one client, and when one
@@ -149,7 +201,7 @@ mount -a
 # Instance helpers: imds (IMDSv2 metadata), instance-log (event log on EFS), instance-shutdown-log,
 # upgrade-data (Flashlight data version on EFS and upgrades between releases), secrets (generated secrets for our configs)
 for tool in imds instance-log instance-shutdown-log upgrade-data secrets; do
-  aws s3 cp s3://$BUCKET_CONFIG/$tool /usr/local/sbin/
+  put $tool /usr/local/sbin/
   chmod 755 /usr/local/sbin/$tool
 done
 #
@@ -243,7 +295,7 @@ fi
 /usr/local/sbin/upgrade-data set image "$(imds ami-id) ${IMAGE_OS:-unknown OS}"
 /usr/local/sbin/upgrade-data set os "$(. /etc/os-release && echo "$PRETTY_NAME")"
 # SHUTDOWN / REBOOT lines when the instance goes down (started now, so the install's own reboot is logged too)
-aws s3 cp s3://$BUCKET_CONFIG/shutdown-log.service /etc/systemd/system
+put shutdown-log.service /etc/systemd/system
 systemctl daemon-reload
 systemctl enable --now shutdown-log
 #
@@ -471,31 +523,22 @@ systemctl enable --now mariadb
 # The database of the "Mail storage statistics" page of the admin site: created where missing, so new installs and
 # upgrades from older releases get it alike. storage-stats fills it every night; the page reads it as the apache user
 # through the unix socket (SELECT only, no password). Mail works without it, so a failure here is only a warning.
-aws s3 cp s3://$BUCKET_CONFIG/storage-stats.sql /root/storage-stats.sql
-mysql -u root < /root/storage-stats.sql ||
+mysql -u root < $FLASHLIGHT_FILES/storage-stats.sql ||
   /usr/local/sbin/instance-log WARN "storage statistics: database not set up (details in the install log)"
-rm -f /root/storage-stats.sql
 #
-# Installing phpMyAdmin and postfixadmin (pinned releases from the config bucket)
-pfa_tar=postfixadmin-v4.0.7-php74.tar.gz
-pma_tar=phpMyAdmin-5.2.3-all-languages.tar.gz
+# Installing phpMyAdmin and postfixadmin (pinned releases that come with the installer)
 if [ ! -f $flag ]; then
-  cd ~
   mkdir /mnt/mailserver/www/admin
   #
   # The release tarball already contains vendor/ (no composer needed); the php74 build runs on PHP 7.4+
-  aws s3 cp s3://$BUCKET_CONFIG/$pfa_tar .
   mkdir /mnt/mailserver/www/admin/padmin
-  tar xzf $pfa_tar -C /mnt/mailserver/www/admin/padmin --strip-components=1 --no-same-owner
+  tar xzf $FLASHLIGHT_FILES/$pfa_tar -C /mnt/mailserver/www/admin/padmin --strip-components=1 --no-same-owner
   /usr/local/sbin/upgrade-data set postfixadmin $pfa_tar
-  rm $pfa_tar
   chown -R apache: /mnt/mailserver/www/admin/padmin/templates_c
   #
-  aws s3 cp s3://$BUCKET_CONFIG/$pma_tar .
   mkdir /mnt/mailserver/www/admin/phpmyadmin
-  tar xzf $pma_tar -C /mnt/mailserver/www/admin/phpmyadmin --strip-components=1 --no-same-owner
+  tar xzf $FLASHLIGHT_FILES/$pma_tar -C /mnt/mailserver/www/admin/phpmyadmin --strip-components=1 --no-same-owner
   /usr/local/sbin/upgrade-data set phpmyadmin $pma_tar
-  rm $pma_tar
   mkdir /mnt/mailserver/www/admin/phpmyadmin/tmp
   chown -R apache: /mnt/mailserver/www/admin/phpmyadmin/tmp
   #
@@ -539,8 +582,8 @@ fi
 # (the values are read in separate assignments, so a missing secret stops the install)
 padmin_conf=/mnt/mailserver/www/admin/padmin/config.local.php
 pma_conf=/mnt/mailserver/www/admin/phpmyadmin/config.inc.php
-aws s3 cp s3://$BUCKET_CONFIG/config.local.php $padmin_conf
-aws s3 cp s3://$BUCKET_CONFIG/config.inc.php $pma_conf
+put config.local.php $padmin_conf
+put config.inc.php $pma_conf
 secret_step write the passwords into the PostfixAdmin and phpMyAdmin configs
 padmin_db_password=$(/usr/local/sbin/secrets get postfix_db_password)
 padmin_setup_hash=$(/usr/local/sbin/secrets get padmin_setup_hash)
@@ -639,17 +682,16 @@ fi
 #
 # Spot instances: on the interruption notice and on the weekly price check the instance stops its
 # services and asks the ASG to replace it (replace-instance); events go to /mnt/mailserver/log/instance.log
-for tool in replace-instance rebuild-check mailbox-cleanup calendar-cleanup db-backup outbound-alert valkey-check \
-    storage-stats forwarding-list; do
-  aws s3 cp s3://$BUCKET_CONFIG/$tool /mnt/mailserver/automation/
+for tool in $automation; do
+  put $tool /mnt/mailserver/automation/
   chmod 700 /mnt/mailserver/automation/$tool
 done
 if [ "$INSTANCE_LIFECYCLE" = 'Spot' ]; then
   for tool in spot-instance-shutdown spotprices.py; do
-    aws s3 cp s3://$BUCKET_CONFIG/$tool /mnt/mailserver/automation/
+    put $tool /mnt/mailserver/automation/
     chmod 700 /mnt/mailserver/automation/$tool
   done
-  aws s3 cp s3://$BUCKET_CONFIG/autoshutdown.service /etc/systemd/system
+  put autoshutdown.service /etc/systemd/system
   systemctl enable autoshutdown
 fi
 #
@@ -687,8 +729,8 @@ crontab=/mnt/mailserver/etc/crontab
 mv $crontab.new $crontab
 #
 # Double instance service protection
-aws s3 cp s3://$BUCKET_CONFIG/double-inst-prot.service /etc/systemd/system
-aws s3 cp s3://$BUCKET_CONFIG/services-shutdown /usr/bin
+put double-inst-prot.service /etc/systemd/system
+put services-shutdown /usr/bin
 chmod 700 /usr/bin/services-shutdown
 systemctl enable double-inst-prot
 #
@@ -696,9 +738,8 @@ systemctl enable double-inst-prot
 # registers the lmdb and mysql table types); our main.cf, master.cf and database lookups come from the release at
 # every boot. The admin's own main.cf settings live on EFS in main.local.cf and are applied over ours.
 # The mail queue and the DKIM keys stay on EFS.
-cd ~
-aws s3 cp s3://$BUCKET_CONFIG/main.cf /etc/postfix
-aws s3 cp s3://$BUCKET_CONFIG/master.cf /etc/postfix
+put main.cf /etc/postfix
+put master.cf /etc/postfix
 # milters: the Rspamd spam check first (stack parameter Antispam), then the OpenDKIM signature
 milters="inet:127.0.0.1:8891"
 [ "$ANTISPAM" = 'ENABLED' ] && milters="inet:127.0.0.1:11332, $milters"
@@ -707,9 +748,8 @@ sed -i "s/{MainDomain}/$(echo "$DOMAIN_NAMES" | cut -d',' -f 1)/; s/{MailDomain}
 # lookups in the PostfixAdmin database; the files hold its password: root and the postfix group only
 # (the password is read in a separate assignment, so a missing secret stops the install)
 mkdir -p /etc/postfix/mysql
-for map in virtual_mailbox_domains virtual_mailbox_maps virtual_alias_domain_mailbox_maps virtual_alias_maps \
-    virtual_alias_domain_maps virtual_alias_domain_catchall_maps relay_domains sender_login_maps; do
-  aws s3 cp s3://$BUCKET_CONFIG/$map.cf /etc/postfix/mysql/
+for map in $postfix_maps; do
+  put $map.cf /etc/postfix/mysql/
 done
 secret_step write the database password into the Postfix lookups
 postfix_db_password=$(/usr/local/sbin/secrets get postfix_db_password)
@@ -754,7 +794,7 @@ systemctl enable postfix
 # (/etc/dovecot is the package's folder, or a link to EFS on a v1.0 install: replace it, don't write through it)
 rm -rf /etc/dovecot
 mkdir /etc/dovecot
-aws s3 cp s3://$BUCKET_CONFIG/dovecot.conf /etc/dovecot
+put dovecot.conf /etc/dovecot
 # DH parameters for ssl_dh: the standard ffdhe2048 group (written out at once, nothing is computed)
 openssl genpkey -genparam -algorithm DH -pkeyopt group:ffdhe2048 -out /etc/dovecot/dh.pem
 # With fail2ban (Fail2ban=ENABLED) fail2ban guards the logins, and Dovecot's own slow-down after failed logins is
@@ -822,7 +862,7 @@ rm /root/sievec.conf
 echo '# Flashlight: holds a reserved place in the order of the global scripts (dovecot.conf)' \
   > /etc/dovecot/sieve/reserved.sieve
 sievec -c /dev/null /etc/dovecot/sieve/reserved.sieve
-aws s3 cp s3://$BUCKET_CONFIG/dovecot-mysql.conf /etc/dovecot
+put dovecot-mysql.conf /etc/dovecot
 imap_sieve=""
 [ "$ANTISPAM" = 'ENABLED' ] && imap_sieve=" imap_sieve"
 # IMAP connections the memory holds: ~2 MB each (1.5-1.6 MB measured in load tests), after the services (about
@@ -906,19 +946,13 @@ start_after dovecot mariadb.service
 systemctl enable dovecot
 #
 # Installing Roundcube (webmail) with the optional Larry skin (users pick it in their settings)
-rc_tar=roundcubemail-1.7.7-complete.tar.gz
-larry_tar=roundcube-larry-03ccd35.tar.gz
 if [ ! -f $flag ]; then
-  cd ~
-  aws s3 cp s3://$BUCKET_CONFIG/$rc_tar .
-  aws s3 cp s3://$BUCKET_CONFIG/$larry_tar .
   mkdir /var/www/webmail
-  tar xzf $rc_tar -C /var/www/webmail --strip-components=1 --no-same-owner
+  tar xzf $FLASHLIGHT_FILES/$rc_tar -C /var/www/webmail --strip-components=1 --no-same-owner
   /usr/local/sbin/upgrade-data set roundcube $rc_tar
   mkdir /var/www/webmail/skins/larry
-  tar xzf $larry_tar -C /var/www/webmail/skins/larry --strip-components=1 --no-same-owner
+  tar xzf $FLASHLIGHT_FILES/$larry_tar -C /var/www/webmail/skins/larry --strip-components=1 --no-same-owner
   /usr/local/sbin/upgrade-data set larry $larry_tar
-  rm $rc_tar $larry_tar
   # the web installer isn't needed: the database and the config are prepared here
   rm -rf /var/www/webmail/installer /var/www/webmail/public_html/installer.php
   chown -R webmail: /var/www/webmail/temp /var/www/webmail/logs
@@ -934,7 +968,7 @@ fi
 # Our Roundcube config, rebuilt at every boot from the release with the values from the secrets file; it ends by
 # including the admin's own settings from EFS (custom.inc.php), so those win
 rc_conf=/var/www/webmail/config/config.inc.php
-aws s3 cp s3://$BUCKET_CONFIG/config.inc.php.rc $rc_conf
+put config.inc.php.rc $rc_conf
 rc_antispam=""
 [ "$ANTISPAM" = 'ENABLED' ] && rc_antispam=", 'markasjunk'"
 secret_step write the database password and the encryption key into the Roundcube config
@@ -971,36 +1005,28 @@ EOF
 # address book of the user's domain (domain_directory). Their files hold no user data and come from the release at
 # every boot. Events and calendars live in the caldav database, the plugins' own tables in Roundcube's; the
 # schemas are brought up to date at every boot (what is there stays).
-cal_tar=roundcube-kolab-calendar-3.6.1-fl21.tar.gz
-dav_tar=sabredav-4.7.1-fl21.tar.gz
 rc_plugins=/var/www/webmail/plugins
 dav_dir=/var/www/dav
-cd ~
-aws s3 cp s3://$BUCKET_CONFIG/$cal_tar .
-aws s3 cp s3://$BUCKET_CONFIG/$dav_tar .
 rm -rf $rc_plugins/calendar $rc_plugins/libcalendaring $rc_plugins/libkolab $rc_plugins/domain_directory \
   $rc_plugins/client_address
 # (--touch: the files get this boot's time; the package keeps a fixed one, and Roundcube puts the time into the
 # address of a script, so without it browsers would keep a rebuilt package's old scripts from their cache)
-tar xzf $cal_tar -C $rc_plugins --no-same-owner --touch
+tar xzf $FLASHLIGHT_FILES/$cal_tar -C $rc_plugins --no-same-owner --touch
 mkdir $rc_plugins/domain_directory
-aws s3 cp s3://$BUCKET_CONFIG/domain_directory.php $rc_plugins/domain_directory/
-aws s3 cp s3://$BUCKET_CONFIG/domain_directory_book.php $rc_plugins/domain_directory/
+put domain_directory.php $rc_plugins/domain_directory/
+put domain_directory_book.php $rc_plugins/domain_directory/
 # tells Dovecot the address of the person signing in to the webmail (login_trusted_networks in dovecot.conf)
 mkdir $rc_plugins/client_address
-aws s3 cp s3://$BUCKET_CONFIG/client_address.php $rc_plugins/client_address/
+put client_address.php $rc_plugins/client_address/
 # the plugins' settings: their own defaults, then ours (which include the admin's custom.inc.php again at the end,
 # as a plugin's config is read after Roundcube's)
 for p in calendar libkolab; do
-  aws s3 cp s3://$BUCKET_CONFIG/$p-config.inc.php ~/$p-config.inc.php
-  { cat $rc_plugins/$p/config.inc.php.dist; tail -n +2 ~/$p-config.inc.php; } > $rc_plugins/$p/config.inc.php
-  rm ~/$p-config.inc.php
+  { cat $rc_plugins/$p/config.inc.php.dist; tail -n +2 $FLASHLIGHT_FILES/$p-config.inc.php; } > $rc_plugins/$p/config.inc.php
 done
 mkdir -p $dav_dir/logs
 rm -rf $dav_dir/vendor
-tar xzf $dav_tar -C $dav_dir --no-same-owner
-rm $cal_tar $dav_tar
-aws s3 cp s3://$BUCKET_CONFIG/caldav-server.php $dav_dir/caldav-server.php
+tar xzf $FLASHLIGHT_FILES/$dav_tar -C $dav_dir --no-same-owner
+put caldav-server.php $dav_dir/caldav-server.php
 # its PHP errors and failed sign-ins (the fail2ban jail dav-auth needs the file before the first one)
 chown dav: $dav_dir/logs
 [ -f $dav_dir/logs/auth.log ] || install -o dav -g dav -m 640 /dev/null $dav_dir/logs/auth.log
@@ -1042,9 +1068,7 @@ custom_file /mnt/mailserver/etc/calendar/custom.ini \
   "; answers of people outside into the meeting: yes, no" ";answers_from_outside = yes"
 chown root:dav /mnt/mailserver/etc/calendar/custom.ini
 chmod 640 /mnt/mailserver/etc/calendar/custom.ini
-aws s3 cp s3://$BUCKET_CONFIG/caldav.sql ~/caldav.sql
-mysql -u root caldav < ~/caldav.sql
-rm ~/caldav.sql
+mysql -u root caldav < $FLASHLIGHT_FILES/caldav.sql
 # The plugins' tables in Roundcube's database: made from the plugin's initial SQL while its version isn't recorded
 # yet, then brought up to date by Roundcube's own tool, which applies the plugin's newer SQL files (it would apply
 # all of them, from 2012 on, to a database without the plugin's tables)
@@ -1060,9 +1084,7 @@ done
 # (Roundcube's tool runs as root: a log it may have started stays the webmail user's)
 chown -R webmail: /var/www/webmail/temp /var/www/webmail/logs
 # what the "Colleagues" address book reads of PostfixAdmin's database (views made by root)
-aws s3 cp s3://$BUCKET_CONFIG/directory-views.sql ~/directory-views.sql
-mysql -u root roundcube < ~/directory-views.sql
-rm ~/directory-views.sql
+mysql -u root roundcube < $FLASHLIGHT_FILES/directory-views.sql
 # the CalDAV server names calendars after their owners (the mailboxes' addresses and names) and asks whether a
 # user knows the organizer of an invitation from outside (the addresses the user wrote to or has in contacts)
 mysql -u root -e "GRANT SELECT ON roundcube.directory_mailbox TO 'caldav'@'localhost';
@@ -1110,21 +1132,21 @@ fi
 # (included inside our webmail and administration sites).
 # (a v1.0 install has a link to EFS here: replace it, don't write through it)
 rm -f /etc/httpd/conf.d/sites.conf
-aws s3 cp s3://$BUCKET_CONFIG/sites.conf /etc/httpd/conf.d/sites.conf
+put sites.conf /etc/httpd/conf.d/sites.conf
 sed -i "s/{AdminEmail}/$ADMIN_EMAIL/g; s/{AdminDomain}/$ADMIN_DOMAIN/g; s/{MailDomain}/$MAIL_DOMAIN/g" \
   /etc/httpd/conf.d/sites.conf
 # The admin site's start page (behind the site password): links to the admin tools, Rspamd only with Antispam.
 # Without it, the bare address shows Apache's test page.
-aws s3 cp s3://$BUCKET_CONFIG/admin-index.html /var/www/admin/index.html
+put admin-index.html /var/www/admin/index.html
 sed -i "s/{MailDomain}/$MAIL_DOMAIN/g; s/{Version}/$(/usr/local/sbin/upgrade-data release)/g" /var/www/admin/index.html
 [ "$ANTISPAM" = 'ENABLED' ] || sed -i '/<!-- rspamd -->/,/<!-- \/rspamd -->/d' /var/www/admin/index.html
 chmod 644 /var/www/admin/index.html
 # the admin site's icon in the browser tab (also served for /favicon.ico, sites.conf)
-aws s3 cp s3://$BUCKET_CONFIG/favicon.svg /var/www/admin/favicon.svg
+put favicon.svg /var/www/admin/favicon.svg
 chmod 644 /var/www/admin/favicon.svg
 # the "Mail storage statistics" page (reads the flashlight database that storage-stats fills every night)
 mkdir -p /var/www/admin/storage_stats
-aws s3 cp s3://$BUCKET_CONFIG/storage-stats.php /var/www/admin/storage_stats/index.php
+put storage-stats.php /var/www/admin/storage_stats/index.php
 sed -i "s/{MailDomain}/$MAIL_DOMAIN/g; s/{Version}/$(/usr/local/sbin/upgrade-data release)/g" \
   /var/www/admin/storage_stats/index.php
 chmod 644 /var/www/admin/storage_stats/index.php
@@ -1220,7 +1242,7 @@ systemctl enable httpd
 dkim=/mnt/mailserver/etc/postfix/dkim
 mkdir -p $dkim
 # our OpenDKIM config, rewritten at every boot from the release (it stays next to the keys)
-aws s3 cp s3://$BUCKET_CONFIG/opendkim.conf $dkim
+put opendkim.conf $dkim
 # sign and verify; sign only when Rspamd verifies incoming mail (see opendkim.conf)
 dkim_mode=sv
 [ "$ANTISPAM" = 'ENABLED' ] && dkim_mode=s
@@ -1245,7 +1267,7 @@ done
 chown -R root:opendkim $dkim
 find $dkim -type d -exec chmod 750 {} +
 find $dkim -type f -exec chmod 640 {} +
-aws s3 cp s3://$BUCKET_CONFIG/dnsupd.py /usr/local/sbin/dnsupd.py --quiet
+put dnsupd.py /usr/local/sbin/dnsupd.py
 chmod 700 /usr/local/sbin/dnsupd.py
 /usr/local/sbin/dnsupd.py "$DOMAIN_NAMES" "$DOMAIN_ZONE_IDS" "$EIP" "$MAIL_DOMAIN"
 # OpenDKIM reads our config on EFS (local file, rewritten at every boot)
@@ -1264,14 +1286,11 @@ if [ "$ANTISPAM" = 'ENABLED' ]; then
   # and EPEL. Rspamd's own repository isn't used: it keeps only its newest package, its bug-fix releases have
   # changed what Flashlight relies on (the 4.3.0 package didn't create Rspamd's user, 4.3.1 moved the settings of
   # the web interface), and it is a single slow server. A newer Rspamd comes with a Flashlight release, after testing.
-  rspamd_rpm=rspamd-4.3.4-1.el10.x86_64.rpm
-  aws s3 cp s3://$BUCKET_CONFIG/rspamd.asc /etc/pki/rpm-gpg/RPM-GPG-KEY-rspamd
+  put rspamd.asc /etc/pki/rpm-gpg/RPM-GPG-KEY-rspamd
   rpm --import /etc/pki/rpm-gpg/RPM-GPG-KEY-rspamd
   dnf install -y valkey unbound
-  aws s3 cp s3://$BUCKET_CONFIG/$rspamd_rpm /root/
-  rpm -K /root/$rspamd_rpm | grep -q 'digests signatures OK'
-  dnf install -y /root/$rspamd_rpm
-  rm /root/$rspamd_rpm
+  rpm -K $FLASHLIGHT_FILES/$rspamd_rpm | grep -q 'digests signatures OK'
+  dnf install -y $FLASHLIGHT_FILES/$rspamd_rpm
   #
   # Valkey: data on EFS, so learned spam survives instance replacements. The valkey user's ID may differ on each
   # new instance, hence the chown at every boot.
@@ -1316,7 +1335,7 @@ if [ "$ANTISPAM" = 'ENABLED' ]; then
   # (flashlight.lua). skip_recipients: count messages, not recipients (those are limited per message in Postfix).
   # The admin can change the numbers in override.d/ratelimit.conf. Their mail gets no spam header: it is sent as it
   # is, or refused from 15 points.
-  aws s3 cp s3://$BUCKET_CONFIG/flashlight.lua /etc/rspamd/lua.local.d/
+  put flashlight.lua /etc/rspamd/lua.local.d/
   chmod 644 /etc/rspamd/lua.local.d/flashlight.lua
   rspamd_conf ratelimit.conf "rates {" "  # to people outside the user's mail domain" \
     "  user_hour {" '    selector = "user_outside";' \
@@ -1359,13 +1378,11 @@ if [ "$ANTISPAM" = 'ENABLED' ]; then
   # archives inside archives go at least to Junk. Strict: Gmail plus more Windows code types from Outlook's list.
   # The lists come with the release (attachments-*.map, sources in their headers).
   rm -f /etc/rspamd/local.d/maps.d/attachments-*.map
-  if [ "$ATTACHMENT_POLICY" != 'Score' ]; then
+  if [ -n "$attachment_lists" ]; then
     mkdir -p /etc/rspamd/local.d/maps.d
-    lists="gmail"
-    [ "$ATTACHMENT_POLICY" = 'Strict' ] && lists="gmail strict"
     maps=""
-    for list in $lists; do
-      aws s3 cp s3://$BUCKET_CONFIG/attachments-$list.map /etc/rspamd/local.d/maps.d/
+    for list in $attachment_lists; do
+      put attachments-$list.map /etc/rspamd/local.d/maps.d/
       maps="$maps${maps:+, }\"/etc/rspamd/local.d/maps.d/attachments-$list.map\""
     done
     multimap+=("BLOCKED_ATTACHMENT {" '  type = "filename";' '  filter = "extension";' \
@@ -1387,10 +1404,9 @@ if [ "$ANTISPAM" = 'ENABLED' ]; then
   # olefy-requirements.txt into its own environment. If that fails, the server works without the macro check.
   rm -f /etc/rspamd/local.d/external_services.conf /etc/rspamd/local.d/groups.conf
   rspamd_after=""
-  aws s3 cp s3://$BUCKET_CONFIG/olefy-requirements.txt /root/olefy-requirements.txt
   if python3 -m venv /opt/olefy && /opt/olefy/bin/pip install --quiet --disable-pip-version-check --require-hashes \
-       --only-binary=:all: -r /root/olefy-requirements.txt; then
-    aws s3 cp s3://$BUCKET_CONFIG/olefy.py /opt/olefy/olefy.py
+       --only-binary=:all: -r $FLASHLIGHT_FILES/olefy-requirements.txt; then
+    put olefy.py /opt/olefy/olefy.py
     id olefy > /dev/null 2>&1 || useradd -r -M -d /nonexistent -s /sbin/nologin olefy
     printf '%s\n' "# Flashlight's olefy settings (written at every install)" "OLEFY_BINDADDRESS=127.0.0.1" \
       "OLEFY_BINDPORT=10050" "OLEFY_TMPDIR=/tmp" "OLEFY_PYTHON_PATH=/opt/olefy/bin/python" \
@@ -1430,7 +1446,6 @@ EOF
   else
     /usr/local/sbin/instance-log WARN "oletools could not be installed (pip): mail is checked without the macro check"
   fi
-  rm -f /root/olefy-requirements.txt
   #
   # Virus scanner (stack parameter Antivirus): ClamAV (EPEL) through Rspamd; a message with a virus is rejected.
   # It needs about 1 GB of memory, twice that for some seconds while it loads new signatures (a few times a day), so
@@ -1503,7 +1518,7 @@ EOF
   rm -f /etc/rspamd/local.d/rbl.conf /etc/rspamd/local.d/rbl_group.conf
   if [ -n "${DQS_KEY:+set}" ]; then
     for f in rbl rbl_group; do
-      aws s3 cp s3://$BUCKET_CONFIG/spamhaus-dqs-$f.conf /etc/rspamd/local.d/$f.conf
+      put spamhaus-dqs-$f.conf /etc/rspamd/local.d/$f.conf
     done
     secret_step write the Spamhaus DQS key into the Rspamd config
     dqs_key=$(printf '%s' "$DQS_KEY" | sed 's/[&|\\]/\\&/g')
@@ -1714,13 +1729,13 @@ if [ "$FAIL2BAN" = 'ENABLED' ]; then
   dnf install -y fail2ban-server
   # (a v1.0 install has a link to EFS here: replace it, don't write through it)
   rm -f /etc/fail2ban/jail.local
-  aws s3 cp s3://$BUCKET_CONFIG/jail.local /etc/fail2ban/jail.local
+  put jail.local /etc/fail2ban/jail.local
   # the filter of the calendar's jail (dav-auth): the CalDAV server's own log of failed sign-ins
-  aws s3 cp s3://$BUCKET_CONFIG/flashlight-dav.conf /etc/fail2ban/filter.d/flashlight-dav.conf
+  put flashlight-dav.conf /etc/fail2ban/filter.d/flashlight-dav.conf
   # the admin's file starts as our commented examples (the office address, milder limits, slow guessing)
   if [ ! -f /mnt/mailserver/etc/fail2ban/custom.local ]; then
     mkdir -p /mnt/mailserver/etc/fail2ban
-    aws s3 cp s3://$BUCKET_CONFIG/custom.local /mnt/mailserver/etc/fail2ban/custom.local
+    put custom.local /mnt/mailserver/etc/fail2ban/custom.local
   fi
   ln -sf /mnt/mailserver/etc/fail2ban/custom.local /etc/fail2ban/jail.d/custom.local
   # v1.0 kept our jail.local on EFS; it is rewritten on the instance now
@@ -1767,3 +1782,6 @@ printf '%s\n' "# Written by base.sh at the install: the services of this instanc
   "# services_running: must be up after the install (install-finish)" "services_running=\"$running\"" \
   "# services_efs: write to the EFS; stopped together when another instance takes over (services-shutdown) or" \
   "# this one is replaced (replace-instance)" "services_efs=\"$efs\"" > /usr/local/etc/flashlight-services
+#
+# (the installer's files: every one is in its place)
+rm -rf $FLASHLIGHT_FILES
