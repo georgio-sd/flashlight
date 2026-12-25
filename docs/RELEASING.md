@@ -357,8 +357,8 @@ The release fixes what was done on `develop` and builds the bridge from the prev
       `install-finish` missing: the email comes with the reason, the stack fails at once (UserData's own FAILURE), and the
       server in service hasn't noticed anything;
     - an update with a short limit for `dnf upgrade` in the bucket's `install-start`, so that it is cut off while it installs
-      packages: does the AWS CLI still work? The install log in the config bucket has a `FAILED` line that names it (the
-      EFS isn't mounted yet, so the event log has none), or UserData reports it, and `base.sh` wasn't run;
+      packages: does the AWS CLI still work? The last line of the install log in the config bucket names it (the EFS
+      isn't mounted yet, so the event log has nothing), or UserData reports it, and `base.sh` wasn't run;
     - the previous release's stage 2 template with the new installer files (a server between the stage 1 and the stage 2
       update that is replaced): READY, with the `WARN` line about the template;
     - the system log of each new instance (EC2 console): it shows how far the install got, and no password or key. And
