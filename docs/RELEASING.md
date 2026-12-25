@@ -374,12 +374,21 @@ The release fixes what was done on `develop` and builds the bridge from the prev
       about a minute and a half;
     - during that change, once the new server has written its flag and before the old one's `STOP` line: the lock of the
       old MariaDB on `mysql/aria_log_control` is seen from the new server (`base.sh`, `databases_free`);
+    - Route 53 refusing (a policy with a `Deny` on `route53:*` put on the stand's instance role for the time of the check) and
+      Route 53 not answering (`192.0.2.1 route53.amazonaws.com` in `/etc/hosts`, added in the bucket's `base.sh` before
+      `dnsupd.py`), each during a replacement: `WARN`, the email, `READY`, and the command from the email works afterwards;
+    - an update on data with the mark of an unfinished upgrade from a release that isn't supported any more (`flashlight=` and
+      `upgrade_pending=` in `versions` changed by hand, and put back afterwards): refused before the takeover, mail works
+      all the time;
+    - stage 1 updated to the previous release and back in maintenance mode, as UPGRADING.md asks for an unfinished upgrade
+      from 1.0: the config bucket has the installer of that release each time;
+    - a new server that is gone without a word in the middle of an upgrade: terminate it after the line `data now at`, with
+      `aws ec2 terminate-instances --skip-os-shutdown`. The upgrade stays open, and the next install brings the data back
+      first. (An ordinary termination lets the server send its FAILURE, and before that line the data aren't changed yet);
     - an update whose new server can't install a package (a wrong name in the bucket's `base.sh`): the server in service
       takes mail all the time, and there is no `BOOT` line;
     - the connection to the EFS broken by hand a few times on a server in service (`ss -K dport = 2049`): ports 25, 587
       and 993 go on answering;
-    - the SUCCESS signal sent a second time by hand with the same instance ID while the update still runs, and what
-      AWS answers;
     - an instance of the old group replaced during an update (terminate it by hand): CloudTrail has no `SignalResource`
       from it, neither SUCCESS nor FAILURE;
     - the old server rebooted while it is coming back and doesn't have the address yet: it goes on by itself, the address
@@ -410,7 +419,7 @@ The release fixes what was done on `develop` and builds the bridge from the prev
   delete them afterwards (`mailbox delete`; their mail then stays 30 days in `mail/.deleted/`).
 - Try a change to `base.sh` on the running instance first: write the file it makes by hand and reload the
   service, and try the variants there. Once the way is chosen, upload `base.sh` to the stand's config bucket and
-  replace the instance once (`sudo /mnt/mailserver/automation/replace-instance "reason"`, about 4 minutes), to
+  replace the instance once (`sudo /mnt/mailserver/automation/replace-instance "reason"`, 6 to 10 minutes), to
   test the real install.
 - Dry runs: `DRY_RUN=1` for `install-finish` (its AWS actions), `replace-instance` and `rebuild-check`;
   `spotprices.py --dry-run` (with `--types` and `--zones` also outside an Auto Scaling group); `upgrade-data`

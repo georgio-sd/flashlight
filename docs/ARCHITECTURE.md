@@ -247,7 +247,10 @@ hasn't run, so a server that is in service keeps the EFS.
 
 A signal outside a stack operation does no harm: CloudFormation takes it without an error, and nothing happens (seen with
 the SUCCESS after every replacement). An instance that the old group started during an update may send FAILURE this way too;
-the one time that happened, CloudFormation ignored it.
+the one time that happened, CloudFormation ignored it. A SUCCESS sent again with the same instance ID while the update
+still waits is taken without an error too. Only while the stack deletes the old group at the end of an update
+(`UPDATE_COMPLETE_CLEANUP_IN_PROGRESS`) the answer is a `ValidationError` ("cannot be signaled"): the update has ended well
+by then, so `install-finish` doesn't take it for a failure.
 
 This also catches a stage 2 that was updated to a new release before stage 1: the config bucket has no `install-start` (up
 to 1.4), nothing is installed, and the email asks about stage 1.
