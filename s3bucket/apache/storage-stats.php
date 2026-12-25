@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: LicenseRef-PolyForm-Shield-1.0.0 (see LICENSE)
 //
 // Flashlight: the "Mail storage statistics" page of the administration site (/var/www/admin/storage_stats/index.php).
-// DON'T EDIT THIS FILE: base.sh rewrites it at every boot from the Flashlight release.
+// DON'T EDIT THIS FILE: base.sh rewrites it at every install from the Flashlight release.
 // It only reads the flashlight database (storage-stats.sql), filled every night by storage-stats, as the apache user
 // through the unix socket (SELECT only, no password). Nothing is loaded from outside; the strict Content-Security-Policy
 // allows only this page's own style and script (no inline style attributes: sizes go into SVG attributes).

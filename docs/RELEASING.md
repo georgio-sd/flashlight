@@ -109,7 +109,7 @@ of each application is recorded in `/mnt/mailserver/versions` (`roundcube=`, `la
 
 The calendar's two packages (`cal_tar`, `dav_tar` in `base.sh`, built as in
 [build/calendar.md](../build/calendar.md)) are different: they hold no user data, so every instance unpacks them
-again, and the schemas of their tables are brought up to date at every boot. They need no recipe and no record in
+again, and the schemas of their tables are brought up to date at every install. They need no recipe and no record in
 `versions`; the upgrade backup has their files and databases anyway (`www/` and every database).
 
 An application is installed on the first install. On existing data, every new instance runs
@@ -321,6 +321,7 @@ The release fixes what was done on `develop` and builds the bridge from the prev
     outside) on a server with the release's files. The bench (Outlook, an iPhone simulator, an Android emulator, a free
     Gmail account for S8) is the developer's own and isn't in this repository. Repeat after every fix, until the
     last run of each scenario is clean on the release's final code.
+    Once per release with Antispam `DISABLED`: a server without Rspamd and its packages also gets `READY`.
     Once per release with Fail2ban `DISABLED`: `/run/dovecot/anvil-auth-penalty` exists (Dovecot's own slow-down
     is on).
     **ClamAV version:** `journalctl -u clamav-freshclam | grep -A1 OUTDATED` on that install shows nothing. ClamAV

@@ -5,7 +5,7 @@
 // active mailboxes, groups are its aliases (PostfixAdmin), read through two views in Roundcube's database
 // (directory_mailbox, directory_alias) that show only addresses, names, phones and alias recipients. Users give
 // their own work and mobile numbers for it in Settings > Preferences > Phone numbers (table directory_phone).
-// DON'T EDIT THIS FILE: base.sh rewrites it at every boot from the Flashlight release.
+// DON'T EDIT THIS FILE: base.sh rewrites it at every install from the Flashlight release.
 class domain_directory extends rcube_plugin
 {
     public $task = 'mail|addressbook|calendar|settings';

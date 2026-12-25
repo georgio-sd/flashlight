@@ -2,7 +2,7 @@
 -- SPDX-License-Identifier: LicenseRef-PolyForm-Shield-1.0.0 (see LICENSE)
 -- The database of Flashlight's CalDAV server (caldav): SabreDAV 4.7.1's tables for principals, calendars and
 -- properties (its examples/sql/mysql.*.sql, as they are), and the sign-in cache of caldav-server.php.
--- base.sh runs this file at every boot: every table is created only if it is missing.
+-- base.sh runs this file at every install: every table is created only if it is missing.
 -- Wider than Sabre's: the fields that hold a mail address or a principal (principals/<address>), so that any valid
 -- address fits (Sabre has 80 and 100 bytes); and an event's file name and UID (Sabre has 200 bytes): Outlook's
 -- CalDav Synchronizer names a meeting Outlook took from an invitation letter after its GlobalAppointmentID, with the

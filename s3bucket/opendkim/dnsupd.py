@@ -2,7 +2,7 @@
 # Copyright 2020-2026 Samson (https://github.com/georgio-sd)
 # SPDX-License-Identifier: LicenseRef-PolyForm-Shield-1.0.0 (see LICENSE)
 """
-Writes the server's mail DNS records to Route 53 (run by base.sh at every boot).
+Writes the server's mail DNS records to Route 53 (run by base.sh at every install).
 
 usage: dnsupd.py DOMAINS ZONE_IDS EIP MAIL_HOST
   DOMAINS   comma-separated mail domains; ZONE_IDS their Route 53 zones in the same order

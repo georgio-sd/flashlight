@@ -5,7 +5,7 @@
 // before the password check), which Dovecot trusts from 127.0.0.1 (login_trusted_networks in dovecot.conf). After
 // failed logins Dovecot slows down that address alone, not every webmail user (all of whom come from 127.0.0.1),
 // and its log names the real address.
-// DON'T EDIT THIS FILE: base.sh rewrites it at every boot from the Flashlight release.
+// DON'T EDIT THIS FILE: base.sh rewrites it at every install from the Flashlight release.
 class client_address extends rcube_plugin
 {
     public function init()

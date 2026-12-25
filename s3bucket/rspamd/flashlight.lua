@@ -6,7 +6,7 @@
 --   user_inside    the logged-in user, for a message whose recipients are all in the user's own mail domain
 --   user_outside   the logged-in user, for any other message
 -- (the webmail sends the invitations to a meeting as a letter to each participant). base.sh puts this file into
--- /etc/rspamd/lua.local.d at every boot.
+-- /etc/rspamd/lua.local.d at every install.
 
 local lua_selectors = require "lua_selectors"
 

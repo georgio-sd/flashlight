@@ -61,7 +61,7 @@ restart_unit() {
 }
 #
 # The admin's own settings file of a program, on EFS: created once with an explanation, then never changed
-# (our files are rewritten at every boot; settings that must survive upgrades go to these files)
+# (our files are rewritten at every install; settings that must survive upgrades go to these files)
 # usage: custom_file PATH "comment line" ...
 custom_file() {
   local file=$1
@@ -144,8 +144,8 @@ hostnamectl set-hostname $MAIL_DOMAIN
 flag=/mnt/mailserver/flag
 systemctl stop crond
 #
-# root's shell doesn't ask at every rm, mv and cp (the image's aliases)
-sed -i 's/^alias/#alias/' /root/.*hrc
+# root's shell doesn't ask at every rm, mv and cp (the image's aliases; an image without these files is fine too)
+sed -i 's/^alias/#alias/' /root/.*hrc || true
 #
 # Disabling IPv6 (the VPC has no IPv6; the kernel parameter takes effect after the final reboot)
 grubby --update-kernel ALL --args ipv6.disable=1
@@ -614,14 +614,14 @@ if [ ! -f $flag ]; then
   chmod 600 /mnt/mailserver/root/credentials
 fi
 ln -s /mnt/mailserver/root/credentials /root/credentials
-# root-only folders and files stay root-only (checked at every boot)
+# root-only folders and files stay root-only (checked at every install)
 chmod 700 /mnt/mailserver/root /mnt/mailserver/backup
 chmod 600 /mnt/mailserver/root/credentials
 # secrets our config files need, so any release can rebuild them
 /usr/local/sbin/secrets init
 #
 # Starting MariaDB. The data live on EFS; the package's config stays on the instance (/etc/my.cnf.d), with
-# our settings in flashlight.cnf (rewritten at every boot) and the admin's in custom.cnf on EFS, read last.
+# our settings in flashlight.cnf (rewritten at every install) and the admin's in custom.cnf on EFS, read last.
 if [ ! -f $flag ]; then
   mv /var/lib/mysql /mnt/mailserver
 fi
@@ -631,7 +631,7 @@ ln -s /mnt/mailserver/mysql /var/lib/mysql
 # default 2: Postfix's proxymap ends its database connections without a goodbye when it exits (after 100
 # clients, as every Postfix process), and level 2 logs each of them as "Aborted connection" (dozens an hour
 # under load). Real errors and warnings are still logged; set 2 in custom.cnf to see these again.
-printf '%s\n' "# Flashlight's MariaDB settings. DON'T EDIT: rewritten at every boot from the Flashlight release." \
+printf '%s\n' "# Flashlight's MariaDB settings. DON'T EDIT: rewritten at every install from the Flashlight release." \
   "# Your own settings go to /mnt/mailserver/etc/mariadb/custom.cnf (zz-custom.cnf here, read last)." \
   "[mysqld]" "bind-address = 127.0.0.1" "log_warnings = 1" > /etc/my.cnf.d/flashlight.cnf
 custom_file /mnt/mailserver/etc/mariadb/custom.cnf \
@@ -738,7 +738,7 @@ else
   /usr/local/sbin/upgrade-data app phpmyadmin $pma_tar
 fi
 #
-# Our configs of PostfixAdmin and phpMyAdmin, rebuilt at every boot from the release with the values from the
+# Our configs of PostfixAdmin and phpMyAdmin, rebuilt at every install from the release with the values from the
 # secrets file. Each ends by including the admin's own settings from EFS (custom.php), so those win.
 # (the values are read in separate assignments, so a missing secret stops the install)
 padmin_conf=/mnt/mailserver/www/admin/padmin/config.local.php
@@ -788,7 +788,7 @@ fi
 rm -r /var/www
 ln -s /mnt/mailserver/www /var/www
 #
-# Mail domains of the stack that PostfixAdmin doesn't have yet are added at every boot (no limits, with the
+# Mail domains of the stack that PostfixAdmin doesn't have yet are added at every install (no limits, with the
 # abuse@ and postmaster@ aliases from config.local.php). Existing domains, mailboxes and aliases are never
 # changed, and domains removed from the stack stay in PostfixAdmin: deleting one would delete its mailboxes.
 pfa_cli=/mnt/mailserver/www/admin/padmin/scripts/postfixadmin-cli
@@ -812,7 +812,7 @@ if [ ! -f $flag ]; then
   certbot certonly --dns-route53 $certbot_test --key-type rsa -d $MAIL_DOMAIN,$ADMIN_DOMAIN -m $ADMIN_EMAIL \
     --agree-tos --non-interactive
   mv /etc/letsencrypt /mnt/mailserver/etc
-  # no cron mail: jobs write their own logs to /mnt/mailserver/log (our jobs are added below, at every boot)
+  # no cron mail: jobs write their own logs to /mnt/mailserver/log (our jobs are added below, at every install)
   sed -i 's/^MAILTO=.*/MAILTO=""/' /etc/crontab
   mv /etc/crontab /mnt/mailserver/etc
 fi
@@ -823,7 +823,7 @@ ln -s /mnt/mailserver/etc/crontab /etc/crontab
 sed -i 's/^MAILTO=.*/MAILTO=""/' /etc/cron.d/0hourly /etc/anacrontab
 rm -rf /etc/letsencrypt
 ln -s /mnt/mailserver/etc/letsencrypt /etc/letsencrypt
-# only when a new certificate was actually issued: services reload it, connections stay up (written at every boot)
+# only when a new certificate was actually issued: services reload it, connections stay up (written at every install)
 printf '#!/bin/bash\nsystemctl try-reload-or-restart postfix dovecot httpd\n' > /etc/letsencrypt/renewal-hooks/deploy/srv-reload
 # (a variable the package's renewal unit uses, but its /etc/sysconfig/certbot doesn't set; reported at every run)
 unit_env certbot-renew "RENEW_HOOK="
@@ -841,8 +841,9 @@ if [ "$CERT_MODE" = 'production' ] && \
   fi
 fi
 #
-# Spot instances: on the interruption notice and on the weekly price check the instance stops its
-# services and asks the ASG to replace it (replace-instance); events go to /mnt/mailserver/log/instance.log
+# Flashlight's scripts on the EFS: those that the cron jobs below run, and replace-instance, which stops the services
+# and asks the Auto Scaling group for a new instance. Only on Spot: the watcher of AWS's interruption notice
+# (autoshutdown) and the weekly price check, which both call it. Events go to /mnt/mailserver/log/instance.log
 for tool in $automation; do
   put $tool /mnt/mailserver/automation/
   chmod 700 /mnt/mailserver/automation/$tool
@@ -856,12 +857,12 @@ if [ "$INSTANCE_LIFECYCLE" = 'Spot' ]; then
   systemctl enable autoshutdown
 fi
 #
-# Our cron jobs: one block between markers, rewritten at every boot, so a new release or a stack update
+# Our cron jobs: one block between markers, rewritten at every install, so a new release or a stack update
 # changes them. Lines outside the block are the admin's and stay as they are.
 # (The block also stays on the instance: if a stack update with other parameters fails, services-shutdown puts it back)
 crontab=/mnt/mailserver/etc/crontab
 {
-  echo '# Flashlight begin: our jobs, rewritten at every boot (add your own jobs outside this block)'
+  echo '# Flashlight begin: our jobs, rewritten at every install (add your own jobs outside this block)'
   echo 'MAILTO=""'
   # one-time jobs after the final reboot of an install (READY check)
   echo '@reboot         root /usr/bin/cron-boot-runner'
@@ -896,7 +897,7 @@ systemctl enable double-inst-prot
 #
 # Configuring postfix. The package's own files stay in /etc/postfix on the instance (dynamicmaps.cf, for one,
 # registers the lmdb and mysql table types); our main.cf, master.cf and database lookups come from the release at
-# every boot. The admin's own main.cf settings live on EFS in main.local.cf and are applied over ours.
+# every install. The admin's own main.cf settings live on EFS in main.local.cf and are applied over ours.
 # The mail queue and the DKIM keys stay on EFS.
 put main.cf /etc/postfix
 put master.cf /etc/postfix
@@ -920,9 +921,10 @@ chmod 640 /etc/postfix/mysql/*.cf
 # the admin's own settings, applied over ours one by one (a continuation line, starting with a space, belongs
 # to the setting above it); a setting postconf rejects is reported and skipped
 custom_file /mnt/mailserver/etc/postfix/main.local.cf \
-  "# Your Postfix settings, in main.cf format. At every boot each setting here is applied over Flashlight's" \
-  "# /etc/postfix/main.cf with \"postconf -e\" (it replaces ours or is added), so the values set here win;" \
-  "# Flashlight upgrades never change this file. To apply a change now: rerun the same postconf -e line, then" \
+  "# Your Postfix settings, in main.cf format. At every install (a new server, not a reboot) each setting here is" \
+  "# applied over Flashlight's /etc/postfix/main.cf with \"postconf -e\" (it replaces ours or is added), so the values" \
+  "# set here win; Flashlight upgrades never change this file. Lookup tables of yours can stay next to it" \
+  "# (types regexp: and texthash:). To apply a change now: rerun the same postconf -e line, then" \
   "# \"systemctl reload postfix\". Example:" "#   message_size_limit = 31457280"
 awk '/^[[:space:]]*(#|$)/ {next} /^[[:space:]]/ {setting = setting " " $0; next}
      {if (setting != "") print setting; setting = $0} END {if (setting != "") print setting}' \
@@ -948,7 +950,7 @@ postfix_after="mariadb.service"
 start_after postfix $postfix_after
 systemctl enable postfix
 #
-# Configuring dovecot. Our dovecot.conf and dovecot-mysql.conf come from the release at every boot (the package's
+# Configuring dovecot. Our dovecot.conf and dovecot-mysql.conf come from the release at every install (the package's
 # own config isn't used); the admin's own settings live on EFS in custom.conf, included at the end of ours.
 # (the package's folder goes, with its config: only our files are to be in there)
 rm -rf /etc/dovecot
@@ -964,7 +966,7 @@ openssl genpkey -genparam -algorithm DH -pkeyopt group:ffdhe2048 -out /etc/dovec
 if [ "$FAIL2BAN" = 'ENABLED' ]; then
   cat > /etc/dovecot/flashlight-penalty.conf <<'EOF'
 # Flashlight: fail2ban guards the logins (stack parameter Fail2ban=ENABLED), so Dovecot's own slow-down after
-# failed logins is off. DON'T EDIT: base.sh rewrites it at every boot.
+# failed logins is off. DON'T EDIT: base.sh rewrites it at every install.
 service anvil {
   unix_listener anvil-auth-penalty {
     mode = 0
@@ -1122,7 +1124,7 @@ else
   /usr/local/sbin/upgrade-data app roundcube $rc_tar
   /usr/local/sbin/upgrade-data app larry $larry_tar
 fi
-# Our Roundcube config, rebuilt at every boot from the release with the values from the secrets file; it ends by
+# Our Roundcube config, rebuilt at every install from the release with the values from the secrets file; it ends by
 # including the admin's own settings from EFS (custom.inc.php), so those win
 rc_conf=/var/www/webmail/config/config.inc.php
 put config.inc.php.rc $rc_conf
@@ -1144,7 +1146,7 @@ chmod 640 $rc_conf /mnt/mailserver/etc/roundcube/custom.inc.php
 # 13 weeks, like the other logs. Roundcube opens the file for every line, so it needs no reload; fail2ban follows
 # the rotated errors.log by itself.
 cat > /etc/logrotate.d/roundcube <<'EOF'
-# Flashlight: Roundcube logs on EFS. DON'T EDIT: rewritten at every boot from the Flashlight release.
+# Flashlight: Roundcube logs on EFS. DON'T EDIT: rewritten at every install from the Flashlight release.
 /mnt/mailserver/www/webmail/logs/*.log {
     su webmail webmail
     weekly
@@ -1160,13 +1162,13 @@ EOF
 # The calendar (always on): Kolab's calendar plugins for Roundcube (built with our patches, build/calendar.md) on
 # Flashlight's own CalDAV server (SabreDAV, /var/www/dav, the dav user's PHP-FPM pool), and the "Colleagues"
 # address book of the user's domain (domain_directory). Their files hold no user data and come from the release at
-# every boot. Events and calendars live in the caldav database, the plugins' own tables in Roundcube's; the
-# schemas are brought up to date at every boot (what is there stays).
+# every install. Events and calendars live in the caldav database, the plugins' own tables in Roundcube's; the
+# schemas are brought up to date at every install (what is there stays).
 rc_plugins=/var/www/webmail/plugins
 dav_dir=/var/www/dav
 rm -rf $rc_plugins/calendar $rc_plugins/libcalendaring $rc_plugins/libkolab $rc_plugins/domain_directory \
   $rc_plugins/client_address
-# (--touch: the files get this boot's time; the package keeps a fixed one, and Roundcube puts the time into the
+# (--touch: the files get this install's time; the package keeps a fixed one, and Roundcube puts the time into the
 # address of a script, so without it browsers would keep a rebuilt package's old scripts from their cache)
 tar xzf $FLASHLIGHT_FILES/$cal_tar -C $rc_plugins --no-same-owner --touch
 mkdir $rc_plugins/domain_directory
@@ -1247,7 +1249,7 @@ mysql -u root roundcube < $FLASHLIGHT_FILES/directory-views.sql
 mysql -u root -e "GRANT SELECT ON roundcube.directory_mailbox TO 'caldav'@'localhost';
   GRANT SELECT ON roundcube.calendar_known_address TO 'caldav'@'localhost';"
 cat > /etc/logrotate.d/flashlight-dav <<'EOF'
-# Flashlight: the CalDAV server's logs on EFS. DON'T EDIT: rewritten at every boot from the Flashlight release.
+# Flashlight: the CalDAV server's logs on EFS. DON'T EDIT: rewritten at every install from the Flashlight release.
 /mnt/mailserver/www/dav/logs/*.log {
     su dav dav
     weekly
@@ -1260,7 +1262,7 @@ cat > /etc/logrotate.d/flashlight-dav <<'EOF'
 }
 EOF
 #
-# PHP settings, rewritten at every boot (the package's php.ini stays untouched):
+# PHP settings, rewritten at every install (the package's php.ini stays untouched):
 # time zone, and attachments up to the 25 MB message limit of Postfix (an 18 MB file is about 25 MB once encoded).
 # The two PHP-FPM pools share one opcache: without validate_permission, Roundcube's pool could include a script of
 # the admin site from the cache (PostfixAdmin's config with the database password, tested) that it can't read
@@ -1271,7 +1273,7 @@ post_max_size = 25M
 opcache.validate_permission = 1
 EOF
 #
-# MariaDB root password and daily database backups.
+# MariaDB root password.
 # A fresh MariaDB 10.11 has no anonymous users or test database, so only root needs a password (for phpMyAdmin);
 # root on the server itself (shell, db-backup) keeps logging in through the unix socket without one.
 if [ ! -f $flag ]; then
@@ -1284,7 +1286,7 @@ if [ ! -f $flag ]; then
 fi
 #
 # Configuring Apache. The package's own config (httpd.conf, ssl.conf, modules) stays on the instance, so it
-# always matches the installed Apache. Our sites (sites.conf) come from the release at every boot; the admin's
+# always matches the installed Apache. Our sites (sites.conf) come from the release at every install; the admin's
 # own settings live on EFS in custom.conf (global, read after ours) and custom-mail.conf / custom-admin.conf
 # (included inside our webmail and administration sites).
 put sites.conf /etc/httpd/conf.d/sites.conf
@@ -1345,7 +1347,7 @@ mkdir -p /var/www/html
 # "AH02282: No slotmem from mod_heartmonitor" at every start
 sed -i 's/^LoadModule lbmethod_heartbeat_module/#&/' /etc/httpd/conf.modules.d/00-proxy.conf
 #
-# PHP-FPM pools (local files, rewritten at every boot). Roundcube runs in its own pool as the webmail user, so a
+# PHP-FPM pools (local files, rewritten at every install). Roundcube runs in its own pool as the webmail user, so a
 # hole in Roundcube doesn't reach the admin site's configs (PostfixAdmin's database of all mailboxes); only Apache
 # can connect to its socket, and the admin site's pool (www, the package's) refuses the webmail user. Processes
 # are started on demand and exit when idle, so a pool reserves no memory: max_children is only its ceiling.
@@ -1354,7 +1356,7 @@ sed -i 's/^LoadModule lbmethod_heartbeat_module/#&/' /etc/httpd/conf.modules.d/0
 # (the webmail user can't write to /var/log/php-fpm). The admin site: 3, a few admins at a time.
 php_children=$(awk '/^MemTotal/ {n = int($2 / 1024 / 200); print (n < 5 ? 5 : n)}' /proc/meminfo)
 cat > /etc/php-fpm.d/webmail.conf <<EOF
-; Flashlight: Roundcube's pool. DON'T EDIT: rewritten at every boot from the Flashlight release.
+; Flashlight: Roundcube's pool. DON'T EDIT: rewritten at every install from the Flashlight release.
 [webmail]
 user = webmail
 group = webmail
@@ -1368,7 +1370,7 @@ EOF
 # The CalDAV server (calendars of the webmail and of mail programs and phones) in its own pool as the dav user: it
 # reads its config and database only, and the other pools' files stay closed to it. Sized like webmail's.
 cat > /etc/php-fpm.d/dav.conf <<EOF
-; Flashlight: the CalDAV server's pool. DON'T EDIT: rewritten at every boot from the Flashlight release.
+; Flashlight: the CalDAV server's pool. DON'T EDIT: rewritten at every install from the Flashlight release.
 [dav]
 user = dav
 group = dav
@@ -1390,11 +1392,11 @@ start_after php-fpm mariadb.service
 start_after httpd php-fpm.service
 systemctl enable httpd
 #
-# DKIM, SPF and DMARC. Run at every boot, so the server follows the stack's domain list:
+# DKIM, SPF and DMARC. Run at every install, so the server follows the stack's domain list:
 # keys of removed domains are deleted, new domains get a key, and the DNS records are brought up to date.
 dkim=/mnt/mailserver/etc/postfix/dkim
 mkdir -p $dkim
-# our OpenDKIM config, rewritten at every boot from the release (it stays next to the keys)
+# our OpenDKIM config, rewritten at every install from the release (it stays next to the keys)
 put opendkim.conf $dkim
 # sign and verify; sign only when Rspamd verifies incoming mail (see opendkim.conf)
 dkim_mode=sv
@@ -1423,7 +1425,7 @@ find $dkim -type f -exec chmod 640 {} +
 put dnsupd.py /usr/local/sbin/dnsupd.py
 chmod 700 /usr/local/sbin/dnsupd.py
 /usr/local/sbin/dnsupd.py "$DOMAIN_NAMES" "$DOMAIN_ZONE_IDS" "$EIP" "$MAIL_DOMAIN"
-# OpenDKIM reads our config on EFS (local file, rewritten at every boot)
+# OpenDKIM reads our config on EFS (local file, rewritten at every install)
 echo "OPTIONS=\"-x $dkim/opendkim.conf\"" > /etc/sysconfig/opendkim
 efs_unit opendkim
 systemctl enable opendkim
@@ -1432,11 +1434,11 @@ systemctl enable opendkim
 # spam gets an "X-Spam: Yes" header and goes to Junk (Dovecot's sieve_before), obvious spam is rejected. Valkey
 # (Redis) keeps what Rspamd learns, on EFS; Unbound is Rspamd's own DNS resolver (blocklists refuse queries that
 # come through the big shared resolvers, AWS's included). Our settings in /etc/rspamd/local.d are rewritten at
-# every boot; the admin's own live on EFS in /mnt/mailserver/etc/rspamd/override.d.
+# every install; the admin's own live on EFS in /mnt/mailserver/etc/rspamd/override.d.
 if [ "$ANTISPAM" = 'ENABLED' ]; then
   #
-  # Valkey: data on EFS, so learned spam survives instance replacements. The valkey user's ID may differ on each
-  # new instance, hence the chown at every boot.
+  # Valkey: data on EFS, so learned spam survives instance replacements. The owner is set at every
+  # install: up to Flashlight 1.3 the user's ID came with the package, and a folder restored by hand may have any.
   install -d -m 750 /mnt/mailserver/valkey
   chown -R valkey:valkey /mnt/mailserver/valkey
   sed -i 's|^dir .*|dir /mnt/mailserver/valkey|' /etc/valkey/valkey.conf
@@ -1454,7 +1456,7 @@ if [ "$ANTISPAM" = 'ENABLED' ]; then
   rspamd_conf() {
     local file=/etc/rspamd/local.d/$1
     shift
-    printf '%s\n' "# Flashlight's Rspamd settings. DON'T EDIT: rewritten at every boot from the Flashlight release." \
+    printf '%s\n' "# Flashlight's Rspamd settings. DON'T EDIT: rewritten at every install from the Flashlight release." \
       "# Your own settings go to /mnt/mailserver/etc/rspamd/override.d (see the README there)." "$@" > $file
   }
   # (task_timeout: the most one message's checks may take, so a slow answer, of a virus scanner on a big attachment
@@ -1595,7 +1597,7 @@ EOF
   # reloads it by itself after an update (SelfCheck).
   rm -f /etc/rspamd/local.d/antivirus.conf
   if [ "$ANTIVIRUS" = 'ENABLED' ]; then
-    # (the clamupdate user's ID may differ on each new instance)
+    # (the owner is set at every install, as valkey's)
     install -d -m 755 /mnt/mailserver/clamav
     # clamd needs the signatures at its start. If the EFS has none, those downloaded in the preparation go there. (Not
     # even those: the EFS had them then, and a server without the scanner has deleted them meanwhile, at its READY)
@@ -1642,7 +1644,7 @@ EOF
   fi
   #
   # Rspamd's own data on EFS: the settings changed in its web interface, its statistics and graphs, and the
-  # whitelist of partner domains the admin keeps there (the _rspamd user's ID may differ on each new instance)
+  # whitelist of partner domains the admin keeps there (the owner is set at every install, as valkey's)
   install -d -m 755 /mnt/mailserver/rspamd
   if [ ! -f /mnt/mailserver/rspamd/whitelist-domains.map ]; then
     printf '%s\n' "# Partner domains whose mail is never sent to Junk by its spam score. Mail with a virus or a blocked" \
@@ -1714,7 +1716,7 @@ EOF
   # (not to a trash folder) that it isn't, from any mail program (Dovecot's imapsieve; dovecot.conf includes the
   # file below). The folders go by name, also the names other programs use (Outlook: Junk Email, Deleted Items).
   cat > /etc/dovecot/flashlight-antispam.conf <<'EOF'
-# Flashlight: learning of the spam filter (included by dovecot.conf). DON'T EDIT: rewritten at every boot.
+# Flashlight: learning of the spam filter (included by dovecot.conf). DON'T EDIT: rewritten at every install.
 plugin {
   # (dovecot.conf sets the programs' extensions and folder)
   sieve_plugins = sieve_imapsieve sieve_extprograms
@@ -1834,7 +1836,7 @@ EOF
 fi
 #
 # fail2ban (stack parameter Fail2ban): bans IP addresses after repeated failed logins (nftables).
-# Our jails (jail.local) come from the release at every boot; the admin's own settings live on EFS in custom.local,
+# Our jails (jail.local) come from the release at every install; the admin's own settings live on EFS in custom.local,
 # which fail2ban reads after ours (so they win) and upgrades never touch.
 if [ "$FAIL2BAN" = 'ENABLED' ]; then
   put jail.local /etc/fail2ban/jail.local

@@ -193,9 +193,9 @@ CloudFormation creates the network and the storage, then the server. The server 
 installs and configures everything, gets its certificate, and reboots. When its services are up, it reports
 to CloudFormation and the stack becomes **CREATE_COMPLETE**, usually 10 to 15 minutes after you started.
 
-If the installation fails, the stack rolls back, usually within a quarter of an hour of its start; one that hangs is
-stopped after 30 minutes at the latest. The install log is then in the config bucket, in `install-logs/` (see
-[Troubleshooting](#troubleshooting)).
+If the installation fails, the stack rolls back, usually within a quarter of an hour of its start. Each
+step of the install has a time limit, 30 minutes for the longest one, so if one hangs, it can take up to an hour. The
+install log is then in the config bucket, in `install-logs/` (see [Troubleshooting](#troubleshooting)).
 
 With AlertEmail, each address gets an email from **AWS Notifications** ("Subscription Confirmation") a minute
 after the stack starts. Click its link within 48 hours; look in the spam folder if it isn't there.

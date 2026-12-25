@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: LicenseRef-PolyForm-Shield-1.0.0 (see LICENSE)
 // Flashlight's CalDAV server (SabreDAV), at https://<mail domain>/dav/ for mail programs and phones, and at
 // http://127.0.0.1:8008/dav for the webmail calendar. Runs in its own PHP-FPM pool as the dav user.
-// DON'T EDIT THIS FILE: base.sh rewrites it at every boot from the Flashlight release.
+// DON'T EDIT THIS FILE: base.sh rewrites it at every install from the Flashlight release.
 //
 // - Users sign in with their mail address and mail password, checked by Dovecot (an IMAP login on 127.0.0.1); a
 //   good check is remembered for 10 minutes, so phones that sync often don't log in to Dovecot at every request.

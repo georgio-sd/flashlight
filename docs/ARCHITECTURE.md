@@ -419,8 +419,7 @@ unmounted, it would wipe the other's state, so the new server could lose its fil
 ## Configuration: Flashlight's and the admin's
 
 Flashlight's configuration files are rewritten from the release at every install, that is on every new instance
-(a reboot of the same instance doesn't rewrite them; "at every boot" in the files' headers means the same), so
-they always match the installed programs and the release. Most live on the instance (in `/etc`); the configs of
+(a reboot of the same instance doesn't rewrite them), so they always match the installed programs and the release. Most live on the instance (in `/etc`); the configs of
 the web applications, OpenDKIM's config and Flashlight's block of the crontab live on EFS next to what they
 configure, and are rewritten all the same. They carry a "DON'T EDIT" header. A handful of values in them come
 from the stack's parameters and from `root/secrets`.
@@ -430,7 +429,7 @@ Flashlight. Each program reads them after Flashlight's, so they win:
 
 | Program | The admin's file | How it is applied |
 |---|---|---|
-| Postfix | `etc/postfix/main.local.cf` | Each setting applied with `postconf -e` at boot; a rejected one is reported and skipped |
+| Postfix | `etc/postfix/main.local.cf` | Each setting applied with `postconf -e` at every install; a rejected one is reported and skipped. Tables of the admin next to it stay as they are |
 | Dovecot | `etc/dovecot/custom.conf` | Included at the end of `dovecot.conf`; global Sieve scripts of the admin's own from `sieve_before11` (`sieve_before` to `sieve_before10` are Flashlight's) |
 | Apache | `etc/httpd/custom.conf`, `custom-mail.conf`, `custom-admin.conf` | Global, inside the webmail site, inside the admin site |
 | MariaDB | `etc/mariadb/custom.cnf` | Read after `flashlight.cnf` |
@@ -762,7 +761,7 @@ flowchart LR
   and as a colleague's busy-time calendar (the calendar list's search finds people in "Colleagues"; the added ones
   are kept in the user's Roundcube preferences, `calendar_colleagues`).
 - **Letters about meetings.** Dovecot hands every letter about a meeting that isn't spam to the server (a global
-  Sieve script, `sieve_before2`, with a key made at every boot). The server takes it into the calendar only if
+  Sieve script, `sieve_before2`, with a key of its own, `imip_key`). The server takes it into the calendar only if
   it is genuine: received by this server's Postfix from another server (not sent by a user of the server), with
   Rspamd's (or, without the spam filter, OpenDKIM's) DMARC or DKIM check passed for the sender's domain. What
   it takes is the admin's choice (`etc/calendar/custom.ini`): answers to the user's meetings
