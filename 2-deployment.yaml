@@ -574,7 +574,7 @@ Resources:
         UserData:
           Fn::Base64: !Sub
           - |
-            #!/bin/bash -x
+            #!/bin/bash
             # The release of this template. Every release changes this line, so a stage 2 update to it replaces the instance
             export FLASHLIGHT_TEMPLATE=1.5
             #
@@ -601,11 +601,9 @@ Resources:
             export DOMAIN_ZONE_IDS=${domainzoneids}
             export ADMIN_EMAIL=${AdminEmail}
             #
-            # Protection against spam, viruses and guessed passwords (the key untraced: it would land in the system log)
+            # Protection against spam, viruses and guessed passwords
             export ANTISPAM=${Antispam}
-            { set +x; } 2> /dev/null
             export DQS_KEY=${SpamhausDQSKey}
-            set -x
             export ATTACHMENT_POLICY=${AttachmentPolicy}
             export ANTIVIRUS=${Antivirus}
             export FAIL2BAN=${Fail2ban}
@@ -613,6 +611,11 @@ Resources:
             # The install log is root only: the trace in it may hold generated passwords
             log=/var/log/flashlight-install.log
             install -m 600 /dev/null $log
+            # say TEXT: a line in the system log (seen without SSH) and in the install log, so never a password or a key
+            say() {
+              echo "flashlight $(date +%T) $*" | tee -a $log
+              echo "$*" >> /run/flashlight-install
+            }
             # AWS calls made as root (the AWS CLI, boto3 scripts, cron jobs) repeat temporary errors
             mkdir -p /root/.aws
             printf '[default]\nretry_mode = standard\nmax_attempts = 6\n' > /root/.aws/config
@@ -623,10 +626,9 @@ Resources:
             # minutes, which terminates it, and the Auto Scaling group starts a new one. The shutdown is set first, and every curl
             # has a limit: whatever hangs, the instance goes
             give_up() {
-              echo "$1: the install can't run, shutting down in 30 minutes"
+              say "$1"
+              say "nobody else can report it: shutting down in 30 minutes, FAILURE to the stack, an email if AlertEmail is set"
               shutdown -h +30 || by_hand=1
-              # no trace from here: it would put the instance role's keys into the system log
-              set +x
               md=http://169.254.169.254/latest/meta-data
               token=$(curl -s -m 10 -X PUT http://169.254.169.254/latest/api/token -H "X-aws-ec2-metadata-token-ttl-seconds: 300")
               imds() { curl -s -m 10 -H "X-aws-ec2-metadata-token: $token" $md/$1; }
@@ -663,11 +665,13 @@ Resources:
             #
             # The AWS CLI, then the course of the install (system/install-start) from the config bucket
             cd /root
+            say "Flashlight $FLASHLIGHT_TEMPLATE, stack $STACK: installing the AWS CLI, at most 5 minutes"
             timeout -k 1m 5m dnf install -y awscli2
             command -v aws > /dev/null || give_up "the AWS CLI couldn't be installed"
+            say "downloading install-start from the config bucket $BUCKET_CONFIG"
             timeout 1m aws s3 cp s3://$BUCKET_CONFIG/install-start /root/ || give_up "install-start can't be downloaded from the config \
             bucket $BUCKET_CONFIG. If stage 2 has just been updated to Flashlight $FLASHLIGHT_TEMPLATE, was stage 1 updated to it first?"
-            echo "none yet" > /run/flashlight-install
+            say "install-start: started"
             bash /root/install-start
             rc=$?
             rm -f /root/install-start
@@ -677,11 +681,11 @@ Resources:
             # It stopped (3, its last line says why) or broke off. What it started may still run and goes first. Then install-finish
             # brings the data back, if there is an upgrade to undo, and reports the failure
             reason=$(tail -1 /run/flashlight-install)
-            [ $rc = 3 ] || reason="install-start broke off (exit $rc), its last line: $reason"
+            [ $rc = 3 ] || { reason="install-start broke off (exit $rc), its last line: $reason"; say "$reason"; }
             systemctl stop flashlight-base.scope flashlight-user-script.scope 2> /dev/null
             if [ -x /usr/local/sbin/install-finish ] && timeout 1m aws s3 ls s3://$BUCKET_CONFIG/install-finish; then
               /usr/local/sbin/install-finish result not-run "" "$reason" >> $log 2>&1
-              [ $? -le 1 ] && exit 10
+              [ $? -le 1 ] && { say "install-finish has reported it"; exit 10; }
             fi
             give_up "$reason"
           - eipid:

@@ -85,7 +85,8 @@ associations, SNS subscriptions), short-lived Spot requests, and the network obj
 ### Install
 
 1. **UserData** (in the launch template) holds the stack's parameters and starts the install: it makes the AWS CLI retry
-   temporary errors and `dnf` leave slow mirrors (`minrate=100k`), installs the AWS CLI, downloads `install-start` from
+   temporary errors and `dnf` leave slow mirrors (`minrate=100k`; with its own limit of 1 KB/s a download at 6 KB/s once
+   made an install take 40 minutes), installs the AWS CLI, downloads `install-start` from
    the config bucket to `/root`, runs it and deletes it. It also reports the failure when nothing else can (see
    [When an install fails](#when-an-install-fails)).
 2. **`install-start`** is the course of the install. It turns SELinux off, downloads `install-finish` and `base.sh` (a
@@ -93,11 +94,12 @@ associations, SNS subscriptions), short-lived Spot requests, and the network obj
    runs `base.sh`, `user-script.sh` and `install-finish result` (below), each step with a time limit. A failed
    `dnf upgrade` doesn't stop the install, `base.sh` writes a `WARN` line. One that was cut off, by its limit or because
    the memory was full, may leave packages installed in part, so `base.sh` isn't run and the install fails.
-   A line per step goes to the system log, which the EC2 console shows without SSH (the instance, Actions, Monitor
-   and troubleshoot, Get system log). What the steps print goes only to the root-only
-   `/var/log/flashlight-install.log`. It traces every command of `base.sh`, except the steps that handle passwords and
-   keys: those show only a `+ secret_step <what it does>` line, so the log, also its copy in the config bucket, holds
-   no passwords.
+   A line at the start and the end of each step (`flashlight 12:00:05 dnf upgrade: started, at most 20 minutes`) goes to
+   the system log, and so do the `FAILED` lines of `install-finish`. The EC2 console shows it without SSH (the
+   instance, Actions, Monitor and troubleshoot, Get system log): the last line is where the install stopped. What the
+   steps print goes only to the root-only `/var/log/flashlight-install.log`. It traces every command of `base.sh`,
+   except the steps that handle passwords and keys: those show only a `+ secret_step <what it does>` line, so the log,
+   also its copy in the config bucket, holds no passwords.
 3. **`base.sh`** does the rest:
    - turns off what the image runs but the server doesn't need: IPv6 (the VPC has none), amazon-ssm-agent, EC2
      Instance Connect (the package is removed: its SSH key lookup needs the instance metadata, which only root may
@@ -217,8 +219,8 @@ If `install-finish` can't report the failure (the AWS CLI can't be installed, th
 `dnf upgrade` that was cut off has broken the AWS CLI), UserData does it with `curl`, which signs the requests with the
 instance role's keys: FAILURE, so a stack create or update fails at once, and the alert email with the reason. Before
 that it sets a shutdown in 30 minutes, which terminates the instance, and the Auto Scaling group starts a new one. Until
-an install works, this repeats about every 35 minutes, with one alert email each time. `base.sh` hasn't run by then,
-so a server that is in service keeps the EFS.
+an install works, this repeats about every 35 minutes, with one alert email each time. In these three cases `base.sh`
+hasn't run, so a server that is in service keeps the EFS.
 
 A signal outside a stack operation does no harm: CloudFormation takes it without an error, and nothing happens (seen with
 the SUCCESS after every replacement). An instance that the old group started during an update may send FAILURE this way too;

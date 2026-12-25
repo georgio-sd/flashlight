@@ -5,7 +5,7 @@
 # The course of an install, from UserData to the reboot: the update of the operating system, base.sh, user-script.sh, and
 # install-finish, which decides what follows. UserData (2-deployment.yaml) sets the stack's variables, installs the
 # AWS CLI, downloads this file to /root, runs it and deletes it: run on a server in service it would install it again.
-# What the steps print goes to the install log, only the lines of "say" also to the system log.
+# What the steps print goes to the install log, only the lines of "say" and of the event log also to the system log.
 #
 # Exit code, for UserData:
 #   0       a good install, the reboot is on its way
@@ -27,17 +27,24 @@ say() {
 # stop TEXT: ends here, UserData reports TEXT
 stop() { say "$1"; exit 3; }
 
-# limited MINUTES COMMAND...: a step that may hang (a download that never ends, for example). At the limit it gets TERM,
-# and KILL a minute later. Sets result: the exit code, or over-MINUTES if the limit stopped it. The time tells that, not
-# the code: timeout ends with 124, or 137 after KILL, but a command in the step can do that too (137: killed by the
+# limited MINUTES STEP COMMAND...: a step that may hang (a download that never ends, for example). At the limit it gets
+# TERM, and KILL a minute later. Sets result: the exit code, or over-MINUTES if the limit stopped it. The time tells that,
+# not the code: timeout ends with 124, or 137 after KILL, but a command in the step can do that too (137: killed by the
 # system when the memory is full).
 # All limits together, those of UserData included, must fit into the stack's timeout: the table in docs/ARCHITECTURE.md
 limited() {
-  local max=$1 began=$(cut -d. -f1 /proc/uptime)
-  shift
+  local max=$1 step=$2 took began=$(cut -d. -f1 /proc/uptime)
+  shift 2
+  say "$step: started, at most $max minutes"
   timeout -k 1m "${max}m" "$@" >> $log 2>&1
   result=$?
-  if [ $result -ne 0 ] && [ $(($(cut -d. -f1 /proc/uptime) - began)) -ge $((max * 60)) ]; then result=over-$max; fi
+  took=$(($(cut -d. -f1 /proc/uptime) - began))
+  if [ $result -ne 0 ] && [ $took -ge $((max * 60)) ]; then
+    result=over-$max
+    say "$step: stopped, still running after $max minutes"
+  else
+    say "$step: ended with code $result after $took seconds"
+  fi
 }
 
 # fetch FILE FOLDER MODE: a file from the config bucket, within a minute. If it fails, problem says why
@@ -50,11 +57,13 @@ fetch() {
 }
 
 # finish BASE_RC [USER_RC]: install-finish decides. It ends with 0 after a good install, but up to 1.4 also after a failed
-# one, so base.sh's code counts too
+# one, so base.sh's code counts too. Its lines for the event log go to the system log too: the command that failed, and
+# where the install log is
 finish() {
-  say "install-finish result (base.sh: $1${2:+, user-script.sh: $2})"
-  /usr/local/sbin/install-finish result "$1" "$2" >> $log 2>&1
-  result=$?
+  say "install-finish: started (base.sh: $1${2:+, user-script.sh: $2})"
+  /usr/local/sbin/install-finish result "$1" "$2" 2>&1 | tee -a $log |
+    grep --line-buffered -E '^[0-9]{4}-[0-9-]+ [0-9:]+ .* (FAILED|UPGRADE|USER|REPLACE|WARN|STOP) '
+  result=${PIPESTATUS[0]}
   [ $result -le 1 ] || stop "install-finish couldn't finish (exit $result)"
   [ "$1" = 0 ] && [ $result = 0 ] || exit 10
 }
@@ -68,15 +77,14 @@ finish() {
 } >> $log 2>&1
 
 # Both now: a missing one is known in the first minute, before anything changes
+say "downloading install-finish and base.sh"
 fetch install-finish /usr/local/sbin 700 || stop "$problem"
 fetch base.sh /root 744 || stop "$problem"
 
 # The OS first, so everything is installed and configured on the current packages (a new kernel starts with the reboot).
 # The image is that of the last stage 1 update, so this takes longer the older the server's release is
 export IMAGE_OS="$(. /etc/os-release && echo "$PRETTY_NAME")"
-say "dnf upgrade, at most 20 minutes"
-limited 20 dnf upgrade -y
-say "dnf upgrade: $result"
+limited 20 "dnf upgrade" dnf upgrade -y
 # base.sh writes a WARN line if it failed: the install goes on with the packages there are
 export OS_UPDATE=$result
 # Cut off, it may have left packages installed in part, a kernel that doesn't boot for example: no base.sh, a new instance
@@ -88,11 +96,9 @@ elif [ "$result" -gt 128 ]; then
   stop "the update of the operating system (dnf upgrade) was cut off, killed (exit $result; by the system when the memory is full): $part"
 fi
 
-say "base.sh, at most 30 minutes"
-limited 30 /root/base.sh
+limited 30 base.sh /root/base.sh
 base_rc=$result
 rm -f /root/base.sh
-say "base.sh: $base_rc"
 
 # The admin's own script, if there is one. Not after a failed base.sh: the server is half made, the data are about to go
 # back, or another instance has the EFS. Its failure is reported, but doesn't fail the install
@@ -100,12 +106,10 @@ user_rc=""
 if [ "$base_rc" != 0 ]; then
   say "user-script.sh isn't run, if there is one: the install failed"
 elif fetch user-script.sh /root 744; then
-  say "user-script.sh, at most 10 minutes"
   # (a unit of its own, by whose name the install guard stops it: base.sh)
-  limited 10 systemd-run --scope --quiet --collect --unit=flashlight-user-script /root/user-script.sh
+  limited 10 user-script.sh systemd-run --scope --quiet --collect --unit=flashlight-user-script /root/user-script.sh
   user_rc=$result
   rm -f /root/user-script.sh
-  say "user-script.sh: $user_rc"
 elif [[ $problem == *"(404)"* ]]; then
   # (no such file. No such bucket has the same code, but two files have just come from it)
   say "no user-script.sh in the config bucket"

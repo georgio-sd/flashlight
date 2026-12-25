@@ -203,6 +203,8 @@ folder is frozen.
 - New server: when the installer couldn't be downloaded from the config bucket, a stack update waited for its whole
   timeout. It now fails at once, also without AlertEmail, and the server in service isn't touched. The email says why. The
   same goes for a stage 2 that is updated to 1.5 before stage 1.
+- New server: the EC2 console's system log ("Get system log") shows each step of the install and, if it fails, the reason,
+  without SSH.
 - New server: a file of the installer that is missing in the config bucket, or can't be read, is named in the event log or
   the email (before: `base.sh exit 127 at command ''`), in the first minute of the install.
 - Your own install script: when it couldn't be downloaded, the server was installed without it and nobody learned of it.

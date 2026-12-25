@@ -82,6 +82,9 @@ hostnamectl set-hostname $MAIL_DOMAIN
 flag=/mnt/mailserver/flag
 systemctl stop crond
 #
+# root's shell doesn't ask at every rm, mv and cp (the image's aliases)
+sed -i 's/^alias/#alias/' /root/.*hrc
+#
 # Disabling IPv6 (the VPC has no IPv6; the kernel parameter takes effect after the final reboot)
 grubby --update-kernel ALL --args ipv6.disable=1
 sed -i "s/^udp6\(.*\)/#udp6\1/; s/^tcp6\(.*\)/#tcp6\1/" /etc/netconfig
