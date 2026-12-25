@@ -953,6 +953,8 @@ efs_unit postfix
 echo 'tmpfs /mnt/mailserver/spool/postfix/pid tmpfs mode=0755,size=1m,_netdev 0 0' >> /etc/fstab
 sed -i 's|^RequiresMountsFor=.*|& /mnt/mailserver/spool/postfix/pid|' /etc/systemd/system/postfix.service.d/efs.conf
 systemctl daemon-reload
+# (missing after an incomplete restore from a copy of the EFS, for example: Postfix makes the queue's other folders itself)
+mkdir -p /mnt/mailserver/spool/postfix/pid
 mount /mnt/mailserver/spool/postfix/pid
 restart_unit postfix
 # its lookups go to the PostfixAdmin database; with the spam filter it also waits for Rspamd (and Rspamd for the
