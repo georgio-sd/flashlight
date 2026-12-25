@@ -6,10 +6,10 @@
 # installing its helpers or mounting EFS.
 #
 #   install-finish result BASE_RC [USER_RC [REASON]]   from install-start, after base.sh and user-script.sh. BASE_RC:
-#                                             base.sh's exit code, over-MINUTES (stopped by its limit), os-... (not run, dnf
-#                                             upgrade was cut off). USER_RC: the same of user-script.sh; empty if it wasn't run.
-#                                             REASON: why the install failed, if it isn't base.sh's code (from UserData,
-#                                             BASE_RC is "not-run" then).
+#                                             base.sh's exit code, or over-MINUTES (stopped by its limit). USER_RC: the same
+#                                             of user-script.sh, or no-download; empty if it wasn't run. REASON: why the
+#                                             install failed, if base.sh's code doesn't tell it (from UserData, BASE_RC is
+#                                             "not-run" then).
 #                                             Exit code: 0 after a good install (install-start then reboots), else 1
 #   install-finish ready                      from cron after the reboot (scheduled only after a good install)
 #   install-finish alert "subject" "text"     sends an alert email (for the other scripts)
@@ -404,6 +404,7 @@ case "$1" in
     efs_lost || case "$user_rc" in
       "" | 0) ;;
       over-*) event USER "user-script.sh was stopped, still running after ${user_rc#over-} minutes; the server goes on without the rest of it (details in the install log)" ;;
+      no-download) event USER "user-script.sh couldn't be downloaded from the config bucket, the server goes on without it (details in the install log)" ;;
       137) event USER "user-script.sh failed with code 137 (killed, by the system when the memory is full; details in the install log)" ;;
       *) event USER "user-script.sh failed with code $user_rc (details in the install log)" ;;
     esac
@@ -429,9 +430,6 @@ case "$1" in
       # a step that handles passwords runs untraced: its name instead (base.sh, secret_step)
       [ "$cmd" = secret_step ] && cmd="secret step: $(grep '^+ secret_step ' $log | tail -1 | cut -d' ' -f3-)"
       case "$base_rc" in
-        # install-start didn't run base.sh: dnf upgrade was cut off, and what it was installing may be there in part
-        os-over-*) failed "the update of the operating system (dnf upgrade) was stopped, still running after ${base_rc#os-over-} minutes: packages may be installed in part, so base.sh wasn't run" ;;
-        os-*) failed "the update of the operating system (dnf upgrade) was killed (exit ${base_rc#os-}, by the system when the memory is full): packages may be installed in part, so base.sh wasn't run" ;;
         # install-start stopped a hung install
         over-*) failed "base.sh still running after ${base_rc#over-} minutes, stopped at command '$cmd'" ;;
         # (124 also from a template up to 1.4: its limit of 60 minutes, or that of a command in base.sh)

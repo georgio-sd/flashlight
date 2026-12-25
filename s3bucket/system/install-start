@@ -40,10 +40,13 @@ limited() {
   if [ $result -ne 0 ] && [ $(($(cut -d. -f1 /proc/uptime) - began)) -ge $((max * 60)) ]; then result=over-$max; fi
 }
 
-# fetch FILE FOLDER MODE: a file from the config bucket, within a minute
+# fetch FILE FOLDER MODE: a file from the config bucket, within a minute. If it fails, problem says why
 fetch() {
-  timeout 1m aws s3 cp "s3://$BUCKET_CONFIG/$1" "$2/" >> $log 2>&1
-  chmod "$3" "$2/$1" >> $log 2>&1
+  local answer
+  answer=$(timeout 1m aws s3 cp "s3://$BUCKET_CONFIG/$1" "$2/" 2>&1 > /dev/null) && chmod "$3" "$2/$1" && return
+  answer=${answer//$'\n'/ }
+  problem="$1 can't be downloaded from the config bucket $BUCKET_CONFIG (${answer:-no answer within a minute})"
+  false
 }
 
 # finish BASE_RC [USER_RC]: install-finish decides. It ends with 0 after a good install, but up to 1.4 also after a failed
@@ -64,8 +67,9 @@ finish() {
   grubby --update-kernel ALL --args selinux=0
 } >> $log 2>&1
 
-fetch install-finish /usr/local/sbin 700
-[ -x /usr/local/sbin/install-finish ] || stop "install-finish can't be downloaded from the config bucket $BUCKET_CONFIG"
+# Both now: a missing one is known in the first minute, before anything changes
+fetch install-finish /usr/local/sbin 700 || stop "$problem"
+fetch base.sh /root 744 || stop "$problem"
 
 # The OS first, so everything is installed and configured on the current packages (a new kernel starts with the reboot).
 # The image is that of the last stage 1 update, so this takes longer the older the server's release is
@@ -76,15 +80,15 @@ say "dnf upgrade: $result"
 # base.sh writes a WARN line if it failed: the install goes on with the packages there are
 export OS_UPDATE=$result
 # Cut off, it may have left packages installed in part, a kernel that doesn't boot for example: no base.sh, a new instance
-# starts afresh. The AWS CLI may be among them, and install-finish needs it: a real request shows whether it still works
-if [[ $result == over-* ]] || [ "$result" -gt 128 ]; then
-  timeout 1m aws s3 ls "s3://$BUCKET_CONFIG/install-finish" >> $log 2>&1 ||
-    stop "the update of the operating system (dnf upgrade) was cut off, and the AWS CLI doesn't work any more"
-  finish "os-$result"
+# starts afresh. (The AWS CLI may be among them: UserData looks whether it still works)
+part="packages may be installed in part, so base.sh wasn't run"
+if [[ $result == over-* ]]; then
+  stop "the update of the operating system (dnf upgrade) was cut off after ${result#over-} minutes: $part"
+elif [ "$result" -gt 128 ]; then
+  stop "the update of the operating system (dnf upgrade) was cut off, killed (exit $result; by the system when the memory is full): $part"
 fi
 
 say "base.sh, at most 30 minutes"
-fetch base.sh /root 744
 limited 30 /root/base.sh
 base_rc=$result
 rm -f /root/base.sh
@@ -95,16 +99,19 @@ say "base.sh: $base_rc"
 user_rc=""
 if [ "$base_rc" != 0 ]; then
   say "user-script.sh isn't run, if there is one: the install failed"
-elif timeout 1m aws s3 ls "s3://$BUCKET_CONFIG/user-script.sh" >> $log 2>&1; then
+elif fetch user-script.sh /root 744; then
   say "user-script.sh, at most 10 minutes"
-  fetch user-script.sh /root 744
   # (a unit of its own, by whose name the install guard stops it: base.sh)
   limited 10 systemd-run --scope --quiet --collect --unit=flashlight-user-script /root/user-script.sh
   user_rc=$result
   rm -f /root/user-script.sh
   say "user-script.sh: $user_rc"
-else
+elif [[ $problem == *"(404)"* ]]; then
+  # (no such file. No such bucket has the same code, but two files have just come from it)
   say "no user-script.sh in the config bucket"
+else
+  say "$problem"
+  user_rc=no-download
 fi
 
 finish "$base_rc" "$user_rc"

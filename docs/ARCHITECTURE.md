@@ -88,8 +88,8 @@ associations, SNS subscriptions), short-lived Spot requests, and the network obj
    temporary errors and `dnf` leave slow mirrors (`minrate=100k`), installs the AWS CLI, downloads `install-start` from
    the config bucket to `/root`, runs it and deletes it. It also reports the failure when nothing else can (see
    [When an install fails](#when-an-install-fails)).
-2. **`install-start`** is the course of the install. It turns SELinux off, downloads `install-finish` (so it is known
-   within a minute or two whether an install that fails can be reported), updates the operating system (`dnf upgrade`) and
+2. **`install-start`** is the course of the install. It turns SELinux off, downloads `install-finish` and `base.sh` (a
+   missing one stops the install in the first minute), updates the operating system (`dnf upgrade`) and
    runs `base.sh`, `user-script.sh` and `install-finish result` (below), each step with a time limit. A failed
    `dnf upgrade` doesn't stop the install, `base.sh` writes a `WARN` line. One that was cut off, by its limit or because
    the memory was full, may leave packages installed in part, so `base.sh` isn't run and the install fails.
@@ -140,7 +140,8 @@ associations, SNS subscriptions), short-lived Spot requests, and the network obj
    - records the versions of the packages that work with the data, and writes the list of its services for the
      helper scripts.
 4. **`user-script.sh`**, if the admin put one into the config bucket, runs next, but not after a failed `base.sh`. It is
-   stopped after 10 minutes. Its failure is reported (`USER` line) but doesn't fail the install.
+   stopped after 10 minutes. Its failure is reported (`USER` line) but doesn't fail the install, and so is one that is
+   there but can't be downloaded.
 5. **`install-finish result`** decides: on success it writes the EFS `flag` (the first install is done) and
    schedules a check for after the reboot; on failure, see below. After a good install the instance reboots, into
    the new kernel if the update brought one. A failed install doesn't reboot, so the services configured before
@@ -336,7 +337,7 @@ exist only while the step runs, and not by process numbers.
 | ALERT | A mailbox that may be compromised |
 | CHECK, ERROR | The weekly Spot price check: its decision with the prices, or why it couldn't compare |
 | WARN | Something works with less than planned or needs a look: swap made smaller, EPEL not pinned to the AlmaLinux minor release, ClamAV of the next EPEL branch kept out (it needs other packages), oletools not installed, the storage statistics database not set up or the nightly statistics had errors, an alert email not sent or an AlertEmail address not confirmed, the spam filter's data over 85% of Valkey's memory cap, a second SPF record of a domain deleted, a web application newer than the release's kept |
-| USER | The admin's user-script.sh failed, or was stopped after 10 minutes |
+| USER | The admin's user-script.sh failed, was stopped after 10 minutes, or couldn't be downloaded |
 
 The file isn't rotated: a server in normal use adds about 30 KB a month.
 
