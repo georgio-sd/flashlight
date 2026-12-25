@@ -670,7 +670,7 @@ Resources:
             command -v aws > /dev/null || give_up "the AWS CLI couldn't be installed"
             say "downloading install-start from the config bucket $BUCKET_CONFIG"
             timeout 1m aws s3 cp s3://$BUCKET_CONFIG/install-start /root/ || give_up "install-start can't be downloaded from the config \
-            bucket $BUCKET_CONFIG. If stage 2 has just been updated to Flashlight $FLASHLIGHT_TEMPLATE, was stage 1 updated to it first?"
+            bucket $BUCKET_CONFIG. If stage 2 has just been updated to Flashlight $FLASHLIGHT_TEMPLATE, stage 1 must be updated to it first"
             say "install-start: started"
             bash /root/install-start
             rc=$?
