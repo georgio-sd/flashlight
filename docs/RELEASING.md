@@ -362,7 +362,8 @@ The release fixes what was done on `develop` and builds the bridge from the prev
     - the previous release's stage 2 template with the new installer files (a server between the stage 1 and the stage 2
       update that is replaced): READY, with the `WARN` line about the template;
     - the system log of each new instance (EC2 console): it shows how far the install got, and no password or key. And
-      `journalctl -b -1 | grep avc` has no refusals of SELinux from before `install-start` turned it off;
+      `grep permissive=0 /var/log/audit/audit.log` finds no refusals of SELinux from before `install-start` turned it off
+      (the journal of the first boot is gone after the reboot);
     - an update during which `user-script.sh` of the new instance sleeps for some minutes, and the old instance is
       terminated by hand meanwhile: its group's new instance takes the EFS, the install guard of the first one stops the
       script and MariaDB, that instance isn't rebooted, and the stack gets its FAILURE;
