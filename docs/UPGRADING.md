@@ -259,11 +259,18 @@ An unfinished upgrade from 1.0 is a case of its own. The data would go back to 1
 upgrade those:
 
 ```
-FAILED   the upgrade from Flashlight 1.0 to 1.4 isn't finished (backup/upgrade-1.0-1.4-20270301-021044), and this release can't upgrade the data of 1.0 any more: finish it with 1.4 first (install 1.4 again), then update to 1.5 (docs/UPGRADING.md). Nothing changed
+FAILED   the upgrade from Flashlight 1.0 to 1.4 isn't finished (backup/upgrade-1.0-1.4-20270301-021044), and this release can't upgrade the data of 1.0 any more: finish it with 1.4 first (both stacks, with the templates of 1.4), then update to 1.5. Nothing changed. What to do: ...
 ```
 
-Run step 3 with the templates of 1.4. Its install brings the data back and upgrades them afresh. After its `READY`,
-upgrade to the newer release.
+First look in the event log for a `READY` line of the instance that wrote the `UPGRADE` lines of that upgrade.
+
+- **There is one:** the upgrade was finished, only its mark stayed, and the server has worked on the data since. Remove
+  the mark as above and run step 3 again. Don't go back to 1.4: that would bring back the data of 1.0.
+- **There is none:** 1.4 has to finish the upgrade. Step 3 alone isn't enough for that: step 2 has put the installer of
+  the newer release into the config bucket, and the template of 1.4 would run it and stop at the same message. Repeat
+  steps 2 and 3 with the templates of 1.4. If a server is in service, repeat all three steps with them, beginning with
+  maintenance mode. The install of 1.4 brings the data back to 1.0 and upgrades them afresh. After its `READY`, do the
+  usual upgrade to the newer release, all three steps.
 
 ### If the upgrade backup isn't whole
 

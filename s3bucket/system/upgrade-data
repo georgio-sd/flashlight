@@ -404,7 +404,7 @@ case "$1" in
       exit 1
     fi
     if [[ " $releases " != *" $(origin $pending) "* ]]; then
-      instance-log FAILED "the upgrade from Flashlight $(origin $pending) to $(target $pending) isn't finished ($pending), and this release can't upgrade the data of $(origin $pending) any more: finish it with $bridge first (install $bridge again), then update to $this_release (docs/UPGRADING.md). Nothing changed"
+      instance-log FAILED "the upgrade from Flashlight $(origin $pending) to $(target $pending) isn't finished ($pending), and this release can't upgrade the data of $(origin $pending) any more: finish it with $bridge first (both stacks, with the templates of $bridge), then update to $this_release. Nothing changed. What to do: docs/UPGRADING.md, \"If an old upgrade was left open\""
       exit 1
     fi
     if ! bad=$(whole $efs/$pending); then
