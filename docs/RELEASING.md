@@ -206,8 +206,8 @@ in backup/". How to test a migration: checklist, step 12.
 Released versions are on `main`; the next version is worked on in the `develop` branch. As soon as work on `X.Y`
 starts, the code names `X.Y` everywhere, so a stand installed from `develop` is an `X.Y` server:
 
-1. In `s3bucket/system/upgrade-data`, set `this_release=X.Y` and append `X.Y` to `releases` (oldest first, every
-   release listed). The flag file on EFS and the `versions` file take the number from there.
+1. In `s3bucket/system/upgrade-data`, set `this_release=X.Y` and append `X.Y` to `releases` (oldest first,
+   from the oldest one whose data can still be upgraded; older data are refused, with the advice to go through `bridge`). The flag file on EFS and the `versions` file take the number from there.
 2. In `1-dns-preset.yaml`, point `BaseUrl` under `Mappings` to `.../vX.Y` (the one place it is set; DnsPreset
    gets it too, so an upgrade also takes the newest server image). In `2-deployment.yaml`, set
    `FLASHLIGHT_TEMPLATE=X.Y` in UserData: it makes a stage 2 update to `X.Y` replace the instance even when nothing

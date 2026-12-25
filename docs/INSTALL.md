@@ -690,6 +690,10 @@ upgrades and replacements keep it as it is.
 | Refusing Junk to addresses that forward outside | `/mnt/mailserver/etc/rspamd/forwarding.conf` (see [The spam filter](#the-spam-filter)) |
 | Webmail's network access | `/mnt/mailserver/etc/nftables/webmail.nft` (see the example below) |
 
+Your own lookup tables for Postfix (for `header_checks`, for example) go next to `main.local.cf`, into
+`/mnt/mailserver/etc/postfix/`, and stay there. Use the types `regexp:` or `texthash:`, which are plain text files: the
+databases of `lmdb:` may not be on a network file system. After changing one, run `sudo systemctl reload postfix`.
+
 In Postfix, a setting of yours replaces Flashlight's as a whole. If you set `transport_maps`, for a mail relay for
 example, keep Flashlight's part in it: `inline:{answers@calendar.invalid=flashlight-calendar:}`. It marks the answers
 to invitations that users give in Outlook in their own calendar. Without it only that stops working; mail doesn't.

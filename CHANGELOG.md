@@ -50,8 +50,16 @@ folder is frozen.
 - libphonenumber 9.0.46 (the rules for phone numbers in the webmail's settings): new number ranges in Austria,
   Brazil, Germany, Iran, Norway, Pakistan, Taiwan, Turkey and some smaller countries.
 
+- **Upgrades from 1.0 go through 1.4.** The new server refuses the data of 1.0, before it takes the running server's place:
+  update to 1.4 first, then to 1.5. From 1.1 and later, upgrade straight to 1.5.
+
 ### Fixed
 
+- Postfix: files of your own in `/mnt/mailserver/etc/postfix/`, tables for `header_checks` or `transport_maps` for example,
+  were deleted at every install; only `main.local.cf` stayed. They stay now. Which table types to use: docs/INSTALL.md,
+  "Customizing the server".
+- Your own cron jobs that call one of Flashlight's scripts (`db-backup` at another time, for example) were deleted from the
+  crontab at every install.
 - Calendar: an answer to a meeting given on an Android phone (DAVx⁵) was lost without a word when another
   attendee had answered since the phone's last sync: the phone showed the answer, then took it back. The server
   now takes such an answer, and keeps the other attendees' answers.

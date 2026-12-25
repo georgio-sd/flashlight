@@ -617,7 +617,7 @@ ln -s /mnt/mailserver/root/credentials /root/credentials
 # root-only folders and files stay root-only (checked at every boot)
 chmod 700 /mnt/mailserver/root /mnt/mailserver/backup
 chmod 600 /mnt/mailserver/root/credentials
-# secrets our config files need, so any release can rebuild them (built once on installs made before the file existed)
+# secrets our config files need, so any release can rebuild them
 /usr/local/sbin/secrets init
 #
 # Starting MariaDB. The data live on EFS; the package's config stays on the instance (/etc/my.cnf.d), with
@@ -639,8 +639,6 @@ custom_file /mnt/mailserver/etc/mariadb/custom.cnf \
   "# here win; Flashlight upgrades never change this file. Restart MariaDB after editing it. Example:" \
   "#   [mysqld]" "#   max_connections = 200"
 ln -sf /mnt/mailserver/etc/mariadb/custom.cnf /etc/my.cnf.d/zz-custom.cnf
-# v1.0 kept the whole config folder on EFS; the package's own files are used now
-rm -rf /mnt/mailserver/etc/my.cnf.d
 efs_unit mariadb
 # (variables the package's unit uses without setting them; reported at every start)
 unit_env mariadb "MYSQLD_OPTS= _WSREP_NEW_CLUSTER="
@@ -884,9 +882,8 @@ crontab=/mnt/mailserver/etc/crontab
   echo '# Flashlight end'
 } > /usr/local/etc/flashlight-crontab
 {
-  # everything outside our block, without our jobs from the time before the block existed
-  awk '/^# Flashlight begin/ {skip=1} !skip {print} /^# Flashlight end/ {skip=0}' $crontab |
-    grep -vE 'cron-boot-runner|/mnt/mailserver/automation/(db-backup|mailbox-cleanup|spotprices\.py|rebuild-check)' || true
+  # everything outside our block
+  awk '/^# Flashlight begin/ {skip=1} !skip {print} /^# Flashlight end/ {skip=0}' $crontab
   cat /usr/local/etc/flashlight-crontab
 } > $crontab.new
 mv $crontab.new $crontab
@@ -934,9 +931,8 @@ awk '/^[[:space:]]*(#|$)/ {next} /^[[:space:]]/ {setting = setting " " $0; next}
     postconf -e "$setting" || echo "main.local.cf: postconf rejected: $setting"
   done
 # DKIM keys and OpenDKIM's config stay on EFS in /mnt/mailserver/etc/postfix/dkim (see the DKIM part below),
-# used by that path everywhere: a link to it in /etc/postfix makes Postfix warn about the link's permissions
-# v1.0 kept all of /etc/postfix on EFS: only the DKIM folder and the admin's file stay there now
-find /mnt/mailserver/etc/postfix -mindepth 1 -maxdepth 1 ! -name dkim ! -name main.local.cf -exec rm -rf {} +
+# used by that path everywhere: a link to it in /etc/postfix makes Postfix warn about the link's permissions.
+# Whatever else is in /mnt/mailserver/etc/postfix is the admin's: tables that main.local.cf names (INSTALL.md)
 # the mail queue lives on EFS
 if [ ! -f $flag ]; then
   mv /var/spool/postfix /mnt/mailserver/spool
@@ -954,7 +950,7 @@ systemctl enable postfix
 #
 # Configuring dovecot. Our dovecot.conf and dovecot-mysql.conf come from the release at every boot (the package's
 # own config isn't used); the admin's own settings live on EFS in custom.conf, included at the end of ours.
-# (/etc/dovecot is the package's folder, or a link to EFS on a v1.0 install: replace it, don't write through it)
+# (the package's folder goes, with its config: only our files are to be in there)
 rm -rf /etc/dovecot
 mkdir /etc/dovecot
 put dovecot.conf /etc/dovecot
@@ -1047,8 +1043,6 @@ set -x
 # the lookup file holds the database password: root and Dovecot only
 chown root:dovecot /etc/dovecot/dovecot-mysql.conf
 chmod 640 /etc/dovecot/dovecot-mysql.conf
-# v1.0 kept our two files on EFS; they are rewritten on the instance now
-rm -f /mnt/mailserver/etc/dovecot/dovecot.conf /mnt/mailserver/etc/dovecot/dovecot-mysql.conf
 custom_file /mnt/mailserver/etc/dovecot/custom.conf \
   "# Your Dovecot settings. Flashlight's /etc/dovecot/dovecot.conf includes this file at its end, so the values" \
   "# set here win; Flashlight upgrades never change this file. Reload Dovecot after editing (systemctl reload" \
@@ -1293,8 +1287,6 @@ fi
 # always matches the installed Apache. Our sites (sites.conf) come from the release at every boot; the admin's
 # own settings live on EFS in custom.conf (global, read after ours) and custom-mail.conf / custom-admin.conf
 # (included inside our webmail and administration sites).
-# (a v1.0 install has a link to EFS here: replace it, don't write through it)
-rm -f /etc/httpd/conf.d/sites.conf
 put sites.conf /etc/httpd/conf.d/sites.conf
 sed -i "s/{AdminEmail}/$ADMIN_EMAIL/g; s/{AdminDomain}/$ADMIN_DOMAIN/g; s/{MailDomain}/$MAIL_DOMAIN/g" \
   /etc/httpd/conf.d/sites.conf
@@ -1346,8 +1338,6 @@ custom_file /mnt/mailserver/etc/httpd/custom-admin.conf \
   "#   <Location \"/\">" "#     <RequireAll>" "#       Require valid-user" "#       Require ip 203.0.113.0/24" \
   "#     </RequireAll>" "#   </Location>"
 ln -sf /mnt/mailserver/etc/httpd/custom.conf /etc/httpd/conf.d/zz-custom.conf
-# v1.0 kept our sites.conf on EFS; it is rewritten on the instance now
-rm -f /mnt/mailserver/etc/httpd/sites.conf
 # the package's httpd.conf needs its DocumentRoot to exist (/var/www is on EFS); nothing is served from it
 mkdir -p /var/www/html
 # the package loads every load balancer method (00-proxy.conf), but no balancer is used here (only proxy_fcgi to
@@ -1847,8 +1837,6 @@ fi
 # Our jails (jail.local) come from the release at every boot; the admin's own settings live on EFS in custom.local,
 # which fail2ban reads after ours (so they win) and upgrades never touch.
 if [ "$FAIL2BAN" = 'ENABLED' ]; then
-  # (a v1.0 install has a link to EFS here: replace it, don't write through it)
-  rm -f /etc/fail2ban/jail.local
   put jail.local /etc/fail2ban/jail.local
   # the filter of the calendar's jail (dav-auth): the CalDAV server's own log of failed sign-ins
   put flashlight-dav.conf /etc/fail2ban/filter.d/flashlight-dav.conf
@@ -1858,8 +1846,6 @@ if [ "$FAIL2BAN" = 'ENABLED' ]; then
     put custom.local /mnt/mailserver/etc/fail2ban/custom.local
   fi
   ln -sf /mnt/mailserver/etc/fail2ban/custom.local /etc/fail2ban/jail.d/custom.local
-  # v1.0 kept our jail.local on EFS; it is rewritten on the instance now
-  rm -f /mnt/mailserver/etc/fail2ban/jail.local
   # a reminder for the admin, next to the credentials
   printf 'To unban an IP address banned by fail2ban:\n   fail2ban-client unban <IP>\n' > /mnt/mailserver/root/unbanip
   # the webmail jail needs its log file to exist before Roundcube's first error

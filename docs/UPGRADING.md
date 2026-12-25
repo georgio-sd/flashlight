@@ -2,8 +2,9 @@
 # Upgrading Flashlight
 
 This guide is for the person who runs a Flashlight mail server and wants to move it to a newer Flashlight
-release. It applies to servers installed with Flashlight 1.0 or later. Servers installed with 0.5 or older
-can't be upgraded this way; they are moved to 1.0 by hand.
+release. It applies to servers at Flashlight 1.1 or later. From 1.0, upgrade to 1.4 first (its installer files stay
+published), then to the newer release: since 1.5 a new server refuses the data of 1.0, before it takes the running
+server's place. Servers installed with 0.5 or older can't be upgraded this way; they are moved by hand.
 
 ## What an upgrade changes
 
@@ -92,9 +93,8 @@ A successful upgrade shows lines like these:
 
 ```
 BOOT     new Spot instance, installing
-UPGRADE  data 1.0 -> 1.1, backup in backup/upgrade-1.0-1.1-20270301-021044
-UPGRADE  step 1.0-1.1 done
-UPGRADE  data now at 1.1
+UPGRADE  data 1.4 -> 1.5, backup in backup/upgrade-1.4-1.5-20270301-021044
+UPGRADE  data now at 1.5
 REBOOT   rebooting
 READY    installed and rebooted, services up
 ```
@@ -113,19 +113,19 @@ The new instance mounts EFS and compares the release of the data with its own re
   `www`, `root`, `automation` and `rspamd` folders on EFS (not the temporary files and logs of the web
   applications). Mail itself is never changed by an upgrade and is not in this backup. The instance records its own
   release for the data at once, so that no older release touches them from now on, and runs the data changes of the
-  releases in between, one release after another (most releases have none). If any of them fails, it restores the
+  releases in between, one release after another (a `step` line each; most releases have none). If any of them fails, it restores the
   whole backup, writes a `FAILED` line to the event log and stops. The backup stays in
   `/mnt/mailserver/backup/upgrade-<from>-<to>-<date>` for 90 days.
-- **Newer data** (an older release installed over data of a newer one): it stops before changing anything and
-  writes a `FAILED` line.
+- **Newer data** (an older release installed over data of a newer one), or data of 1.0: it stops before changing
+  anything and writes a `FAILED` line.
 
 The upgrade is finished only when the new instance is ready (`READY`). If the install fails at any later step,
 or the services don't come up after its reboot, the instance restores the same backup before it reports the
 failure, and the event log shows:
 
 ```
-UPGRADE  the install failed: the data go back to Flashlight 1.0 from backup/upgrade-1.0-1.1-20270301-021044
-UPGRADE  data back at Flashlight 1.0, as before the upgrade, in 290 s (this install's state kept in backup/upgrade-1.0-1.1-20270301-021044/failed)
+UPGRADE  the install failed: the data go back to Flashlight 1.4 from backup/upgrade-1.4-1.5-20270301-021044
+UPGRADE  data back at Flashlight 1.4, as before the upgrade, in 290 s (this install's state kept in backup/upgrade-1.4-1.5-20270301-021044/failed)
 FAILED   base.sh exit 1 at command '...'; install log: ...
 ```
 

@@ -14,8 +14,9 @@
 #   upgrade_pending=   only while an upgrade isn't finished (from "run" until the install is READY): its backup,
 #                 the way back to the release before it
 #
-#   upgrade-data check      right after EFS is mounted, before anything changes: stop if the data belong to a
-#                           newer release (old code must not touch them); create the file if it is missing
+#   upgrade-data check      right after EFS is mounted, before anything changes, and again before the takeover: stop
+#                           if the data belong to a newer release (old code must not touch them), or to one that
+#                           this release can't upgrade any more; create the file on an empty EFS
 #   upgrade-data run        once MariaDB runs: if the data are older, back up everything an upgrade may change, then
 #                           bring them to this release step by step. A step listed in "migrations" runs its script
 #                           (upgrade-X-Y.sh from the config bucket; s3bucket/migrations/ in the repository); the
@@ -54,7 +55,9 @@
 # can skip releases: all steps from the data's release up to this one run in a row.
 #
 this_release=1.5
-releases="1.0 1.1 1.2 1.3 1.4 1.5"
+releases="1.1 1.2 1.3 1.4 1.5"
+# Data older than the first of them are refused (check): bridge is the last release that upgrades those
+bridge=1.4
 # the steps that have a migration script, e.g. "1.1-1.2 1.4-1.5"
 migrations="1.1-1.2"
 #
@@ -364,22 +367,26 @@ case "$1" in
     done
     instance-log UPGRADE "$name now at $package" ;;
   check)
+    # (flag: a first install has been finished here. Only Flashlight 1.0 had no versions file)
+    if [ ! -f $file ] && [ ! -f $efs/flag ]; then echo "flashlight=$this_release" > $file; fi
     if [ ! -f $file ]; then
-      if [ -f $efs/flag ]; then
-        # installed by v1.0 before this file existed (the only release without it)
-        printf '%s\n' flashlight=1.0 roundcube=roundcubemail-1.7.6-complete.tar.gz \
-          larry=roundcube-larry-03ccd35.tar.gz postfixadmin=postfixadmin-v4.0.6-php74.tar.gz \
-          phpmyadmin=phpMyAdmin-5.2.3-all-languages.tar.gz > $file
-      else
-        echo "flashlight=$this_release" > $file
-      fi
+      instance-log FAILED "the data on EFS have no ${file#$efs/} file, so they belong to Flashlight 1.0, which this release can't upgrade any more: update to $bridge first, then to $this_release (docs/UPGRADING.md). Nothing changed. (If the file was lost: restore it from a copy of the EFS)"
+      exit 1
     fi
     data=$(get flashlight)
+    if [ -z "$data" ]; then
+      instance-log FAILED "${file#$efs/} can't be read, so it isn't known which release the data on EFS belong to: nothing changed"
+      exit 1
+    fi
     if newer "$data" "$this_release"; then
       msg="the data on EFS belong to Flashlight $data, newer than this installer ($this_release): nothing changed"
       pending=$(get upgrade_pending)
       [ -n "$pending" ] && msg="$msg. The upgrade to $data didn't finish, its backup is $pending (docs/UPGRADING.md)"
       instance-log FAILED "$msg"
+      exit 1
+    fi
+    if [[ " $releases " != *" $data "* ]]; then
+      instance-log FAILED "the data on EFS belong to Flashlight $data, which this release can't upgrade any more: update to $bridge first, then to $this_release (docs/UPGRADING.md). Nothing changed"
       exit 1
     fi ;;
   run)
