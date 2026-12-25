@@ -49,6 +49,10 @@ itself during the upgrade and then records its own release for the data (see [Wh
    and retry for several days, so incoming mail arrives after the upgrade. Webmail and IMAP are unavailable
    during this time.
 
+   (A stage 2 update that only changes settings, without maintenance mode, is much shorter: about 2 minutes without mail.
+   The new server gets its packages and files while the old one works, so a failure or a hang there doesn't stop mail at
+   all. If it fails after it has taken over, the old one is back after up to 40 minutes.)
+
 ## Upgrade steps
 
 Run the three stack updates in this order, in the CloudFormation console, choosing **Replace current
@@ -217,8 +221,9 @@ A new instance that is gone or hangs without a word is given up after 100 minute
 CloudFormation console (the stage 2 stack, Stack actions, Cancel update stack). CloudFormation then deletes the new
 instance at once, and the data are **not** brought back. What that means depends on how far it got:
 
-- **It hadn't taken the EFS over yet** (the event log has no `BOOT` line from it): nothing has changed, cancelling is
-  safe. A server that was in service goes on as before.
+- **It hadn't taken the EFS over yet** (the event log has no `BOOT` line from it; that line comes only when all its
+  packages are installed, after 4 to 8 minutes): nothing has changed, cancelling is safe. A server that was in service
+  goes on as before.
 - **It had taken the EFS over:** the upgrade of the data may be left open. Run step 3 again: the new install brings the
   data back first and upgrades them afresh.
 

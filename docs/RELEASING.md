@@ -367,6 +367,13 @@ The release fixes what was done on `develop` and builds the bridge from the prev
       script and MariaDB, that instance isn't rebooted, and the stack gets its FAILURE;
     - a replacement whose `base.sh` fails after MariaDB has started: with another instance's flag on the EFS during the
       5-minute pause, the guard stops MariaDB and no new instance is asked for;
+    - a change of settings on a server in service, with the ports 587 and 993 asked from outside every second (the
+      greeting counts, not the open port): how long mail was down. INSTALL.md, UPGRADING.md and ARCHITECTURE.md say
+      about 2 minutes;
+    - during that change, once the new server has written its flag and before the old one's `STOP` line: the lock of the
+      old MariaDB on `mysql/aria_log_control` is seen from the new server (`base.sh`, `databases_free`);
+    - an update whose new server can't install a package (a wrong name in the bucket's `base.sh`): the server in service
+      takes mail all the time, and there is no `BOOT` line;
     - the SUCCESS signal sent a second time by hand with the same instance ID while the update still runs, and what
       AWS answers;
     - an instance of the old group replaced during an update (terminate it by hand): CloudTrail has no `SignalResource`

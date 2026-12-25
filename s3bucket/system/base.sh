@@ -130,6 +130,14 @@ get_files() {
 # job of the previous server is just running from the EFS)
 put() { install -m 644 $FLASHLIGHT_FILES/$1 $2; }
 #
+# later EVENT TEXT: a line for the event log from the time before this instance has the EFS (see "Taking the EFS over"):
+# it is written with the BOOT line
+later() { printf '%s\t%s\n' "$1" "$2" >> /root/events-later; }
+#
+# ---------------------------------------------------------------------------------------------------------------------
+# The preparation. A server that is in service must not notice it: nothing of it is changed here, and nothing on the EFS.
+# Whatever comes from outside (packages, files of the config bucket) belongs in this part
+#
 # Setting up system settings
 timedatectl set-timezone $TIMEZONE
 hostnamectl set-hostname $MAIL_DOMAIN
@@ -205,23 +213,11 @@ for tool in imds instance-log instance-shutdown-log upgrade-data secrets; do
   chmod 755 /usr/local/sbin/$tool
 done
 #
-# Data from a newer Flashlight release must not be touched by this one: stop before taking over anything
-# (the Elastic IP and the EFS flag below), so the instance that runs now doesn't even notice
+# Data from a newer Flashlight release must not be touched by this one: stop at once, so the instance that runs now
+# doesn't even notice (asked again before the takeover)
 /usr/local/sbin/upgrade-data check
 #
-# Setting up ElasticIP
-instid=$(imds instance-id)
-# right after boot the instance's network interface may not be visible to the Elastic IP service yet
-# (InvalidNetworkInterfaceID.NotFound, which the AWS CLI doesn't retry): try every 10 seconds for up to 3 minutes
-for try in $(seq 18); do
-  aws ec2 associate-address --instance-id $instid --allocation-id $EIP_ID --region $AWS_REGION && break
-  [ $try -lt 18 ] || exit 1
-  sleep 10
-done
-# kept for services-shutdown, which takes the address back if a newer instance fails and is terminated
-echo "$EIP_ID" > /usr/local/etc/eip-allocation-id
-#
-# Creating directories and the users that own files on EFS.
+# The users that own files on EFS, before the packages.
 # Their IDs are fixed: EFS keeps file owners as numbers, which every instance of every release must map to the same
 # users (an instance of another release resumes on the same EFS after a failed upgrade). Packages and the image take
 # system IDs one after another from 999 down, so their numbers move whenever a package or the image adds a user;
@@ -231,24 +227,6 @@ echo "$EIP_ID" > /usr/local/etc/eip-allocation-id
 # installed from scratch. mysql, postfix, apache and dovecot have the distribution's own fixed IDs (27, 89, 48, 97).
 # The packages' users are made as the packages define them; the packages then keep them (systemd-sysusers and
 # rspamd's useradd skip a user that exists).
-# Writing this instance's EFS flag makes the instance that runs now stop its services (double-inst-prot).
-rm -f /mnt/mailserver/flag-ec2id-*
-printf "Do not delete this file" > /mnt/mailserver/flag-ec2id-$instid
-# (install-finish and upgrade-data rollback: this instance wrote its flag, so a missing one means another instance
-# took the EFS over)
-touch /usr/local/etc/efs-flag-written
-# The Elastic IP again: an instance that was just coming back (services-shutdown) may have taken it after us, before it
-# could see the flag. (install-finish: a failure is only reported)
-/usr/local/sbin/install-finish address || true
-#
-# Install guard (install-finish guard). From now on another instance may take the EFS over, its flag then replaces this
-# one's: an Auto Scaling replacement started during a stack update, for example. Two installs on one EFS break each
-# other (two MariaDB servers on one database), so what this one runs is stopped at once: base.sh or user-script.sh,
-# and the services that write to the EFS. install-finish then sees the lost flag and changes nothing more on EFS. The
-# guard has a unit of its own and lives until the reboot (then double-inst-prot watches), so also on an instance whose
-# install failed: MariaDB may still run there when a stack update installs the next one.
-systemd-run --quiet --collect --unit=flashlight-guard /usr/local/sbin/install-finish guard $instid ||
-  /usr/local/sbin/instance-log WARN "the install guard couldn't be started: if another instance takes the EFS over before this one is READY, this install won't stop"
 # vmail: all mailboxes
 groupadd -g 5000 vmail
 useradd -M -d /mnt/mailserver/mail -g 5000 -u 5000 -s /sbin/nologin vmail
@@ -270,44 +248,6 @@ useradd -M -d /var/lib/rspamd -g 5005 -u 5005 -s /bin/false -c 'Rspamd user' _rs
 # clamupdate: ClamAV's signatures (/mnt/mailserver/clamav; the package adds it to virusgroup)
 groupadd -g 5006 clamupdate
 useradd -M -d /var/lib/clamav -g 5006 -u 5006 -s /sbin/nologin -c 'Clamav database update user' clamupdate
-if [ ! -f $flag ]; then
-  mkdir /mnt/mailserver/root /mnt/mailserver/automation /mnt/mailserver/log /mnt/mailserver/backup
-  mkdir /mnt/mailserver/www /mnt/mailserver/etc /mnt/mailserver/mail
-  mkdir /mnt/mailserver/mail/shared-folders /mnt/mailserver/mail/sieve /mnt/mailserver/spool
-  chmod 700 /mnt/mailserver/backup
-  chown -R vmail: /mnt/mailserver/mail
-fi
-/usr/local/sbin/instance-log BOOT "new $INSTANCE_LIFECYCLE instance, installing"
-# The stage 2 template and the installer files of the config bucket (from stage 1) should be of the same release:
-# after a stage 1 update to a new release, an instance started by the old stage 2 template (a Spot replacement, for
-# example) runs the new installer with the old template's install commands and parameters. Only a warning: the
-# install goes on, and usually works. (FLASHLIGHT_TEMPLATE is empty in templates older than 1.3.)
-installer_release=$(/usr/local/sbin/upgrade-data release)
-if [ "$FLASHLIGHT_TEMPLATE" != "$installer_release" ]; then
-  /usr/local/sbin/instance-log WARN "the stage 2 template is of Flashlight ${FLASHLIGHT_TEMPLATE:-older than 1.3}, the installer files in the config bucket of $installer_release: update stage 2 to $installer_release (docs/UPGRADING.md)"
-fi
-# The OS update (install-start, dnf upgrade) can fail, when no package mirror answers for example: the install goes on, and
-# without this line nobody would learn of it. (OS_UPDATE is empty with a template up to 1.4)
-if [ "${OS_UPDATE:-0}" != 0 ]; then
-  /usr/local/sbin/instance-log WARN "the update of the operating system failed (dnf upgrade, exit $OS_UPDATE), the install goes on: some packages stay as old as the server image until the next rebuild (details in the install log)"
-fi
-# image of this instance and its OS before and after the OS update (information only)
-/usr/local/sbin/upgrade-data set image "$(imds ami-id) ${IMAGE_OS:-unknown OS}"
-/usr/local/sbin/upgrade-data set os "$(. /etc/os-release && echo "$PRETTY_NAME")"
-# SHUTDOWN / REBOOT lines when the instance goes down (started now, so the install's own reboot is logged too)
-put shutdown-log.service /etc/systemd/system
-systemctl daemon-reload
-systemctl enable --now shutdown-log
-#
-# upload/ in the config bucket: the admin's place for files from the server to keep (aws s3 cp FILE
-# s3://$BUCKET_CONFIG/upload/). Besides install-logs/, it is the only place in the bucket the server can write to.
-# An empty file there reminds the admin of it. (Files in the bucket also stop the stage 1 stack deletion until
-# the bucket is emptied by hand, so nothing there is lost by accident.)
-marker=upload/the-mail-server-can-write-to-this-folder
-aws s3api head-object --bucket $BUCKET_CONFIG --key $marker > /dev/null 2>&1 ||
-  aws s3api put-object --bucket $BUCKET_CONFIG --key $marker > /dev/null ||
-  echo "base.sh: could not create s3://$BUCKET_CONFIG/$marker"
-#
 # Installing the base set of packages (AlmaLinux AppStream/BaseOS + EPEL)
 dnf install -y epel-release
 # EPEL builds for the newest RHEL minor release, and AlmaLinux can be a minor release behind it: the newest
@@ -320,7 +260,7 @@ os_major=${os_version%.*}
 os_minor=${os_version#*.}
 sed -i -E "s/(repo=epel(-debug|-source)?-)\\\$releasever[^&]*&/\1\$releasever.$os_minor\&/" /etc/yum.repos.d/epel.repo
 grep -q "repo=epel-\$releasever.$os_minor&" /etc/yum.repos.d/epel.repo ||
-  /usr/local/sbin/instance-log WARN "EPEL isn't pinned to AlmaLinux $os_version (epel.repo changed): its newest packages may need a newer OS"
+  later WARN "EPEL isn't pinned to AlmaLinux $os_version (epel.repo changed): its newest packages may need a newer OS"
 # Postfix 3.8.5-11 leaves its queue folder to its tmpfiles rules, which run only at the end of the install, after
 # its own install script has looked for the folder ("fatal: chdir(/var/spool/postfix)" in the mail log otherwise)
 mkdir -p /var/spool/postfix
@@ -328,6 +268,61 @@ dnf install -y php php-cli php-fpm php-mysqlnd php-mbstring php-intl php-xml php
   httpd httpd-tools mod_ssl mariadb mariadb-server \
   postfix postfix-mysql dovecot dovecot-mysql dovecot-pigeonhole \
   opendkim opendkim-tools certbot python3-certbot-dns-route53 pwgen python3-boto3 bind-utils mc nftables
+#
+# The packages of the stack's options come here too, not with their settings below: all of them are there before the
+# takeover. The spam filter (stack parameter Antispam):
+if [ "$ANTISPAM" = 'ENABLED' ]; then
+  # Rspamd (it isn't in AlmaLinux or EPEL): the exact package that comes with this Flashlight release, installed
+  # after a check of its signature with the Rspamd signing key of the release; its dependencies come from AlmaLinux
+  # and EPEL. Rspamd's own repository isn't used: it keeps only its newest package, its bug-fix releases have
+  # changed what Flashlight relies on (the 4.3.0 package didn't create Rspamd's user, 4.3.1 moved the settings of
+  # the web interface), and it is a single slow server. A newer Rspamd comes with a Flashlight release, after testing.
+  put rspamd.asc /etc/pki/rpm-gpg/RPM-GPG-KEY-rspamd
+  rpm --import /etc/pki/rpm-gpg/RPM-GPG-KEY-rspamd
+  dnf install -y valkey unbound
+  rpm -K $FLASHLIGHT_FILES/$rspamd_rpm | grep -q 'digests signatures OK'
+  dnf install -y $FLASHLIGHT_FILES/$rspamd_rpm
+  # The macro check: exactly the versions and files (hashes) of olefy-requirements.txt, in an environment of its own
+  if python3 -m venv /opt/olefy && /opt/olefy/bin/pip install --quiet --disable-pip-version-check --require-hashes \
+       --only-binary=:all: -r $FLASHLIGHT_FILES/olefy-requirements.txt; then
+    oletools=1
+  else
+    later WARN "oletools could not be installed (pip): mail is checked without the macro check"
+  fi
+fi
+# The virus scanner (stack parameter Antivirus, only with the spam filter)
+if [ "$ANTISPAM" = 'ENABLED' ] && [ "$ANTIVIRUS" = 'ENABLED' ]; then
+  dnf install -y clamav clamd
+  # ClamAV's security fixes reach EPEL's branches at different times (1.4.7 in 2026-11 only in the branch of the
+  # next AlmaLinux release). Its packages are taken from the next branch when they install as they are: ClamAV's
+  # own packages upgraded, nothing else installed or changed. Otherwise, or when there is no next branch (not yet,
+  # or no more) or it can't be reached, ClamAV of this OS's branch stays. The plan is checked first (--assumeno).
+  next=$os_major.$((os_minor + 1))
+  printf '%s\n' "[epel-next]" "name=EPEL $next, ClamAV only (base.sh)" \
+    "metalink=https://mirrors.fedoraproject.org/metalink?repo=epel-$next&arch=\$basearch" \
+    "includepkgs=clamav*,clamd" "gpgcheck=1" "gpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-EPEL-$os_major" \
+    "enabled=0" "timeout=20" "retries=2" > /etc/yum.repos.d/epel-next.repo
+  # (--assumeno always exits 1)
+  plan=$(LC_ALL=C dnf --enablerepo=epel-next --assumeno upgrade 'clamav*' clamd 2>&1) || true
+  # the plan's table (after its second ==== line): only an "Upgrading:" section, every package in it ClamAV's
+  only_clamav=$(awk '/^Transaction Summary/ {t = 0} t && /^[A-Z].*:$/ && $0 != "Upgrading:" {bad = 1}
+    t && /^ [^ ]/ {n++; if ($1 !~ /^(clamav|clamd)/) bad = 1} /^=+$/ {if (++s == 2) t = 1}
+    END {print (n && !bad) ? "yes" : "no"}' <<< "$plan")
+  if grep -q '^Error: Failed to download metadata' <<< "$plan"; then
+    echo "base.sh: no EPEL $next (or it can't be reached), ClamAV of EPEL $os_version stays"
+  elif grep -q '^Nothing to do' <<< "$plan"; then
+    echo "base.sh: EPEL $next has no newer ClamAV"
+  elif [ "$only_clamav" = yes ]; then
+    dnf --enablerepo=epel-next -y upgrade 'clamav*' clamd ||
+      later WARN "ClamAV of EPEL $next didn't install, $(rpm -q --qf '%{VERSION}' clamav) kept"
+  else
+    echo "$plan"
+    later WARN "ClamAV of EPEL $next needs other packages (install log), $(rpm -q --qf '%{VERSION}' clamav) of EPEL $os_version kept"
+  fi
+  rm -f /etc/yum.repos.d/epel-next.repo
+fi
+# fail2ban (stack parameter Fail2ban). fail2ban-server only: the fail2ban meta package would also pull in firewalld
+if [ "$FAIL2BAN" = 'ENABLED' ]; then dnf install -y fail2ban-server; fi
 #
 # Quiet logs: each step below removes a warning that would otherwise appear at every boot
 # - chrony: IPv4 only (IPv6 is off, and its command socket on ::1 fails)
@@ -376,17 +371,6 @@ echo 'include "/etc/nftables/flashlight-imds.nft"' >> /etc/sysconfig/nftables.co
 # loads at boot, before EFS is mounted, so webmail-firewall copies them to the instance, only after nft checked
 # them (a broken file would stop every rule from loading at the next boot, the IMDS rule included). The rule file
 # starts by deleting its table, so it reloads alone, at once, without touching the other tables (fail2ban's).
-custom_file /mnt/mailserver/etc/nftables/webmail.nft \
-  "# Your exceptions to the network rule of webmail (Roundcube): it may connect only to IMAP (143), sending (587)," \
-  "# ManageSieve (4190) and the calendar's CalDAV server (8008) on the server itself, which is all Roundcube needs." \
-  "# A plugin that connects elsewhere needs a line here. Flashlight upgrades never change this file. After editing," \
-  "# run:" \
-  "#   sudo /usr/local/sbin/webmail-firewall" \
-  "# Examples (remove the \"#\" and put in your ports and addresses):" \
-  "#   meta skuid webmail tcp dport 443 accept                                  (HTTPS anywhere)" \
-  "#   meta skuid webmail tcp dport { 80, 443 } accept                          (HTTP and HTTPS anywhere)" \
-  "#   meta skuid webmail ip daddr 203.0.113.10 tcp dport 8080 accept           (one port of one server)" \
-  "#   meta skuid webmail ip daddr 127.0.0.1 tcp dport 9000 accept              (a service of yours on the server)"
 printf '%s\n' "# Flashlight: webmail's network access (base.sh). DON'T EDIT: rewritten on every new instance;" \
   "# your exceptions go to /mnt/mailserver/etc/nftables/webmail.nft (then run: sudo /usr/local/sbin/webmail-firewall)" \
   'table inet flashlight_webmail' 'delete table inet flashlight_webmail' \
@@ -417,8 +401,6 @@ EOF
 chmod 755 /usr/local/sbin/webmail-firewall
 echo 'include "/etc/nftables/flashlight-webmail.nft"' >> /etc/sysconfig/nftables.conf
 systemctl enable --now nftables
-/usr/local/sbin/webmail-firewall ||
-  /usr/local/sbin/instance-log WARN "webmail-firewall: error in etc/nftables/webmail.nft, your exceptions are left out (details in the install log)"
 # The CalDAV server's network access, for the dav user (its PHP-FPM pool): only IMAP on the server itself, where it
 # checks the users' passwords, and the sending port (587), where it sends meeting letters to people outside with
 # the user's own sign-in (its database is a unix socket); nothing else, the internet included
@@ -442,7 +424,7 @@ swap_mb=$(( (mem_mb + 512) / 1024 * 512 ))
 if [ $swap_mb -gt 4096 ]; then swap_mb=4096; fi
 fit_mb=$(( $(df -m --output=avail / | tail -1) - 1536 ))
 if [ $fit_mb -lt $swap_mb ]; then
-  /usr/local/sbin/instance-log WARN "swap: only $(( fit_mb > 0 ? fit_mb : 0 )) of $swap_mb MB fit on the disk, choose a bigger DiskVolumeSize"
+  later WARN "swap: only $(( fit_mb > 0 ? fit_mb : 0 )) of $swap_mb MB fit on the disk, choose a bigger DiskVolumeSize"
   swap_mb=$(( fit_mb > 0 ? fit_mb / 256 * 256 : 0 ))
 fi
 if [ $swap_mb -ge 256 ]; then
@@ -470,6 +452,140 @@ mkdir -p /etc/cron.once
 printf '#!/bin/bash\n#\nfor script in `find /etc/cron.once -type f`; do $script; rm $script; done\n' \
   > /usr/bin/cron-boot-runner
 chmod 744 /usr/bin/cron-boot-runner
+#
+# ---------------------------------------------------------------------------------------------------------------------
+# Taking the EFS over
+#
+# Up to here the server in service hasn't noticed anything: the only traces on the EFS are lines in its event log. If a
+# package or a file couldn't be had, or a step hung, this install has ended and mail goes on. From the flag on mail stands
+# still until this server is READY, so everything that comes from outside is already here: nothing below downloads or
+# installs anything (but for the certificate of a first install and the DNS records).
+#
+# The data again: minutes have passed, and another install may have taken them to a newer release
+/usr/local/sbin/upgrade-data check
+#
+# Setting up ElasticIP
+instid=$(imds instance-id)
+# right after boot the instance's network interface may not be visible to the Elastic IP service yet
+# (InvalidNetworkInterfaceID.NotFound, which the AWS CLI doesn't retry): try every 10 seconds for up to 3 minutes
+for try in $(seq 18); do
+  aws ec2 associate-address --instance-id $instid --allocation-id $EIP_ID --region $AWS_REGION && break
+  [ $try -lt 18 ] || stop_install "the Elastic IP can't be associated with this instance"
+  sleep 10
+done
+# kept for services-shutdown, which takes the address back if a newer instance fails and is terminated
+echo "$EIP_ID" > /usr/local/etc/eip-allocation-id
+#
+# Who has the EFS now: their flags. One server as a rule; two if one is just coming back after a failed stack update
+# (services-shutdown); none after a replacement by the Auto Scaling group, or the flag of an instance that is gone
+previous=$(find /mnt/mailserver -maxdepth 1 -name 'flag-ec2id-*' ! -name "flag-ec2id-$instid" -printf '%f\n' |
+  sed 's/^flag-ec2id-//')
+# Writing this instance's EFS flag makes the instance that runs now stop its services (double-inst-prot).
+rm -f /mnt/mailserver/flag-ec2id-*
+printf "Do not delete this file" > /mnt/mailserver/flag-ec2id-$instid
+# (install-finish and upgrade-data rollback: this instance wrote its flag, so a missing one means another instance
+# took the EFS over)
+touch /usr/local/etc/efs-flag-written
+# The Elastic IP again: an instance that was just coming back (services-shutdown) may have taken it after us, before it
+# could see the flag. (install-finish: a failure is only reported)
+/usr/local/sbin/install-finish address || true
+# (on a first install the folder of the event log isn't there yet)
+mkdir -p /mnt/mailserver/log
+#
+# Install guard (install-finish guard). From now on another instance may take the EFS over, its flag then replaces this
+# one's: an Auto Scaling replacement started during a stack update, for example. Two installs on one EFS break each
+# other (two MariaDB servers on one database), so what this one runs is stopped at once: base.sh or user-script.sh,
+# and the services that write to the EFS. install-finish then sees the lost flag and changes nothing more on EFS. The
+# guard has a unit of its own and lives until the reboot (then double-inst-prot watches), so also on an instance whose
+# install failed: MariaDB may still run there when a stack update installs the next one.
+systemd-run --quiet --collect --unit=flashlight-guard /usr/local/sbin/install-finish guard $instid ||
+  /usr/local/sbin/instance-log WARN "the install guard couldn't be started: if another instance takes the EFS over before this one is READY, this install won't stop"
+/usr/local/sbin/instance-log BOOT "new $INSTANCE_LIFECYCLE instance, installing"
+# The stage 2 template and the installer files of the config bucket (from stage 1) should be of the same release:
+# after a stage 1 update to a new release, an instance started by the old stage 2 template (a Spot replacement, for
+# example) runs the new installer with the old template's install commands and parameters. Only a warning: the
+# install goes on, and usually works. (FLASHLIGHT_TEMPLATE is empty in templates older than 1.3.)
+installer_release=$(/usr/local/sbin/upgrade-data release)
+if [ "$FLASHLIGHT_TEMPLATE" != "$installer_release" ]; then
+  /usr/local/sbin/instance-log WARN "the stage 2 template is of Flashlight ${FLASHLIGHT_TEMPLATE:-older than 1.3}, the installer files in the config bucket of $installer_release: update stage 2 to $installer_release (docs/UPGRADING.md)"
+fi
+# The OS update (install-start, dnf upgrade) can fail, when no package mirror answers for example: the install goes on, and
+# without this line nobody would learn of it. (OS_UPDATE is empty with a template up to 1.4)
+if [ "${OS_UPDATE:-0}" != 0 ]; then
+  /usr/local/sbin/instance-log WARN "the update of the operating system failed (dnf upgrade, exit $OS_UPDATE), the install goes on: some packages stay as old as the server image until the next rebuild (details in the install log)"
+fi
+# The lines from before the takeover
+if [ -f /root/events-later ]; then
+  while IFS=$'\t' read -r event text; do
+    /usr/local/sbin/instance-log "$event" "$text" < /dev/null
+  done < /root/events-later
+  rm /root/events-later
+fi
+#
+# The previous server stops its services when it sees the flag, within about 20 seconds, and nothing here may work on
+# the data before that. Its STOP line in the event log says that it has: the one with this instance's ID, as lines of
+# earlier takeovers are there too (services-shutdown, also of 1.4, or the install guard of an instance that never was
+# READY). An instance that is gone writes none: EC2 says that it is terminated, or doesn't know it. One that is still
+# shutting down may have the databases open. After 3 minutes the install goes on: the databases are looked at below.
+stopped() {
+  local state
+  grep -qsE "^[^ ]+ [^ ]+ $1 .* STOP +instance $instid took over the EFS" /mnt/mailserver/log/instance.log && return
+  state=$(aws ec2 describe-instances --instance-ids $1 --region $AWS_REGION \
+    --query 'Reservations[0].Instances[0].State.Name' --output text 2>&1) || true
+  [ "$state" = terminated ] || [ "$state" = None ] || [[ "$state" == *InvalidInstanceID.NotFound* ]]
+}
+for try in $(seq 45); do
+  running=""
+  for id in $previous; do stopped $id || running="$running $id"; done
+  previous=${running# }
+  if [ -z "$previous" ]; then break; fi
+  sleep 3
+done
+if [ -n "$previous" ]; then
+  /usr/local/sbin/instance-log WARN "the previous server ($previous) didn't say within 3 minutes that it has stopped its services; the install goes on if nobody uses the databases"
+fi
+#
+# ---------------------------------------------------------------------------------------------------------------------
+# The data
+#
+if [ ! -f $flag ]; then
+  mkdir -p /mnt/mailserver/root /mnt/mailserver/automation /mnt/mailserver/log /mnt/mailserver/backup
+  mkdir -p /mnt/mailserver/www /mnt/mailserver/etc /mnt/mailserver/mail
+  mkdir -p /mnt/mailserver/mail/shared-folders /mnt/mailserver/mail/sieve /mnt/mailserver/spool
+  chmod 700 /mnt/mailserver/backup
+  chown -R vmail: /mnt/mailserver/mail
+fi
+# image of this instance and its OS before and after the OS update (information only)
+/usr/local/sbin/upgrade-data set image "$(imds ami-id) ${IMAGE_OS:-unknown OS}"
+/usr/local/sbin/upgrade-data set os "$(. /etc/os-release && echo "$PRETTY_NAME")"
+# SHUTDOWN / REBOOT lines when the instance goes down (started now, so the install's own reboot is logged too)
+put shutdown-log.service /etc/systemd/system
+systemctl daemon-reload
+systemctl enable --now shutdown-log
+#
+# upload/ in the config bucket: the admin's place for files from the server to keep (aws s3 cp FILE
+# s3://$BUCKET_CONFIG/upload/). Besides install-logs/, it is the only place in the bucket the server can write to.
+# An empty file there reminds the admin of it. (Files in the bucket also stop the stage 1 stack deletion until
+# the bucket is emptied by hand, so nothing there is lost by accident.)
+marker=upload/the-mail-server-can-write-to-this-folder
+aws s3api head-object --bucket $BUCKET_CONFIG --key $marker > /dev/null 2>&1 ||
+  aws s3api put-object --bucket $BUCKET_CONFIG --key $marker > /dev/null ||
+  echo "base.sh: could not create s3://$BUCKET_CONFIG/$marker"
+#
+# The admin's exceptions to webmail's network rule (webmail-firewall, above)
+custom_file /mnt/mailserver/etc/nftables/webmail.nft \
+  "# Your exceptions to the network rule of webmail (Roundcube): it may connect only to IMAP (143), sending (587)," \
+  "# ManageSieve (4190) and the calendar's CalDAV server (8008) on the server itself, which is all Roundcube needs." \
+  "# A plugin that connects elsewhere needs a line here. Flashlight upgrades never change this file. After editing," \
+  "# run:" \
+  "#   sudo /usr/local/sbin/webmail-firewall" \
+  "# Examples (remove the \"#\" and put in your ports and addresses):" \
+  "#   meta skuid webmail tcp dport 443 accept                                  (HTTPS anywhere)" \
+  "#   meta skuid webmail tcp dport { 80, 443 } accept                          (HTTP and HTTPS anywhere)" \
+  "#   meta skuid webmail ip daddr 203.0.113.10 tcp dport 8080 accept           (one port of one server)" \
+  "#   meta skuid webmail ip daddr 127.0.0.1 tcp dport 9000 accept              (a service of yours on the server)"
+/usr/local/sbin/webmail-firewall ||
+  /usr/local/sbin/instance-log WARN "webmail-firewall: error in etc/nftables/webmail.nft, your exceptions are left out (details in the install log)"
 #
 # Credentials file creating (the install trace goes to the root-only flashlight-install.log; the passwords
 # themselves are untraced, see secret_step)
@@ -515,7 +631,35 @@ printf '[Service]\nOOMScoreAdjust=-500\n' > /etc/systemd/system/mariadb.service.
 # the package restarts it only after a crash signal (on-abort); an exit on an error (a short EFS outage, a lost
 # NFS lock) left it stopped and the server without logins
 restart_unit mariadb
-systemctl enable --now mariadb
+systemctl enable mariadb
+#
+# Two MariaDB servers on the same files would destroy them, and MariaDB alone doesn't prevent it: InnoDB takes no lock
+# on its files unless external locking is on (it is off by default), only Aria locks its control file. So that lock is
+# tried here before MariaDB starts. It is taken if the previous server didn't stop, or if it was gone without closing
+# the files: the EFS keeps the locks of a lost client for a while. At most 3 minutes; the databases aren't touched.
+# (On a first install the file isn't there yet)
+databases_free() {
+  [ -f /mnt/mailserver/mysql/aria_log_control ] || return 0
+  python3 -c 'import fcntl, sys; fcntl.lockf(open(sys.argv[1], "r+b"), fcntl.LOCK_EX | fcntl.LOCK_NB)' \
+    /mnt/mailserver/mysql/aria_log_control 2> /dev/null
+}
+for try in $(seq 45); do
+  if databases_free; then break; fi
+  if [ $try -eq 45 ]; then
+    stop_install "the databases on the EFS are still in use after 3 minutes (the previous server: ${previous:-has stopped}), and weren't touched. Terminate the server that uses them, then start the install again"
+  fi
+  sleep 4
+done
+# MariaDB has a few tries (about 2 minutes), as what keeps it from starting may be over in a moment. systemd's own
+# restart (restart_unit) doesn't help here: a failed start would have ended this script before it
+for try in 1 2 3 4 5; do
+  if systemctl start mariadb; then break; fi
+  if [ $try -eq 5 ]; then
+    error=$(grep -hs ERROR /var/log/mariadb/mariadb.log | tail -1 | cut -c1-200)
+    stop_install "MariaDB doesn't start on the databases of the EFS (${error:-see its log}); their upgrade, if there is one, hasn't begun"
+  fi
+  sleep 25
+done
 #
 # Data from an older Flashlight release: back up, run the migrations up to this release, restore all on a failure
 /usr/local/sbin/upgrade-data run
@@ -1281,16 +1425,6 @@ systemctl enable opendkim
 # come through the big shared resolvers, AWS's included). Our settings in /etc/rspamd/local.d are rewritten at
 # every boot; the admin's own live on EFS in /mnt/mailserver/etc/rspamd/override.d.
 if [ "$ANTISPAM" = 'ENABLED' ]; then
-  # Rspamd (it isn't in AlmaLinux or EPEL): the exact package that comes with this Flashlight release, installed
-  # after a check of its signature with the Rspamd signing key of the release; its dependencies come from AlmaLinux
-  # and EPEL. Rspamd's own repository isn't used: it keeps only its newest package, its bug-fix releases have
-  # changed what Flashlight relies on (the 4.3.0 package didn't create Rspamd's user, 4.3.1 moved the settings of
-  # the web interface), and it is a single slow server. A newer Rspamd comes with a Flashlight release, after testing.
-  put rspamd.asc /etc/pki/rpm-gpg/RPM-GPG-KEY-rspamd
-  rpm --import /etc/pki/rpm-gpg/RPM-GPG-KEY-rspamd
-  dnf install -y valkey unbound
-  rpm -K $FLASHLIGHT_FILES/$rspamd_rpm | grep -q 'digests signatures OK'
-  dnf install -y $FLASHLIGHT_FILES/$rspamd_rpm
   #
   # Valkey: data on EFS, so learned spam survives instance replacements. The valkey user's ID may differ on each
   # new instance, hence the chown at every boot.
@@ -1401,11 +1535,11 @@ if [ "$ANTISPAM" = 'ENABLED' ]; then
   # olefy service (Heinlein Support; olefy.py comes with the release). A macro that runs by itself when the document
   # is opened and does suspicious things (starts programs, writes files, Excel 4.0 macros) adds 7 points: the mail
   # goes to Junk. oletools isn't packaged for AlmaLinux: pip installs exactly the versions and files (hashes) of
-  # olefy-requirements.txt into its own environment. If that fails, the server works without the macro check.
+  # olefy-requirements.txt into its own environment (with the packages, above). If that failed, the server works without
+  # the macro check.
   rm -f /etc/rspamd/local.d/external_services.conf /etc/rspamd/local.d/groups.conf
   rspamd_after=""
-  if python3 -m venv /opt/olefy && /opt/olefy/bin/pip install --quiet --disable-pip-version-check --require-hashes \
-       --only-binary=:all: -r $FLASHLIGHT_FILES/olefy-requirements.txt; then
+  if [ -n "$oletools" ]; then
     put olefy.py /opt/olefy/olefy.py
     id olefy > /dev/null 2>&1 || useradd -r -M -d /nonexistent -s /sbin/nologin olefy
     printf '%s\n' "# Flashlight's olefy settings (written at every install)" "OLEFY_BINDADDRESS=127.0.0.1" \
@@ -1443,8 +1577,6 @@ EOF
       '    "OLETOOLS" { weight = 7.0; description = "Office document with a macro that runs by itself and does suspicious things"; }' \
       "  }" "}"
     rspamd_after=" olefy.service"
-  else
-    /usr/local/sbin/instance-log WARN "oletools could not be installed (pip): mail is checked without the macro check"
   fi
   #
   # Virus scanner (stack parameter Antivirus): ClamAV (EPEL) through Rspamd; a message with a virus is rejected.
@@ -1454,34 +1586,6 @@ EOF
   # update (SelfCheck).
   rm -f /etc/rspamd/local.d/antivirus.conf
   if [ "$ANTIVIRUS" = 'ENABLED' ]; then
-    dnf install -y clamav clamd
-    # ClamAV's security fixes reach EPEL's branches at different times (1.4.7 in 2026-11 only in the branch of the
-    # next AlmaLinux release). Its packages are taken from the next branch when they install as they are: ClamAV's
-    # own packages upgraded, nothing else installed or changed. Otherwise, or when there is no next branch (not yet,
-    # or no more) or it can't be reached, ClamAV of this OS's branch stays. The plan is checked first (--assumeno).
-    next=$os_major.$((os_minor + 1))
-    printf '%s\n' "[epel-next]" "name=EPEL $next, ClamAV only (base.sh)" \
-      "metalink=https://mirrors.fedoraproject.org/metalink?repo=epel-$next&arch=\$basearch" \
-      "includepkgs=clamav*,clamd" "gpgcheck=1" "gpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-EPEL-$os_major" \
-      "enabled=0" "timeout=20" "retries=2" > /etc/yum.repos.d/epel-next.repo
-    # (--assumeno always exits 1)
-    plan=$(LC_ALL=C dnf --enablerepo=epel-next --assumeno upgrade 'clamav*' clamd 2>&1) || true
-    # the plan's table (after its second ==== line): only an "Upgrading:" section, every package in it ClamAV's
-    only_clamav=$(awk '/^Transaction Summary/ {t = 0} t && /^[A-Z].*:$/ && $0 != "Upgrading:" {bad = 1}
-      t && /^ [^ ]/ {n++; if ($1 !~ /^(clamav|clamd)/) bad = 1} /^=+$/ {if (++s == 2) t = 1}
-      END {print (n && !bad) ? "yes" : "no"}' <<< "$plan")
-    if grep -q '^Error: Failed to download metadata' <<< "$plan"; then
-      echo "base.sh: no EPEL $next (or it can't be reached), ClamAV of EPEL $os_version stays"
-    elif grep -q '^Nothing to do' <<< "$plan"; then
-      echo "base.sh: EPEL $next has no newer ClamAV"
-    elif [ "$only_clamav" = yes ]; then
-      dnf --enablerepo=epel-next -y upgrade 'clamav*' clamd ||
-        /usr/local/sbin/instance-log WARN "ClamAV of EPEL $next didn't install, $(rpm -q --qf '%{VERSION}' clamav) kept"
-    else
-      echo "$plan"
-      /usr/local/sbin/instance-log WARN "ClamAV of EPEL $next needs other packages (install log), $(rpm -q --qf '%{VERSION}' clamav) of EPEL $os_version kept"
-    fi
-    rm -f /etc/yum.repos.d/epel-next.repo
     # (the clamupdate user's ID may differ on each new instance)
     install -d -m 755 /mnt/mailserver/clamav
     chown -R clamupdate:clamupdate /mnt/mailserver/clamav
@@ -1725,8 +1829,6 @@ fi
 # Our jails (jail.local) come from the release at every boot; the admin's own settings live on EFS in custom.local,
 # which fail2ban reads after ours (so they win) and upgrades never touch.
 if [ "$FAIL2BAN" = 'ENABLED' ]; then
-  # fail2ban-server only: the fail2ban meta package would also pull in firewalld
-  dnf install -y fail2ban-server
   # (a v1.0 install has a link to EFS here: replace it, don't write through it)
   rm -f /etc/fail2ban/jail.local
   put jail.local /etc/fail2ban/jail.local

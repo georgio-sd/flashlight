@@ -100,30 +100,41 @@ associations, SNS subscriptions), short-lived Spot requests, and the network obj
    steps print goes only to the root-only `/var/log/flashlight-install.log`. It traces every command of `base.sh`,
    except the steps that handle passwords and keys: those show only a `+ secret_step <what it does>` line, so the log,
    also its copy in the config bucket, holds no passwords.
-3. **`base.sh`** does the rest:
+3. **`base.sh`** does the rest, in this order.
+
+   *Before it takes the EFS over.* A server that is in service doesn't notice any of this, so if a package can't be
+   installed, a file is missing or a step hangs, the install ends and mail goes on:
    - turns off what the image runs but the server doesn't need: IPv6 (the VPC has none), amazon-ssm-agent, EC2
      Instance Connect (the package is removed: its SSH key lookup needs the instance metadata, which only root may
      reach), nm-cloud-setup (it sets
      up extra IPs and network interfaces from the instance metadata, while the server has one interface with one
      IP), fwupd, the dnf cache refresh, SSSD and gssproxy;
-   - makes the services that keep data on EFS start only after it is mounted, and start again by themselves
-     30 seconds after a crash;
+   - downloads all of the installer's files that it needs from the config bucket, at once, and stops if one is missing;
    - mounts EFS (TLS) at `/mnt/mailserver`, with an NFS client identity of its own, and installs the helper
      scripts;
-   - stops if the data on EFS belong to a newer Flashlight release; warns (`WARN`) if the stage 2 template is of
-     another release than the installer files (`FLASHLIGHT_TEMPLATE` in UserData; a new release changes it, so
-     a stage 2 update to it always replaces the instance);
-   - associates the Elastic IP;
+   - stops if the data on EFS belong to a newer Flashlight release;
+   - makes the users that own files on the EFS, and installs the packages, those of the stack's options too (EPEL from
+     the branch of this AlmaLinux minor release, a `WARN` if the pin fails; ClamAV also from the next branch, see
+     [What it checks](#what-it-checks));
+   - quiets known harmless warnings, rebuilds the boot image, closes the instance metadata to everyone but root and
+     limits webmail's network access (nftables), creates swap and raises the inotify limit for IMAP IDLE.
+
+   *Taking the EFS over.* From here on mail stands still until `READY`:
+   - looks at the release of the data once more, and associates the Elastic IP;
    - writes its own flag `flag-ec2id-<instance id>` on EFS, which makes any other running instance stop its
      services, takes the Elastic IP once more (an instance that was just coming back may have taken it before it could
      see the flag), and starts the install guard, which stops this install if another instance takes the EFS over
      (see [Only one instance](#only-one-instance));
-   - installs the packages (EPEL from the branch of this AlmaLinux minor release, a `WARN` if the pin fails;
-     ClamAV also from the next branch, see [What it checks](#what-it-checks)), quiets known harmless
-     warnings, closes the instance metadata to everyone but root and limits webmail's network access
-     (nftables), creates swap and raises the inotify limit for IMAP IDLE;
-   - starts MariaDB and, if the data are from an older release, backs them up and upgrades them (see
-     [UPGRADING](UPGRADING.md)); the upgrade stays open until READY. From its start the data are recorded as this
+   - writes the `BOOT` line, and the `WARN` lines from before the takeover; warns (`WARN`) if the stage 2 template is of
+     another release than the installer files (`FLASHLIGHT_TEMPLATE` in UserData; a new release changes it, so
+     a stage 2 update to it always replaces the instance);
+   - waits until the previous server has stopped its services (its `STOP` line), at most 3 minutes.
+
+   *The data and the settings.* Nothing is downloaded or installed any more, but for the certificate of a first install:
+   - makes the services that keep data on EFS start only after it is mounted, and start again by themselves
+     30 seconds after a crash;
+   - makes sure that no other MariaDB has the databases open, starts MariaDB and, if the data are from an older release,
+     backs them up and upgrades them (see [UPGRADING](UPGRADING.md)); the upgrade stays open until READY. From its start the data are recorded as this
      release's, so an older instance doesn't take them back in the middle of it. An upgrade that another install
      left open (its instance was gone before READY: a Spot interruption, or another instance took the EFS over), to
      this release or an older one, may have stopped halfway, so the data first go back to its backup, then are
@@ -271,14 +282,16 @@ mailboxes](#outgoing-mail-and-compromised-mailboxes)).
 | Stack update that changes the launch template (image, instance type, a parameter the install uses) | A new Auto Scaling group with a new instance; the old one is removed after the new one's success |
 
 The times are in the server's time zone (TimeZone). In each case the new instance goes through the same install.
-Mail is down for about 6 to 10 minutes; other mail servers retry and deliver later.
+Mail is down for about 6 to 10 minutes, as the old instance is gone before the new one starts; other mail servers retry
+and deliver later. Only a stack update has both for a while: there the old one works until the new one has everything
+ready, and mail is down for about 2 minutes.
 
 ### Only one instance
 
 Two instances must never write to the same data. The Auto Scaling group has at most one instance, and every
 replacement terminates the old instance first, but a stack update makes a new group while the old one still
 runs. The `double-inst-prot` service runs `services-shutdown`, which checks the EFS flags every 15 seconds: when
-a newer instance writes its flag (before it installs its packages, minutes before it starts MariaDB), this one
+a newer instance writes its flag (its packages are installed by then), this one
 stops every service that writes to EFS (MariaDB, Postfix, Dovecot, Apache and PHP-FPM, OpenDKIM, Rspamd, Valkey,
 the antivirus updater, cron with Flashlight's jobs, the log rotation and certificate renewal timers) and the
 Spot watcher, so it can't ask for yet another instance, and waits. What keeps running only reads EFS or works
@@ -304,6 +317,14 @@ back. Until then it goes on trying: every minute it starts the services that are
 address, and after 6 minutes there is a `WARN` line and an alert email. A restart of the server in the middle changes
 nothing: a mark on its disk (`/usr/local/etc/coming-back`) makes it go on where it was. If yet another instance writes
 its flag meanwhile, this one stops again and leaves the address alone.
+
+The newer instance waits until the previous server has stopped before it uses the data. It looks for the `STOP` line with
+its own ID, from each server whose flag it found. An instance that EC2 calls terminated, or doesn't know, needs no line;
+one that is shutting down may still have the databases open. After 3 minutes without an answer there is a `WARN` line,
+and the databases decide: `base.sh` tries the lock that a running MariaDB holds on `mysql/aria_log_control`. If it is
+still taken after 3 more minutes, the install stops, and the databases stay untouched. (MariaDB itself wouldn't notice in
+time: InnoDB locks its files only with external locking, which is off by default.) The lock also stays for a while after a
+server that was gone without a shutdown, until the EFS gives it up.
 
 An instance that is still installing is guarded the same way: from its flag on, the install guard
 (`flashlight-guard.service`, `install-finish guard`) checks it every 5 seconds. Two installs can meet when the old

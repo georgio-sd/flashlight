@@ -205,6 +205,12 @@ folder is frozen.
   same goes for a stage 2 that is updated to 1.5 before stage 1.
 - New server: the EC2 console's system log ("Get system log") shows each step of the install and, if it fails, the reason,
   without SSH.
+- Stack updates while the server is in service (a change of settings): mail is down for about 2 minutes instead of 4 to 5.
+  The new server installs all packages and gets all files while the old one still works. If one of them fails or hangs,
+  the update fails and mail wasn't down at all. Before it uses the databases, the new server makes sure that the old one
+  has closed them.
+- New server: MariaDB gets several tries to start, for example while the mail storage still keeps the locks of a
+  server that was gone without a shutdown. If it doesn't start, the event log says why.
 - New server: the installer's files come from the config bucket in one download instead of about 60, which saves most of a
   minute.
 - New server: a file of the installer that is missing in the config bucket, or can't be read, is named in the event log or
