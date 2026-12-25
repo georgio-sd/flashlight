@@ -187,6 +187,11 @@ folder is frozen.
   meetings from people outside no longer reached the calendar, Flashlight's cron jobs were those of the failed server
   (no weekly price check after a failed change from Spot to On-Demand), and the virus scanner's signatures were gone
   after a failed switching-off of the antivirus.
+- Mail programs got no answer from the server for up to a minute and a half at random moments, a few times a day at most: when
+  the connection to the mail storage (EFS) broke for a moment, Postfix waited for a lock there. Its locks are on the
+  server itself now.
+- After a new server took the public address, it sometimes waited a minute for a lost connection to AWS, and mail was down
+  that much longer.
 - New server: when Amazon Route 53 didn't answer or refused while a replacement checked the DNS records of your domains, its
   install failed, and mail stayed down until another one worked. The install now goes on, as the records are there from
   before; you get an email with the command that checks them later. One domain with a problem no longer keeps the others

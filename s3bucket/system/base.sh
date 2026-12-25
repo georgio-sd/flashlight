@@ -946,6 +946,14 @@ fi
 rm -rf /var/spool/postfix
 ln -s /mnt/mailserver/spool/postfix /var/spool/postfix
 efs_unit postfix
+# But for its lock files (pid/ in the queue), which stay on the instance, on a small RAM disk: Postfix's processes take
+# turns at a port with a lock on a file there. When the connection to the EFS breaks and is made anew (a few times a
+# day, seen in /proc/self/mountstats), EFS keeps a lock of the old connection for up to 90 seconds, and so long nobody
+# who connects to the port gets a greeting.
+echo 'tmpfs /mnt/mailserver/spool/postfix/pid tmpfs mode=0755,size=1m,_netdev 0 0' >> /etc/fstab
+sed -i 's|^RequiresMountsFor=.*|& /mnt/mailserver/spool/postfix/pid|' /etc/systemd/system/postfix.service.d/efs.conf
+systemctl daemon-reload
+mount /mnt/mailserver/spool/postfix/pid
 restart_unit postfix
 # its lookups go to the PostfixAdmin database; with the spam filter it also waits for Rspamd (and Rspamd for the
 # virus scanner), so mail isn't taken before it can be checked. Ordering only: if Rspamd fails, Postfix still starts

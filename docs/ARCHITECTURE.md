@@ -385,7 +385,7 @@ The file isn't rotated: a server in normal use adds about 30 KB a month.
 | `mail/sieve/`, `mail/shared-folders/` | Users' Sieve filters, shared folders |
 | `mail/.deleted/` | Mail of deleted mailboxes and their calendars as `.ics` files, kept 30 days |
 | `mysql/` | MariaDB data |
-| `spool/postfix/` | The Postfix queue |
+| `spool/postfix/` | The Postfix queue, but for its lock files (`pid/`, see below) |
 | `etc/letsencrypt/` | Certificates |
 | `etc/postfix/dkim/` | DKIM keys and OpenDKIM's config |
 | `etc/crontab` | The system crontab: Flashlight's block and the admin's own lines |
@@ -427,6 +427,12 @@ set in `/etc/modprobe.d/flashlight-nfs.conf`). By default Linux uses the hostnam
 instance share during a replacement: EFS would take them for one client, and when one of them reconnected or
 unmounted, it would wipe the other's state, so the new server could lose its file locks (the kernel's
 `NFS: lost N locks`).
+
+The connection to EFS breaks now and then and is made anew at once, a few times a day (`RECLAIM_COMPLETE` in
+`/proc/self/mountstats` counts it). A file lock of the old connection can stay taken on the EFS for up to 90 seconds
+after that. Postfix's processes take turns at a port with such a lock, in `pid/` of the queue, and a stuck one means no
+greeting on that port. So `pid/` is a small RAM disk on the instance (`/etc/fstab`); the messages in the queue stay on
+the EFS.
 
 ## Configuration: Flashlight's and the admin's
 
