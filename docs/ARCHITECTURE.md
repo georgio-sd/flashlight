@@ -117,7 +117,8 @@ associations, SNS subscriptions), short-lived Spot requests, and the network obj
      the branch of this AlmaLinux minor release, a `WARN` if the pin fails; ClamAV also from the next branch, see
      [What it checks](#what-it-checks));
    - quiets known harmless warnings, rebuilds the boot image, closes the instance metadata to everyone but root and
-     limits webmail's network access (nftables), creates swap and raises the inotify limit for IMAP IDLE.
+     limits webmail's network access (nftables), creates swap and raises the inotify limit for IMAP IDLE;
+   - with the antivirus, downloads the virus signatures if the EFS has none yet (it has just been switched on).
 
    *Taking the EFS over.* From here on mail stands still until `READY`:
    - looks at the release of the data once more, and associates the Elastic IP;

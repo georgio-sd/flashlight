@@ -209,6 +209,9 @@ folder is frozen.
   The new server installs all packages and gets all files while the old one still works. If one of them fails or hangs,
   the update fails and mail wasn't down at all. Before it uses the databases, the new server makes sure that the old one
   has closed them.
+- Antivirus: an install failed when the servers of the virus signatures didn't answer, although the mail storage had the
+  signatures of the last hours. The server now starts with those and updates them once it runs. When the antivirus is
+  switched on for the first time, the signatures are downloaded before the new server takes over.
 - New server: MariaDB gets several tries to start, for example while the mail storage still keeps the locks of a
   server that was gone without a shutdown. If it doesn't start, the event log says why.
 - New server: the installer's files come from the config bucket in one download instead of about 60, which saves most of a

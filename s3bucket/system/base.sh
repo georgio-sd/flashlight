@@ -445,6 +445,25 @@ printf '%s\n' 'fs.inotify.max_user_instances = 8192' 'fs.inotify.max_user_watche
   > /etc/sysctl.d/90-flashlight-inotify.conf
 sysctl -p /etc/sysctl.d/90-flashlight-inotify.conf
 #
+# The virus signatures (stack parameter Antivirus), if the EFS doesn't have them yet, as the scanner has just been switched
+# on: 100+ MB, onto the instance's disk for now. Not before the swap is there: checking them takes about 1 GB of memory.
+# clamd doesn't start without them, so if they can't be had, the install ends here. If the EFS has them, nothing is
+# downloaded: clamav-freshclam updates them after the reboot, and clamd takes the new ones by itself.
+# signatures FOLDER: are they there?
+signatures() { ls $1/main.c[lv]d $1/daily.c[lv]d > /dev/null 2>&1; }
+get_signatures() {
+  local try rc
+  for try in 1 2 3; do
+    rc=0
+    freshclam --quiet || rc=$?
+    # (1: they are up to date)
+    if [ $rc -le 1 ]; then return; fi
+    if [ $try -lt 3 ]; then sleep 30; fi
+  done
+  stop_install "the virus signatures can't be downloaded (freshclam, exit $rc)"
+}
+if [ "$ANTISPAM" = 'ENABLED' ] && [ "$ANTIVIRUS" = 'ENABLED' ] && ! signatures /mnt/mailserver/clamav; then get_signatures; fi
+#
 # One-time jobs after the final reboot: /etc/cron.once runs once from @reboot. install-finish puts the
 # READY check there (services up -> READY and the CloudFormation signal), only after a good install.
 cd ~
@@ -1582,24 +1601,23 @@ EOF
   # Virus scanner (stack parameter Antivirus): ClamAV (EPEL) through Rspamd; a message with a virus is rejected.
   # It needs about 1 GB of memory, twice that for some seconds while it loads new signatures (a few times a day), so
   # the template allows it on medium instance types and larger. The signature database lives on EFS: a new instance
-  # finds it there and only updates it, instead of downloading 100+ MB again. clamd reloads it by itself after an
-  # update (SelfCheck).
+  # finds it there, instead of downloading 100+ MB again, and clamav-freshclam updates it after the reboot. clamd
+  # reloads it by itself after an update (SelfCheck).
   rm -f /etc/rspamd/local.d/antivirus.conf
   if [ "$ANTIVIRUS" = 'ENABLED' ]; then
     # (the clamupdate user's ID may differ on each new instance)
     install -d -m 755 /mnt/mailserver/clamav
+    # clamd needs the signatures at its start. If the EFS has none, those downloaded in the preparation go there. (Not
+    # even those: the EFS had them then, and a server without the scanner has deleted them meanwhile, at its READY)
+    if ! signatures /mnt/mailserver/clamav; then
+      if ! signatures /var/lib/clamav; then get_signatures; fi
+      rm -f /mnt/mailserver/clamav/{main,daily,bytecode}.c[lv]d
+      cp /var/lib/clamav/*.c[lv]d /mnt/mailserver/clamav/
+    fi
     chown -R clamupdate:clamupdate /mnt/mailserver/clamav
     sed -i 's|^#\?DatabaseDirectory .*|DatabaseDirectory /mnt/mailserver/clamav|' /etc/freshclam.conf
     sed -i 's|^#\?DatabaseDirectory .*|DatabaseDirectory /mnt/mailserver/clamav|; s|^#\?TCPSocket .*|TCPSocket 3310|;
       s|^#\?TCPAddr .*|TCPAddr 127.0.0.1|' /etc/clamd.d/scan.conf
-    # the database must be in place before clamd starts: up to 3 tries (freshclam exits 1 when it is up to date)
-    for try in 1 2 3; do
-      rc=0
-      freshclam --quiet || rc=$?
-      if [ $rc -le 1 ]; then break; fi
-      if [ $try -eq 3 ]; then echo "base.sh: freshclam failed (exit $rc)"; exit 1; fi
-      sleep 30
-    done
     rspamd_conf antivirus.conf "clamav {" '  type = "clamav";' '  servers = "127.0.0.1:3310";' \
       "  scan_mime_parts = true;" '  symbol = "CLAM_VIRUS";' '  action = "reject";' \
       "  message = '\${SCANNER}: virus found: \"\${VIRUS}\"';" "  timeout = 20.0;" "  max_size = 26214400;" "}"
