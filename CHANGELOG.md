@@ -47,6 +47,8 @@ folder is frozen.
   are, for all mail together; docs/INSTALL.md says how to get the separate ones.
 - amazon-efs-utils 4.0.2 (mounts the mail storage): the current release of the EFS client. Its fixes are for ways of
   mounting that Flashlight doesn't use.
+- Macro check in attachments: two libraries of oletools are updated (pyparsing 3.3.4, msoffcrypto-tool 6.1.2). A crafted
+  PowerPoint file with false record sizes is rejected, and a fault of pyparsing 3.3.3 in reading macro code is gone.
 - libphonenumber 9.0.46 (the rules for phone numbers in the webmail's settings): new number ranges in Austria,
   Brazil, Germany, Iran, Norway, Pakistan, Taiwan, Turkey and some smaller countries.
 
