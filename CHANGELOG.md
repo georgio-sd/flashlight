@@ -222,7 +222,8 @@ folder is frozen.
   same goes for a stage 2 that is updated to 1.5 before stage 1.
 - New server: the EC2 console's system log ("Get system log") shows each step of the install and, if it fails, the reason,
   without SSH.
-- Stack updates while the server is in service (a change of settings): mail is down for about 2 minutes instead of 4 to 5.
+- Stack updates while the server is in service (a change of settings): mail is down for about a minute and a half instead of 4 to 5
+  minutes.
   The new server installs all packages and gets all files while the old one still works. If one of them fails or hangs,
   the update fails and mail wasn't down at all. Before it uses the databases, the new server makes sure that the old one
   has closed them.

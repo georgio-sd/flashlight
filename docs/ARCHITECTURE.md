@@ -297,7 +297,8 @@ mailboxes](#outgoing-mail-and-compromised-mailboxes)).
 The times are in the server's time zone (TimeZone). In each case the new instance goes through the same install.
 Mail is down for about 6 to 10 minutes, as the old instance is gone before the new one starts; other mail servers retry
 and deliver later. Only a stack update has both for a while: there the old one works until the new one has everything
-ready, and mail is down for about 2 minutes.
+ready, and mail is down for about a minute and a half (measured on t3.medium: 82 to 90 seconds until the first greeting
+on 587, 101 to 107 with the antivirus, as Postfix waits for it).
 
 ### Only one instance
 

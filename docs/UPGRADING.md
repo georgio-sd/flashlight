@@ -59,9 +59,9 @@ itself during the upgrade and then records its own release for the data (see [Wh
    and retry for several days, so incoming mail arrives after the upgrade. Webmail and IMAP are unavailable
    during this time.
 
-   (A stage 2 update that only changes settings, without maintenance mode, is much shorter: about 2 minutes without mail.
-   The new server gets its packages and files while the old one works, so a failure or a hang there doesn't stop mail at
-   all. If it fails after it has taken over, the old one is back after up to 40 minutes.)
+   (A stage 2 update that only changes settings, without maintenance mode, is much shorter: about a minute and a half
+   without mail. The new server gets its packages and files while the old one works, so a failure or a hang there doesn't
+   stop mail at all. If it fails after it has taken over, the old one is back after up to 40 minutes.)
 
 ## Upgrade steps
 
