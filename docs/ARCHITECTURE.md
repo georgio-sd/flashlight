@@ -112,7 +112,8 @@ associations, SNS subscriptions), short-lived Spot requests, and the network obj
    - downloads all of the installer's files that it needs from the config bucket, at once, and stops if one is missing;
    - mounts EFS (TLS) at `/mnt/mailserver`, with an NFS client identity of its own, and installs the helper
      scripts;
-   - stops if the data on EFS belong to a newer Flashlight release;
+   - stops if the data on EFS belong to a newer Flashlight release or to 1.0, or if an upgrade was left open that this
+     release can't undo: one from 1.0, for example, or one whose backup isn't whole;
    - makes the users that own files on the EFS, and installs the packages, those of the stack's options too (EPEL from
      the branch of this AlmaLinux minor release, a `WARN` if the pin fails; ClamAV also from the next branch, see
      [What it checks](#what-it-checks));
@@ -134,9 +135,9 @@ associations, SNS subscriptions), short-lived Spot requests, and the network obj
    *The data and the settings.* Nothing is downloaded or installed any more. Three things still need an answer from
    outside. Each has a time limit, and on data that exist none of them ends the install:
    - EC2: the Elastic IP once more (2 minutes), and whether the previous server is gone (within the 3 minutes above);
-   - Let's Encrypt: the certificate of a first install, which ends without it, and a trusted one in place of the test
-     certificate when CertificateMode is switched to production (5 minutes; if it fails, the test one stays, with a
-     `CERT` line);
+   - Let's Encrypt: a trusted certificate in place of the test one when CertificateMode is switched to production (5
+     minutes; if it fails, the test one stays, with a `CERT` line). The certificate of a first install has only the
+     limit of `base.sh` itself, and the install ends without it;
    - Route 53: the SPF, DKIM and DMARC records (2 minutes; if they can't be checked, a `WARN` line and an alert email
      with the command for later). A first install ends without them.
 

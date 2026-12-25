@@ -1619,11 +1619,21 @@ EOF
     install -d -m 755 /mnt/mailserver/clamav
     # clamd needs the signatures at its start. If the EFS has none, those downloaded in the preparation go there. (Not
     # even those: the EFS had them then, and a server without the scanner has deleted them meanwhile, at its READY)
+    # They are copied as *.new and get their names when all are there: if this server goes in the middle, the next
+    # install must not take a file that was cut off for a good one. (The first rm: what such a copy has left)
+    rm -f /mnt/mailserver/clamav/*.new
     if ! signatures /mnt/mailserver/clamav; then
       if ! signatures /var/lib/clamav; then get_signatures; fi
+      for name in $(cd /var/lib/clamav; ls *.c[lv]d); do
+        cp /var/lib/clamav/$name /mnt/mailserver/clamav/$name.new
+      done
       rm -f /mnt/mailserver/clamav/{main,daily,bytecode}.c[lv]d
-      cp /var/lib/clamav/*.c[lv]d /mnt/mailserver/clamav/
+      for name in $(cd /var/lib/clamav; ls *.c[lv]d); do
+        mv /mnt/mailserver/clamav/$name.new /mnt/mailserver/clamav/$name
+      done
     fi
+    # (from now on they are used and updated on the EFS only)
+    rm -f /var/lib/clamav/*.c[lv]d
     chown -R clamupdate:clamupdate /mnt/mailserver/clamav
     sed -i 's|^#\?DatabaseDirectory .*|DatabaseDirectory /mnt/mailserver/clamav|' /etc/freshclam.conf
     sed -i 's|^#\?DatabaseDirectory .*|DatabaseDirectory /mnt/mailserver/clamav|; s|^#\?TCPSocket .*|TCPSocket 3310|;
@@ -1716,7 +1726,7 @@ EOF
   chmod 640 /etc/rspamd/local.d/worker-controller.inc
   cat > /etc/httpd/flashlight-rspamd.conf <<'EOF'
 # Flashlight: the Rspamd web interface in the admin site (included by sites.conf). DON'T EDIT: rewritten at every
-# boot from the Flashlight release.
+# install from the Flashlight release.
 <Location "/rspamd/">
     AuthType Basic
     AuthName "Restricted Content"

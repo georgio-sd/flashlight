@@ -16,7 +16,8 @@
 #
 #   upgrade-data check      right after EFS is mounted, before anything changes, and again before the takeover: stop
 #                           if the data belong to a newer release (old code must not touch them), or to one that
-#                           this release can't upgrade any more; create the file on an empty EFS
+#                           this release can't upgrade any more, or if an upgrade was left open that "run" couldn't
+#                           undo; create the file on an empty EFS
 #   upgrade-data run        once MariaDB runs: if the data are older, back up everything an upgrade may change, then
 #                           bring them to this release step by step. A step listed in "migrations" runs its script
 #                           (upgrade-X-Y.sh from the config bucket; s3bucket/migrations/ in the repository); the
@@ -91,11 +92,16 @@ unset_value() {
 newer() { [ "$1" != "$2" ] && [ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | tail -1)" = "$1" ]; }
 # target PENDING: the release an open upgrade goes to (backup/upgrade-<from>-<to>-<date>)
 target() { local t=${1##*/upgrade-}; t=${t#*-}; echo "${t%%-*}"; }
+# origin PENDING: the release it comes from
+origin() { local t=${1##*/upgrade-}; echo "${t%%-*}"; }
 # stale PENDING: aren't the data at the release of this open upgrade? They always are: run writes flashlight= and
 # upgrade_pending= together, and restoring the backup takes both back. Only the code up to 1.4 (it raised flashlight=
 # after each step) or a hand could leave it otherwise, and then a server of an older release may have worked on the
 # data since: bringing back the backup would lose that work, so nothing does it by itself.
 stale() { [ "$(target "$1")" != "$(get flashlight)" ]; }
+stale_text() {
+  echo "an upgrade to Flashlight $(target "$1") was left open ($1), but the data are at $(get flashlight): an older server may have worked on them since, so nothing was changed. What to do: docs/UPGRADING.md, \"If an old upgrade was left open\""
+}
 # taken: does another instance have the EFS now? (it removed the flag this instance wrote, base.sh; not known without
 # the metadata)
 taken() {
@@ -388,6 +394,22 @@ case "$1" in
     if [[ " $releases " != *" $data "* ]]; then
       instance-log FAILED "the data on EFS belong to Flashlight $data, which this release can't upgrade any more: update to $bridge first, then to $this_release (docs/UPGRADING.md). Nothing changed"
       exit 1
+    fi
+    # An upgrade that was left open goes back first (run). What would stop it there is found here, while the server in
+    # service still has the EFS: data that would go back to a release this one can't upgrade, a backup that isn't whole
+    pending=$(get upgrade_pending)
+    [ -n "$pending" ] || exit 0
+    if stale $pending; then
+      instance-log FAILED "$(stale_text $pending)"
+      exit 1
+    fi
+    if [[ " $releases " != *" $(origin $pending) "* ]]; then
+      instance-log FAILED "the upgrade from Flashlight $(origin $pending) to $(target $pending) isn't finished ($pending), and this release can't upgrade the data of $(origin $pending) any more: finish it with $bridge first (install $bridge again), then update to $this_release (docs/UPGRADING.md). Nothing changed"
+      exit 1
+    fi
+    if ! bad=$(whole $efs/$pending); then
+      instance-log FAILED "the upgrade to Flashlight $(target $pending) isn't finished, and its backup $pending isn't whole (missing or damaged: $bad), so the data can't go back to it. Nothing changed. What to do: docs/UPGRADING.md, \"If the upgrade backup isn't whole\""
+      exit 1
     fi ;;
   run)
     # An upgrade that another install started and didn't finish (its instance was stopped by a Spot interruption, or by
@@ -399,7 +421,7 @@ case "$1" in
     if [ -n "$pending" ]; then
       dir=$efs/$pending to=$(target $pending)
       if stale $pending; then
-        instance-log FAILED "an upgrade to Flashlight $to was left open ($pending), but the data are at $(get flashlight): an older server may have worked on them since, so nothing was changed. What to do: docs/UPGRADING.md, \"If an old upgrade was left open\""
+        instance-log FAILED "$(stale_text $pending)"
         exit 1
       fi
       image=$(get image) os=$(get os)

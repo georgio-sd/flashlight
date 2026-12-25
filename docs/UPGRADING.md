@@ -117,7 +117,8 @@ The new instance mounts EFS and compares the release of the data with its own re
   whole backup, writes a `FAILED` line to the event log and stops. The backup stays in
   `/mnt/mailserver/backup/upgrade-<from>-<to>-<date>` for 90 days.
 - **Newer data** (an older release installed over data of a newer one), or data of 1.0: it stops before changing
-  anything and writes a `FAILED` line.
+  anything and writes a `FAILED` line. So it does with an unfinished upgrade that it can't undo (see
+  [below](#if-an-old-upgrade-was-left-open)).
 
 The upgrade is finished only when the new instance is ready (`READY`). If the install fails at any later step,
 or the services don't come up after its reboot, the instance restores the same backup before it reports the
@@ -254,6 +255,16 @@ calendar events. So the install stops and leaves the choice to you. As root, on 
 Then run step 3 again. The new install makes a new backup of the data (after bringing the old one back, in the second
 case) and upgrades them.
 
+An unfinished upgrade from 1.0 is a case of its own. The data would go back to 1.0 first, and since 1.5 a release can't
+upgrade those:
+
+```
+FAILED   the upgrade from Flashlight 1.0 to 1.4 isn't finished (backup/upgrade-1.0-1.4-20270301-021044), and this release can't upgrade the data of 1.0 any more: finish it with 1.4 first (install 1.4 again), then update to 1.5 (docs/UPGRADING.md). Nothing changed
+```
+
+Run step 3 with the templates of 1.4. Its install brings the data back and upgrades them afresh. After its `READY`,
+upgrade to the newer release.
+
 ### If the upgrade backup isn't whole
 
 Before anything is moved or dropped, the backup is checked. If a file of it is missing or damaged, the event log
@@ -264,9 +275,9 @@ FAILED   backup/upgrade-1.4-1.5-20270301-021044 isn't whole (missing or damaged:
 ```
 
 The upgrade stays open, so every next install stops at the same place until you complete the backup or give it up.
-Do either on an instance that has the EFS: a replacement that gave up after three attempts stays up, or start a
-temporary instance of your own in one of the server's subnets, with the server's security group, and mount the EFS on
-it at `/mnt/mailserver`. Work as root.
+Do either on an instance that has the EFS: the server in service, if there is one, or a replacement that gave up after
+three attempts and stays up. Or start a temporary instance of your own in one of the server's subnets, with the
+server's security group, and mount the EFS on it at `/mnt/mailserver`. Work as root.
 
 **Complete the backup.** In order:
 
