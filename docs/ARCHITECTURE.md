@@ -481,7 +481,10 @@ nothing on the EFS, or it would hang with the others. During the break it does n
 
 An ordinary restart can't work here, as it waits for services that don't stop. `systemctl reboot --force --force` skips
 them, but writes all disks first and hangs when the EFS doesn't answer again. So the kernel is told directly (`b` in
-`/proc/sysrq-trigger`). MariaDB recovers at the start as after a power failure.
+`/proc/sysrq-trigger`). MariaDB recovers at the start as after a power failure. After a break of 20 minutes mail was back
+about a minute after the connection. After a shorter one, when the EFS still has the server's locks, it keeps them for the
+old boot for up to 90 seconds more: MariaDB waits for them, and logins and incoming mail with it (measured after 6
+minutes: a minute and a half).
 
 `install-finish` enables the service at `READY`. If it can't see the mount or its lease for 5 minutes, there is one `WARN`
 line. With `watch` instead of `restart` in `/usr/local/etc/efs-recover-mode` it only writes a `WARN` line about what it would
