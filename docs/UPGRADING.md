@@ -245,6 +245,36 @@ previous server comes back by itself (`RESUME`).
 
 Don't cancel an update that only takes long: a failed install reports itself, after it has brought the data back.
 
+### If the previous server didn't stop
+
+```
+FAILED   base.sh stopped: the previous server (i-0123456789abcdef0) still runs, and didn't say within 3 minutes that it has stopped its services: the databases weren't touched. ...
+```
+
+This can happen in an update without maintenance mode. The new server had asked the previous one to stop and got no
+answer. Two servers on the same databases would destroy them, so the new one gave up. Nothing was changed. Another try ends
+the same way as long as the previous server runs and doesn't stop.
+
+First wait a few minutes. If the previous server only had no connection to the mail storage, it comes back by itself: the
+event log gets its `STOP` and `RESUME` lines, and mail works. Then run the update again.
+
+If it doesn't come back, mail is down, as the public address went to the new server. Take one of the two ways:
+
+- **Let it take over again.** Log in to the previous server, the instance named in the message. It has another public
+  address for now, see the EC2 console. Then run:
+
+  ```
+  sudo systemctl start double-inst-prot
+  ```
+
+  After about a minute and a half the event log shows `RESUME`, and mail works. Then run the update again. If the
+  command doesn't help, take the second way.
+- **Terminate it** in the EC2 console. Its Auto Scaling group starts a new one, which installs itself with your data in
+  6 to 10 minutes. Then run the update again.
+
+If the message says that the previous server is `still shutting down after 10 minutes`, wait until the EC2 console shows it
+as terminated. Terminating it once more can help.
+
 ### If an old upgrade was left open
 
 ```

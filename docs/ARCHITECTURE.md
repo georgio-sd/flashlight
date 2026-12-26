@@ -130,11 +130,13 @@ associations, SNS subscriptions), short-lived Spot requests, and the network obj
    - writes the `BOOT` line, and the `WARN` lines from before the takeover; warns (`WARN`) if the stage 2 template is of
      another release than the installer files (`FLASHLIGHT_TEMPLATE` in UserData; a new release changes it, so
      a stage 2 update to it always replaces the instance);
-   - waits until the previous server has stopped its services (its `STOP` line), at most 3 minutes.
+   - waits until the previous server has stopped its services (its `STOP` line). If it still runs without that line after 3
+     minutes, or is still shutting down after 10, the install ends here (see [Only one instance](#only-one-instance)).
 
    *The data and the settings.* Nothing is downloaded or installed any more. Three things still need an answer from
-   outside. Each has a time limit, and on data that exist none of them ends the install:
-   - EC2: the Elastic IP once more (2 minutes), and whether the previous server is gone (within the 3 minutes above);
+   outside. Each has a time limit, and on data that exist a missing answer doesn't end the install:
+   - EC2: the Elastic IP once more (2 minutes), and whether the previous server is gone (15 seconds each time, within the 3
+     minutes above);
    - Let's Encrypt: a trusted certificate in place of the test one when CertificateMode is switched to production (5
      minutes; if it fails, the test one stays, with a `CERT` line). The certificate of a first install has only the
      limit of `base.sh` itself, and the install ends without it;
@@ -336,12 +338,26 @@ nothing: a mark on its disk (`/usr/local/etc/coming-back`) makes it go on where 
 its flag meanwhile, this one stops again and leaves the address alone.
 
 The newer instance waits until the previous server has stopped before it uses the data. It looks for the `STOP` line with
-its own ID, from each server whose flag it found. An instance that EC2 calls terminated, or doesn't know, needs no line;
-one that is shutting down may still have the databases open. After 3 minutes without an answer there is a `WARN` line,
-and the databases decide: `base.sh` tries the lock that a running MariaDB holds on `mysql/aria_log_control`. If it is
-still taken after 3 more minutes, the install stops, and the databases stay untouched. (MariaDB itself wouldn't notice in
-time: InnoDB locks its files only with external locking, which is off by default.) The lock also stays for a while after a
-server that was gone without a shutdown, until the EFS gives it up.
+its own ID, from each server whose flag it found, and asks EC2 about those that haven't written one:
+
+| EC2 says | What the install does |
+|---|---|
+| terminated, stopped, or doesn't know it | Goes on: it needs no line |
+| running | Waits 3 minutes for the line, then ends |
+| shutting down, stopping | May have the databases open: waits up to 10 minutes, then ends |
+| nothing (no answer in all that time) | After 3 minutes a `WARN` line, and the lock of the databases decides |
+| an instance of another stack (its tag `aws:cloudformation:stack-name`) | Goes on: its flag came with data restored from a copy of that server's EFS |
+
+An install that ends there hasn't touched the databases, and writes the flags of the servers it asked about again: the
+next attempt finds them and asks once more. Its own flag stays too, so a previous server that only had no connection to
+the EFS sees it when the connection is back, stops, and takes over again once the new one is gone. One whose
+`services-shutdown` doesn't run can't do that: its services go on, but without the public address, which the new one had
+taken. What to do then: [UPGRADING](UPGRADING.md#if-the-previous-server-didnt-stop).
+
+Before it starts MariaDB, `base.sh` also tries the lock that a running one holds on `mysql/aria_log_control` (it holds
+another on `mysql/ibdata1`, and a second MariaDB doesn't start while they are taken). If it is still taken after 3
+minutes, the install ends. It stays for up to 90 seconds after a server that was gone without a shutdown. A free lock
+isn't proof, though (see [Data on EFS](#data-on-efs)), so EC2 is asked first.
 
 An instance that is still installing is guarded the same way: from its flag on, the install guard
 (`flashlight-guard.service`, `install-finish guard`) checks it every 5 seconds. Two installs can meet when the old
@@ -437,6 +453,12 @@ The connection to EFS breaks now and then and is made anew at once, a few times 
 after that. Postfix's processes take turns at a port with such a lock, in `pid/` of the queue, and a stuck one means no
 greeting on that port. So `pid/` is a small RAM disk on the instance (`/etc/fstab`); the messages in the queue stay on
 the EFS.
+
+A short break takes no lock away from the server that holds it. After more than 90 seconds without a connection the EFS
+gives its locks up as soon as **another client asks for them**; until then the server keeps them, and has them again when
+the connection is back. If they are gone, the server isn't told: MariaDB goes on, but every write to `ibdata1` fails, it
+can't be stopped any more (`systemctl stop` doesn't end), and its log grows by hundreds of MB a minute. Then only
+`kill -9` helps; it starts again with all of its data. So nothing may ask for the lock while the server may be alive.
 
 ## Configuration: Flashlight's and the admin's
 

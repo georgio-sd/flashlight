@@ -553,28 +553,67 @@ if [ -f /root/events-later ]; then
 fi
 #
 # The previous server stops its services when it sees the flag, within about 20 seconds, and nothing here may work on
-# the data before that. Its STOP line in the event log says that it has: the one with this instance's ID, as lines of
-# earlier takeovers are there too (services-shutdown, also of 1.4, or the install guard of an instance that never was
-# READY). An instance that is gone writes none: EC2 says that it is terminated, or doesn't know it. One that is still
-# shutting down may have the databases open. After 3 minutes the install goes on: the databases are looked at below.
-stopped() {
-  local state
+# the data before that. Whether it has, for each server whose flag was there:
+# - Its STOP line in the event log says so: the one with this instance's ID, as lines of earlier takeovers are there too
+#   (services-shutdown, also of 1.4, or the install guard of an instance that never was READY).
+# - An instance that is gone writes none: EC2 calls it terminated or stopped, or doesn't know it.
+# - One that runs, and has written none after 3 minutes, may still work on the databases: it has no connection to the
+#   EFS, say, or its services-shutdown doesn't run. The install ends here.
+# - One that is shutting down may have the databases open. It gets 10 minutes, then the install ends too.
+# - If EC2 never said how it is, the databases decide (databases_free, below).
+# EC2 is asked first because databases_free isn't harmless: a server without a connection to the EFS for more than 90
+# seconds keeps its locks there only until another client asks for them.
+declare -A ec2_says=()
+# has_stopped ID: nothing to wait for from this server
+has_stopped() {
+  local out state stack
   grep -qsE "^[^ ]+ [^ ]+ $1 .* STOP +instance $instid took over the EFS" /mnt/mailserver/log/instance.log && return
-  state=$(timeout 15 aws ec2 describe-instances --instance-ids $1 --region $AWS_REGION \
-    --query 'Reservations[0].Instances[0].State.Name' --output text 2>&1) || true
-  [ "$state" = terminated ] || [ "$state" = None ] || [[ "$state" == *InvalidInstanceID.NotFound* ]]
+  out=$(timeout 15 aws ec2 describe-instances --instance-ids $1 --region $AWS_REGION --output text --query \
+    'Reservations[0].Instances[0].[State.Name, Tags[?Key==`aws:cloudformation:stack-name`]|[0].Value]' 2>&1) || true
+  [[ "$out" != *InvalidInstanceID.NotFound* ]] || return 0
+  read -r state stack <<< "$out" || true
+  case "$state" in
+    terminated | stopped | None) return 0 ;;
+    running | pending | shutting-down | stopping) ec2_says[$1]=$state ;;
+    # (no answer this time: what it said before counts)
+    *) return 1 ;;
+  esac
+  # A server of another stack has an EFS of its own: its flag came with data restored from a copy
+  [ -n "$stack" ] && [ "$stack" != None ] && [ "$stack" != "$STACK" ]
 }
-give_up=$(( $(cut -d. -f1 /proc/uptime) + 180 ))
-while true; do
-  running=""
-  for id in $previous; do stopped $id || running="$running $id"; done
-  previous=${running# }
-  if [ -z "$previous" ] || [ "$(cut -d. -f1 /proc/uptime)" -ge $give_up ]; then break; fi
-  sleep 3
+# refuse "reason": the install ends, and the databases stay untouched. The servers that may still work on them get their
+# flags back: the next install asks only about those whose flags it finds. This one's flag stays: when a previous server
+# sees it, it stops, and takes over again once this one is gone (services-shutdown)
+refuse() {
+  local id
+  for id in $previous; do printf "Do not delete this file" > /mnt/mailserver/flag-ec2id-$id; done
+  stop_install "$1"
+}
+began=$(cut -d. -f1 /proc/uptime)
+while [ -n "$previous" ]; do
+  waiting="" running="" closing=""
+  for id in $previous; do
+    if has_stopped $id; then continue; fi
+    waiting="$waiting $id"
+    case "${ec2_says[$id]}" in
+      running | pending) running="$running $id" ;;
+      shutting-down | stopping) closing="$closing $id" ;;
+    esac
+  done
+  previous=${waiting# }
+  waited=$(( $(cut -d. -f1 /proc/uptime) - began ))
+  if [ -n "$previous" ] && [ $waited -ge 180 ]; then
+    if [ -n "$running" ]; then
+      refuse "the previous server (${running# }) still runs, and didn't say within 3 minutes that it has stopped its services: the databases weren't touched. If it only had no connection to the EFS, it comes back by itself. If not, run on it: sudo systemctl start double-inst-prot; or terminate it in the EC2 console. Then update again: docs/UPGRADING.md, \"If the previous server didn't stop\""
+    elif [ -z "$closing" ]; then
+      /usr/local/sbin/instance-log WARN "the previous server ($previous) didn't say within 3 minutes that it has stopped its services, and EC2 doesn't say whether it runs; the install goes on if nobody uses the databases"
+      break
+    elif [ $waited -ge 600 ]; then
+      refuse "the previous server (${closing# }) is still shutting down after 10 minutes and may have the databases open: they weren't touched. Wait until EC2 shows it as terminated (terminating it once more can help). Then update again: docs/UPGRADING.md, \"If the previous server didn't stop\""
+    fi
+  fi
+  if [ -n "$previous" ]; then sleep 3; fi
 done
-if [ -n "$previous" ]; then
-  /usr/local/sbin/instance-log WARN "the previous server ($previous) didn't say within 3 minutes that it has stopped its services; the install goes on if nobody uses the databases"
-fi
 #
 # ---------------------------------------------------------------------------------------------------------------------
 # The data
@@ -653,10 +692,13 @@ printf '[Service]\nOOMScoreAdjust=-500\n' > /etc/systemd/system/mariadb.service.
 restart_unit mariadb
 systemctl enable mariadb
 #
-# Two MariaDB servers on the same files would destroy them, and MariaDB alone doesn't prevent it: InnoDB takes no lock
-# on its files unless external locking is on (it is off by default), only Aria locks its control file. So that lock is
-# tried here before MariaDB starts. It is taken if the previous server didn't stop, or if it was gone without closing
-# the files: the EFS keeps the locks of a lost client for a while. At most 3 minutes; the databases aren't touched.
+# Two MariaDB servers on the same files would destroy them. A running one holds locks on two of them, ibdata1 (InnoDB)
+# and aria_log_control (Aria), and a second one doesn't start while they are taken. One of them is tried here before
+# MariaDB starts, to wait for it and to say what is wrong. It is taken if a server still uses the databases, or was gone
+# without closing them: the EFS keeps the locks of a lost client for up to 90 seconds. At most 3 minutes; the databases
+# aren't touched.
+# "Free" isn't proof: a server without a connection to the EFS for more than 90 seconds loses its locks as soon as another
+# client asks for them, here for example, and goes on without them. That is why EC2 was asked before (has_stopped).
 # (On a first install the file isn't there yet)
 databases_free() {
   [ -f /mnt/mailserver/mysql/aria_log_control ] || return 0
@@ -666,7 +708,7 @@ databases_free() {
 for try in $(seq 45); do
   if databases_free; then break; fi
   if [ $try -eq 45 ]; then
-    stop_install "the databases on the EFS are still in use after 3 minutes (the previous server: ${previous:-has stopped}), and weren't touched. Terminate the server that uses them, then start the install again"
+    refuse "the databases on the EFS are still in use after 3 minutes (the previous server: ${previous:-has stopped}), and weren't touched. Terminate the server that uses them, then start the install again"
   fi
   sleep 4
 done
@@ -676,7 +718,7 @@ for try in 1 2 3 4 5; do
   if systemctl start mariadb; then break; fi
   if [ $try -eq 5 ]; then
     error=$(grep -hs ERROR /var/log/mariadb/mariadb.log | tail -1 | cut -c1-200)
-    stop_install "MariaDB doesn't start on the databases of the EFS (${error:-see its log}); their upgrade, if there is one, hasn't begun"
+    refuse "MariaDB doesn't start on the databases of the EFS (${error:-see its log}); their upgrade, if there is one, hasn't begun"
   fi
   sleep 25
 done

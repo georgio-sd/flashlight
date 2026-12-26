@@ -189,6 +189,10 @@ folder is frozen.
   meetings from people outside no longer reached the calendar, Flashlight's cron jobs were those of the failed server
   (no weekly price check after a failed change from Spot to On-Demand), and the virus scanner's signatures were gone
   after a failed switching-off of the antivirus.
+- Stack updates: when the previous server didn't stop its services in time, because it had lost its connection to the mail
+  storage for example, the new one could start on the databases while the old one still used them. It now ends the update
+  before it touches the databases, and says which server it is and what to do: docs/UPGRADING.md, "If the previous server
+  didn't stop".
 - Mail programs got no answer from the server for up to a minute and a half at random moments, a few times a day at most: when
   the connection to the mail storage (EFS) broke for a moment, Postfix waited for a lock there. Its locks are on the
   server itself now.

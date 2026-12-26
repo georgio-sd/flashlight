@@ -387,6 +387,10 @@ The release fixes what was done on `develop` and builds the bridge from the prev
       first. (An ordinary termination lets the server send its FAILURE, and before that line the data aren't changed yet);
     - an update whose new server can't install a package (a wrong name in the bucket's `base.sh`): the server in service
       takes mail all the time, and there is no `BOOT` line;
+    - an update while the previous server has no connection to the EFS for 8 minutes (nftables: drop port 2049) and writes to
+      its databases: the new one ends after 3 minutes, a second update at once ends too, and neither asks for the lock of
+      the databases; when the connection is back, the previous server is in service again with the address, and no data
+      are lost;
     - the connection to the EFS broken by hand a few times on a server in service (`ss -K dport = 2049`): ports 25, 587
       and 993 go on answering;
     - an instance of the old group replaced during an update (terminate it by hand): CloudTrail has no `SignalResource`
