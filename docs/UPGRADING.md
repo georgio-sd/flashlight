@@ -255,20 +255,23 @@ This can happen in an update without maintenance mode. The new server had asked 
 answer. Two servers on the same databases would destroy them, so the new one gave up. Nothing was changed. Another try ends
 the same way as long as the previous server runs and doesn't stop.
 
-First wait a few minutes. If the previous server only had no connection to the mail storage, it comes back by itself: the
-event log gets its `STOP` and `RESUME` lines, and mail works. Then run the update again.
+First wait a few minutes. If the previous server had no connection to the mail storage for a short time, it comes back by
+itself: the event log gets its `STOP` and `RESUME` lines, and mail works. Then run the update again.
 
-If it doesn't come back, mail is down, as the public address went to the new server. Take one of the two ways:
+It doesn't always come back. After a break of more than about 10 minutes its MariaDB may hang, as it has lost the locks of
+its files. Mail is down then, as the public address went to the new server. Take one of the two ways:
 
 - **Let it take over again.** Log in to the previous server, the instance named in the message. It has another public
   address for now, see the EC2 console. Then run:
 
   ```
+  sudo pkill -9 mariadbd
   sudo systemctl start double-inst-prot
   ```
 
-  After about a minute and a half the event log shows `RESUME`, and mail works. Then run the update again. If the
-  command doesn't help, take the second way.
+  The first command ends a MariaDB that hangs (`systemctl stop` can't). It starts again by itself and has all of its
+  data; for one that doesn't hang the command is harmless. After about a minute and a half the event log shows `RESUME`,
+  and mail works. Then run the update again. If the commands don't help, take the second way.
 - **Terminate it** in the EC2 console. Its Auto Scaling group starts a new one, which installs itself with your data in
   6 to 10 minutes. Then run the update again.
 

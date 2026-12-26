@@ -349,10 +349,11 @@ its own ID, from each server whose flag it found, and asks EC2 about those that 
 | an instance of another stack (its tag `aws:cloudformation:stack-name`) | Goes on: its flag came with data restored from a copy of that server's EFS |
 
 An install that ends there hasn't touched the databases, and writes the flags of the servers it asked about again: the
-next attempt finds them and asks once more. Its own flag stays too, so a previous server that only had no connection to
-the EFS sees it when the connection is back, stops, and takes over again once the new one is gone. One whose
-`services-shutdown` doesn't run can't do that: its services go on, but without the public address, which the new one had
-taken. What to do then: [UPGRADING](UPGRADING.md#if-the-previous-server-didnt-stop).
+next attempt finds them and asks once more. Its own flag stays too, so a previous server that had no connection to the
+EFS for a few minutes sees it when the connection is back, stops, and takes over again once the new one is gone. Two can't
+do that and need the admin: one after a long break, whose MariaDB has lost its locks and doesn't stop any more (see [Data
+on EFS](#data-on-efs)), and one whose `services-shutdown` doesn't run. Mail is down then, as the new one had taken the
+public address. What to do: [UPGRADING](UPGRADING.md#if-the-previous-server-didnt-stop).
 
 Before it starts MariaDB, `base.sh` also tries the lock that a running one holds on `mysql/aria_log_control` (it holds
 another on `mysql/ibdata1`, and a second MariaDB doesn't start while they are taken). If it is still taken after 3
@@ -455,10 +456,13 @@ greeting on that port. So `pid/` is a small RAM disk on the instance (`/etc/fsta
 the EFS.
 
 A short break takes no lock away from the server that holds it. After more than 90 seconds without a connection the EFS
-gives its locks up as soon as **another client asks for them**; until then the server keeps them, and has them again when
-the connection is back. If they are gone, the server isn't told: MariaDB goes on, but every write to `ibdata1` fails, it
-can't be stopped any more (`systemctl stop` doesn't end), and its log grows by hundreds of MB a minute. Then only
-`kill -9` helps; it starts again with all of its data. So nothing may ask for the lock while the server may be alive.
+gives its locks up as soon as **another client asks for them**, so nothing may ask while the server may be alive. After a
+long break they are gone without anyone asking: measured, a server still had them after 8 minutes, but not after 20.
+
+The programs aren't told that their locks are gone. MariaDB looks alive, but every write to `ibdata1` fails, it can't be
+stopped any more (`systemctl stop` doesn't end), and its log grows by hundreds of MB a minute until the disk is full. The
+kernel's log has `NFS: ... lost N locks`. The way out is `sudo pkill -9 mariadbd` on that server: systemd starts MariaDB
+again after 30 seconds, with all of its data.
 
 ## Configuration: Flashlight's and the admin's
 

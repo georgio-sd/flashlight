@@ -562,7 +562,7 @@ fi
 # - One that is shutting down may have the databases open. It gets 10 minutes, then the install ends too.
 # - If EC2 never said how it is, the databases decide (databases_free, below).
 # EC2 is asked first because databases_free isn't harmless: a server without a connection to the EFS for more than 90
-# seconds keeps its locks there only until another client asks for them.
+# seconds loses its locks there as soon as another client asks for them (after a long break also by themselves).
 declare -A ec2_says=()
 # has_stopped ID: nothing to wait for from this server
 has_stopped() {
@@ -604,7 +604,7 @@ while [ -n "$previous" ]; do
   waited=$(( $(cut -d. -f1 /proc/uptime) - began ))
   if [ -n "$previous" ] && [ $waited -ge 180 ]; then
     if [ -n "$running" ]; then
-      refuse "the previous server (${running# }) still runs, and didn't say within 3 minutes that it has stopped its services: the databases weren't touched. If it only had no connection to the EFS, it comes back by itself. If not, run on it: sudo systemctl start double-inst-prot; or terminate it in the EC2 console. Then update again: docs/UPGRADING.md, \"If the previous server didn't stop\""
+      refuse "the previous server (${running# }) still runs, and didn't say within 3 minutes that it has stopped its services: the databases weren't touched. If it lost its connection to the EFS for a few minutes, it comes back by itself; after a long break it may not. Then run on it: sudo pkill -9 mariadbd; sudo systemctl start double-inst-prot; or terminate it in the EC2 console. Then update again: docs/UPGRADING.md, \"If the previous server didn't stop\""
     elif [ -z "$closing" ]; then
       /usr/local/sbin/instance-log WARN "the previous server ($previous) didn't say within 3 minutes that it has stopped its services, and EC2 doesn't say whether it runs; the install goes on if nobody uses the databases"
       break
@@ -698,7 +698,8 @@ systemctl enable mariadb
 # without closing them: the EFS keeps the locks of a lost client for up to 90 seconds. At most 3 minutes; the databases
 # aren't touched.
 # "Free" isn't proof: a server without a connection to the EFS for more than 90 seconds loses its locks as soon as another
-# client asks for them, here for example, and goes on without them. That is why EC2 was asked before (has_stopped).
+# client asks for them, here for example, and after a long break without being asked. It goes on without them. That is
+# why EC2 was asked before (has_stopped).
 # (On a first install the file isn't there yet)
 databases_free() {
   [ -f /mnt/mailserver/mysql/aria_log_control ] || return 0
