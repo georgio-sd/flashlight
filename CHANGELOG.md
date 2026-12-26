@@ -26,8 +26,13 @@ folder is frozen.
 
 ### Upgrading from 1.4
 
-Follow [docs/UPGRADING.md](docs/UPGRADING.md). No parameter needs to change: keep them all as they are. Update stage 1
-first: a stage 2 that is updated to 1.5 before it fails at once and leaves the server in service alone.
+Follow [docs/UPGRADING.md](docs/UPGRADING.md). It has three steps, in this order, and none of them can be left out:
+
+1. maintenance mode: stage 2 with `x-maintenance.yaml`;
+2. stage 1 with `1-dns-preset.yaml`;
+3. stage 2 with `2-deployment.yaml`, back to service.
+
+No parameter needs to change: keep them all as they are.
 
 The data need no migration: the event log shows `UPGRADE data 1.4 -> 1.5` and `UPGRADE data now at 1.5`. If the
 install fails before the server is ready, the data go back to 1.4 by themselves (`data back at Flashlight 1.4`).
