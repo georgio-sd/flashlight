@@ -24,6 +24,17 @@ folder is frozen.
 | SabreDAV (CalDAV/CardDAV server) | 4.7.1 | 4.7.1 |
 | libphonenumber (phone numbers) | 9.0.45 | **9.0.46** |
 
+### Upgrading from 1.4
+
+Follow [docs/UPGRADING.md](docs/UPGRADING.md). No parameter needs to change: keep them all as they are. Update stage 1
+first: a stage 2 that is updated to 1.5 before it fails at once and leaves the server in service alone.
+
+The data need no migration: the event log shows `UPGRADE data 1.4 -> 1.5` and `UPGRADE data now at 1.5`. If the
+install fails before the server is ready, the data go back to 1.4 by themselves (`data back at Flashlight 1.4`).
+
+From 1.1, 1.2 or 1.3, upgrade straight to 1.5 and keep the parameters; read the notes of the releases in between too.
+From 1.0, upgrade to 1.4 first: a new server of 1.5 refuses the data of 1.0.
+
 ### Changed
 
 - Calendars and contacts are no longer beta. They were tested step by step, by scripts that work in the programs as
@@ -51,7 +62,6 @@ folder is frozen.
   PowerPoint file with false record sizes is rejected, and a fault of pyparsing 3.3.3 in reading macro code is gone.
 - libphonenumber 9.0.46 (the rules for phone numbers in the webmail's settings): new number ranges in Austria,
   Brazil, Germany, Iran, Norway, Pakistan, Taiwan, Turkey and some smaller countries.
-
 - **Upgrades from 1.0 go through 1.4.** The new server refuses the data of 1.0, before it takes the running server's place:
   update to 1.4 first, then to 1.5. From 1.1 and later, upgrade straight to 1.5.
 
