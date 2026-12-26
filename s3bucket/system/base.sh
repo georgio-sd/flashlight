@@ -690,6 +690,24 @@ printf '[Service]\nOOMScoreAdjust=-500\n' > /etc/systemd/system/mariadb.service.
 # the package restarts it only after a crash signal (on-abort); an exit on an error (a short EFS outage, a lost
 # NFS lock) left it stopped and the server without logins
 restart_unit mariadb
+# Its log can fill the disk within minutes: a MariaDB that has lost the locks of its files writes hundreds of MB a minute
+# (docs/ARCHITECTURE.md, "Data on EFS"), and logrotate looks once a day. So before each start of MariaDB a log over 500 MB
+# is cut to its last megabyte. "-": whatever goes wrong with that, MariaDB starts; "+": as root
+# (On a full disk this start still fails: systemd has made no private /tmp for it. Its next try, 30 seconds later, works)
+cat > /usr/local/sbin/mariadb-log-trim <<'EOF'
+#!/bin/bash
+# Flashlight (base.sh; rewritten on every new instance), run by systemd before each start of MariaDB: a mariadb.log over
+# 500 MB is cut to its last megabyte. That needs no room, so it works on a full disk too: the last megabyte is copied over
+# the beginning of the file, then the rest is cut off.
+log=/var/log/mariadb/mariadb.log
+size=$(stat -c %s $log 2> /dev/null) && [ "$size" -gt $((500 * 1024 * 1024)) ] || exit 0
+tail -c 1M $log | dd of=$log conv=notrunc status=none && truncate -s 1M $log &&
+  echo "$log had $((size / 1024 / 1024)) MB: only its last megabyte is kept"
+EOF
+chmod 755 /usr/local/sbin/mariadb-log-trim
+printf '[Service]\nExecStartPre=-+/usr/bin/timeout -k 5 60 /usr/local/sbin/mariadb-log-trim\n' \
+  > /etc/systemd/system/mariadb.service.d/log.conf
+systemctl daemon-reload
 systemctl enable mariadb
 #
 # Two MariaDB servers on the same files would destroy them. A running one holds locks on two of them, ibdata1 (InnoDB)

@@ -193,6 +193,8 @@ folder is frozen.
   storage for example, the new one could start on the databases while the old one still used them. It now ends the update
   before it touches the databases, and says which server it is and what to do: docs/UPGRADING.md, "If the previous server
   didn't stop".
+- After a long break of the connection to the mail storage (EFS), MariaDB's log could fill the server's disk. When MariaDB
+  starts, a log over 500 MB is now cut to its last megabyte.
 - Mail programs got no answer from the server for up to a minute and a half at random moments, a few times a day at most: when
   the connection to the mail storage (EFS) broke for a moment, Postfix waited for a lock there. Its locks are on the
   server itself now.

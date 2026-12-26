@@ -462,7 +462,8 @@ long break they are gone without anyone asking: measured, a server still had the
 The programs aren't told that their locks are gone. MariaDB looks alive, but every write to `ibdata1` fails, it can't be
 stopped any more (`systemctl stop` doesn't end), and its log grows by hundreds of MB a minute until the disk is full. The
 kernel's log has `NFS: ... lost N locks`. The way out is `sudo pkill -9 mariadbd` on that server: systemd starts MariaDB
-again after 30 seconds, with all of its data.
+again after 30 seconds, with all of its data. Before each start a `mariadb.log` over 500 MB is cut to its last megabyte
+(`mariadb-log-trim`), so the disk has room again.
 
 ## Configuration: Flashlight's and the admin's
 
@@ -1001,7 +1002,7 @@ password), loads nothing from outside, and sends a strict Content-Security-Polic
 | `/var/log/rspamd/rspamd.log` | Rspamd, one line per checked message | Daily, 10 days |
 | `/var/log/httpd/` | Apache | Weekly, 4 weeks |
 | `/var/log/php-fpm/` | PHP-FPM (`error.log`), PHP errors of the admin site (`www-error.log`) | Weekly, 4 weeks |
-| `/var/log/mariadb/mariadb.log` | MariaDB | By size (its package's rule: from 50 MB monthly, 500 MB at once), 6 kept |
+| `/var/log/mariadb/mariadb.log` | MariaDB | By size (its package's rule: from 50 MB monthly, 500 MB at once), 6 kept. Over 500 MB at a start of MariaDB: only the last megabyte is kept |
 | `/var/log/secure` | SSH logins, sudo | Weekly, 4 weeks |
 | `/var/log/fail2ban.log` | Bans and unbans | Weekly, 4 weeks |
 | `/var/log/messages`, `journalctl` | The system and all services | Weekly, 4 weeks; the journal by size |
