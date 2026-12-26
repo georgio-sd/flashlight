@@ -248,6 +248,8 @@ Resources:
       - 'system/base.sh'
       - 'system/double-inst-prot.service'
       - 'system/services-shutdown'
+      - 'system/efs-recover.service'
+      - 'system/efs-recover'
       - 'system/valkey-check'
       - 'system/storage-stats'
       - 'mariadb/db-backup'

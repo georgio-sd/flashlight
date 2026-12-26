@@ -277,6 +277,7 @@ with it subscribes it again. The server never subscribes anyone itself.
 | The newer instance is gone, but the older one can't read which release the data belong to for 6 minutes | `services-shutdown` | One, and one more ("up again") when it is back |
 | The newer instance is gone, but the older one can't use the data | `services-shutdown` | One, when no stack operation runs any more: "its data belong to a newer release" (the admin acts), or "installing it on a new instance" (it asked for one) |
 | An older instance is taking over again after a newer one is gone, but its services or the Elastic IP aren't back after 6 minutes | `services-shutdown` | One, and one more ("up again") when everything is back |
+| The server restarted itself after a long break of the connection to EFS | `efs-recover` | One, after the restart |
 | The install can't start | UserData | One per attempt, about every 35 minutes, also during a stack create or update (which then fails). No "up again" afterwards: without the bucket and EFS the instance has nowhere to record the failure |
 | No instance for 15 minutes | CloudWatch alarm `<stack>-no-mail-server-instance` on the group's `GroupInServiceInstances` metric (collected only with AlertEmail, at no cost) | ALARM once, OK when an instance runs again. AWS has no capacity for the instance types (Spot or On-Demand); a normal replacement leaves the group empty for a few minutes only. A new alarm goes from INSUFFICIENT_DATA to OK and sends one OK email: when AlertEmail is set on an existing stack and when maintenance ends (the alarm is made again). A stack update keeps the alarm and its state |
 
@@ -350,10 +351,10 @@ its own ID, from each server whose flag it found, and asks EC2 about those that 
 
 An install that ends there hasn't touched the databases, and writes the flags of the servers it asked about again: the
 next attempt finds them and asks once more. Its own flag stays too, so a previous server that had no connection to the
-EFS for a few minutes sees it when the connection is back, stops, and takes over again once the new one is gone. Two can't
-do that and need the admin: one after a long break, whose MariaDB has lost its locks and doesn't stop any more (see [Data
-on EFS](#data-on-efs)), and one whose `services-shutdown` doesn't run. Mail is down then, as the new one had taken the
-public address. What to do: [UPGRADING](UPGRADING.md#if-the-previous-server-didnt-stop).
+EFS sees it when the connection is back, stops, and takes over again once the new one is gone (after a long break with the
+help of `efs-recover`, see [After a long break](#after-a-long-break)). One whose `services-shutdown` doesn't run can't do
+that and needs the admin. Mail is down then, as the new one had taken the public address. What to do:
+[UPGRADING](UPGRADING.md#if-the-previous-server-didnt-stop).
 
 Before it starts MariaDB, `base.sh` also tries the lock that a running one holds on `mysql/aria_log_control` (it holds
 another on `mysql/ibdata1`, and a second MariaDB doesn't start while they are taken). If it is still taken after 3
@@ -385,7 +386,7 @@ exist only while the step runs, and not by process numbers.
 | READY | Installed, rebooted, services up |
 | FAILED | An install, a data upgrade or a web application update failed, with the reason and where the log is |
 | REPLACE | The instance asks for a replacement, and why |
-| SHUTDOWN, REBOOT | The instance goes down or reboots |
+| SHUTDOWN, REBOOT | The instance goes down or reboots; also, after the boot, that it had restarted itself after a long break of the connection to EFS |
 | STOP, RESUME | The instance stops its services (before its own replacement, or for another instance that took over the EFS), or takes over again |
 | UPGRADE | Data upgrades between releases, and web application updates |
 | CERT | The switch from the test certificate to a trusted one (CertificateMode), or why it didn't work |
@@ -461,9 +462,31 @@ long break they are gone without anyone asking: measured, a server still had the
 
 The programs aren't told that their locks are gone. MariaDB looks alive, but every write to `ibdata1` fails, it can't be
 stopped any more (`systemctl stop` doesn't end), and its log grows by hundreds of MB a minute until the disk is full. The
-kernel's log has `NFS: ... lost N locks`. The way out is `sudo pkill -9 mariadbd` on that server: systemd starts MariaDB
-again after 30 seconds, with all of its data. Before each start a `mariadb.log` over 500 MB is cut to its last megabyte
-(`mariadb-log-trim`), so the disk has room again.
+kernel's log has `NFS: ... lost N locks`. Before each start of MariaDB a `mariadb.log` over 500 MB is cut to its last
+megabyte (`mariadb-log-trim`), so the disk has room again.
+
+### After a long break
+
+The `efs-recover` service brings such a server back. The kernel tells it how long the EFS hasn't answered: `lease_expired`
+of the mount in `/proc/self/mountstats` counts the seconds since the lease of the NFS client ran out, 90 seconds
+(`lease_time`) after the last answer, and is 0 as long as the EFS answers. The service reads it every 15 seconds and touches
+nothing on the EFS, or it would hang with the others. During the break it does nothing. Once the EFS answers again:
+
+| The break | What it does |
+|---|---|
+| Under 5 minutes | Nothing: the programs go on |
+| 5 minutes or more | Restarts the server by force, at once. After the boot there is a `REBOOT` line with the length of the break, and an alert email |
+| 5 minutes or more, and another instance has written its flag meanwhile (a stack update) | Kills MariaDB, which may hang and couldn't stop. `services-shutdown` does the rest: `STOP`, and `RESUME` once the other instance is gone. No restart: it would start the services before the flag is looked at |
+| 5 minutes or more, on an instance whose services are stopped, as another one has the EFS | Nothing |
+
+An ordinary restart can't work here, as it waits for services that don't stop. `systemctl reboot --force --force` skips
+them, but writes all disks first and hangs when the EFS doesn't answer again. So the kernel is told directly (`b` in
+`/proc/sysrq-trigger`). MariaDB recovers at the start as after a power failure.
+
+`install-finish` enables the service at `READY`. If it can't see the mount or its lease for 5 minutes, there is one `WARN`
+line. With `watch` instead of `restart` in `/usr/local/etc/efs-recover-mode` it only writes a `WARN` line about what it would
+do; the file is made anew on every new instance, so to keep the change put the line
+`echo watch > /usr/local/etc/efs-recover-mode` into `user-script.sh`.
 
 ## Configuration: Flashlight's and the admin's
 
@@ -513,6 +536,7 @@ every install; lines outside belong to the admin.
 | fail2ban | Bans after failed logins | |
 | cron, timers | Scheduled jobs, log rotation, certificate renewal | |
 | double-inst-prot | Only one instance at a time | |
+| efs-recover | A restart after a long break of the connection to EFS | |
 | autoshutdown | Spot interruption watcher (Spot) | |
 | nftables | The instance metadata for root only; webmail's network access; fail2ban's bans | |
 | shutdown-log | `SHUTDOWN` and `REBOOT` lines in the event log | |

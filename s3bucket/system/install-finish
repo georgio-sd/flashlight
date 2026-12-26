@@ -489,6 +489,8 @@ Next: once the metadata answer again, run on the server: sudo /usr/local/sbin/in
     elif [ -z "$down" ]; then
       close_upgrade
       event READY "installed and rebooted, services up"
+      # from now on the server restarts by itself after a long break of the connection to the EFS
+      systemctl enable --now efs-recover
       # before the signal: after it, a stack update can complete within seconds and look like a replacement
       whose
       # Without the virus scanner its signature database doesn't stay on the EFS: it is downloaded data only (enabling the
