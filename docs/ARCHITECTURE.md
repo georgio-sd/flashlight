@@ -277,7 +277,7 @@ with it subscribes it again. The server never subscribes anyone itself.
 | The newer instance is gone, but the older one can't read which release the data belong to for 6 minutes | `services-shutdown` | One, and one more ("up again") when it is back |
 | The newer instance is gone, but the older one can't use the data | `services-shutdown` | One, when no stack operation runs any more: "its data belong to a newer release" (the admin acts), or "installing it on a new instance" (it asked for one) |
 | An older instance is taking over again after a newer one is gone, but its services or the Elastic IP aren't back after 6 minutes | `services-shutdown` | One, and one more ("up again") when everything is back |
-| The server restarted itself after a long break of the connection to EFS | `efs-recover` | One, after the restart |
+| The server restarted itself after a long break of the connection to EFS, or once the EFS could be mounted after a boot without it | `efs-recover` | One, after the restart |
 | The install can't start | UserData | One per attempt, about every 35 minutes, also during a stack create or update (which then fails). No "up again" afterwards: without the bucket and EFS the instance has nowhere to record the failure |
 | No instance for 15 minutes | CloudWatch alarm `<stack>-no-mail-server-instance` on the group's `GroupInServiceInstances` metric (collected only with AlertEmail, at no cost) | ALARM once, OK when an instance runs again. AWS has no capacity for the instance types (Spot or On-Demand); a normal replacement leaves the group empty for a few minutes only. A new alarm goes from INSUFFICIENT_DATA to OK and sends one OK email: when AlertEmail is set on an existing stack and when maintenance ends (the alarm is made again). A stack update keeps the alarm and its state |
 
@@ -481,15 +481,24 @@ nothing on the EFS, or it would hang with the others. During the break it does n
 
 An ordinary restart can't work here, as it waits for services that don't stop. `systemctl reboot --force --force` skips
 them, but writes all disks first and hangs when the EFS doesn't answer again. So the kernel is told directly (`b` in
-`/proc/sysrq-trigger`). MariaDB recovers at the start as after a power failure. After a break of 20 minutes mail was back
-about a minute after the connection. After a shorter one, when the EFS still has the server's locks, it keeps them for the
-old boot for up to 90 seconds more: MariaDB waits for them, and logins and incoming mail with it (measured after 6
-minutes: a minute and a half).
+`/proc/sysrq-trigger`). MariaDB recovers at the start as after a power failure.
 
-`install-finish` enables the service at `READY`. If it can't see the mount or its lease for 5 minutes, there is one `WARN`
-line. With `watch` instead of `restart` in `/usr/local/etc/efs-recover-mode` it only writes a `WARN` line about what it would
-do; the file is made anew on every new instance, so to keep the change put the line
-`echo watch > /usr/local/etc/efs-recover-mode` into `user-script.sh`.
+Just before the restart the service kills MariaDB and waits for its end, up to 5 seconds. That is possible only now, with the
+connection back: during the break nothing can end it. When it ends, its locks go back to the EFS. Without that the EFS
+would keep them for the old boot for up to 90 seconds more, and logins and incoming mail would wait for MariaDB. Measured:
+after 6 minutes without the EFS it was ready 45 seconds after the connection instead of 93.
+
+The connection can be gone again, or still, when the server starts. Then the mount of the EFS fails at the boot (`systemd`
+gives up after 90 seconds and doesn't try again), and none of the services that need it start. The service then asks
+for the mount every minute. Once it works, the server restarts again in the ordinary way, so that all services start
+as at any boot, with a `REBOOT` line and an email after it. If another instance has taken the EFS over meanwhile, there is
+no restart: `services-shutdown` sees its flag and waits. An EFS that was mounted since the boot and isn't any more is left
+alone, as somebody has unmounted it.
+
+`install-finish` enables the service at `READY`. If it can't see the mount any more, or its lease, for 5 minutes, there is one
+`WARN` line. It acts only if `/usr/local/etc/efs-recover-mode` says `restart`, as `base.sh` writes it. With anything else, or
+without the file, it only watches: a `WARN` line says what it would have done. The file is made anew on every new
+instance, so to keep it from acting put the line `echo watch > /usr/local/etc/efs-recover-mode` into `user-script.sh`.
 
 ## Configuration: Flashlight's and the admin's
 

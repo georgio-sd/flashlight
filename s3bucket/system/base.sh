@@ -961,7 +961,7 @@ chmod 700 /usr/bin/services-shutdown
 systemctl enable double-inst-prot
 #
 # After a long break of the connection to the EFS the server restarts by itself (efs-recover). install-finish enables the
-# service at READY. "watch" in the file instead of "restart": it only writes to the event log what it would do
+# service at READY. It acts only with "restart" in the file; with "watch" it only writes to the event log what it would do
 put efs-recover.service /etc/systemd/system
 put efs-recover /usr/local/sbin/
 chmod 755 /usr/local/sbin/efs-recover

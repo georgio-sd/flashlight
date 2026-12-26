@@ -393,6 +393,8 @@ The release fixes what was done on `develop` and builds the bridge from the prev
       didn't restart, and no data are lost;
     - the same break of 20 minutes without an update: the server restarts itself once the connection is back, once, with a
       `REBOOT` line and an email, and no data are lost. A break of 4 minutes: no restart;
+    - the EFS can't be reached when the server starts after that restart (port 2049 closed in the security group), for 10
+      minutes: once it is open again, the server mounts it, restarts once more and works;
     - the connection to the EFS broken by hand a few times on a server in service (`ss -K dport = 2049`): ports 25, 587
       and 993 go on answering;
     - an instance of the old group replaced during an update (terminate it by hand): CloudTrail has no `SignalResource`
