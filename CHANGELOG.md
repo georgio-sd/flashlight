@@ -209,7 +209,8 @@ From 1.0, upgrade to 1.4 first: a new server of 1.5 refuses the data of 1.0.
   before it touches the databases, and says which server it is and what to do: docs/UPGRADING.md, "If the previous server
   didn't stop".
 - After a long break of the connection to the mail storage (EFS), MariaDB's log could fill the server's disk. When MariaDB
-  starts, a log over 500 MB is now cut to its last megabyte.
+  starts, a log over 500 MB is now cut to its last megabyte. MariaDB itself can hang after such a break: docs/INSTALL.md,
+  "Troubleshooting", has the command that helps.
 - Mail programs got no answer from the server for up to a minute and a half at random moments, a few times a day at most: when
   the connection to the mail storage (EFS) broke for a moment, Postfix waited for a lock there. Its locks are on the
   server itself now.
@@ -245,11 +246,10 @@ From 1.0, upgrade to 1.4 first: a new server of 1.5 refuses the data of 1.0.
   same goes for a stage 2 that is updated to 1.5 before stage 1.
 - New server: the EC2 console's system log ("Get system log") shows each step of the install and, if it fails, the reason,
   without SSH.
-- Stack updates while the server is in service (a change of settings): mail is down for about a minute and a half instead of 4 to 5
-  minutes.
-  The new server installs all packages and gets all files while the old one still works. If one of them fails or hangs,
-  the update fails and mail wasn't down at all. Before it uses the databases, the new server makes sure that the old one
-  has closed them.
+- Stack updates while the server is in service (a change of settings): mail is down for one and a half to two minutes
+  instead of 4 to 5 minutes. The new server installs all packages and gets all files while the old one still works. If
+  one of them fails or hangs, the update fails and mail wasn't down at all. Before it uses the databases, the new server
+  makes sure that the old one has closed them.
 - Antivirus: an install failed when the servers of the virus signatures didn't answer, although the mail storage had the
   signatures of the last hours. The server now starts with those and updates them once it runs. When the antivirus is
   switched on for the first time, the signatures are downloaded before the new server takes over.

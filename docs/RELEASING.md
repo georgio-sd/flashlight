@@ -94,7 +94,7 @@ new secret must therefore:
 
 1. generate it for new installs in `base.sh` (`secrets set`, in the first-install part);
 2. generate it for existing installs in its migration;
-3. add the key to the `keys` list in `system/secrets`.
+3. name the key in the comment `Keys:` at the top of `system/secrets`.
 
 A secret that can simply be made when it is missing, like the Rspamd web interface's password, needs none of
 this: `base.sh` reads it with `secrets get ... 2> /dev/null` and makes and stores it on any new instance that
@@ -371,7 +371,7 @@ The release fixes what was done on `develop` and builds the bridge from the prev
       5-minute pause, the guard stops MariaDB and no new instance is asked for;
     - a change of settings on a server in service, with the ports 587 and 993 asked from outside every second (the
       greeting counts, not the open port): how long mail was down. INSTALL.md, UPGRADING.md and ARCHITECTURE.md say
-      about a minute and a half;
+      one and a half to two minutes;
     - during that change, once the new server has written its flag and before the old one's `STOP` line: the lock of the
       old MariaDB on `mysql/aria_log_control` is seen from the new server (`base.sh`, `databases_free`);
     - Route 53 refusing (a policy with a `Deny` on `route53:*` put on the stand's instance role for the time of the check) and

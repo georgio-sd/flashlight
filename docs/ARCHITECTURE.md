@@ -25,7 +25,7 @@ is "a new instance installs itself over the existing data".
 |---|---|
 | Elastic IP | The server's permanent address |
 | S3 config bucket | The installer files of the release; `install-logs/` (logs of failed installs, 90 days); `upload/` (the admin's folder) |
-| Lambda DownloadBundles | Copies the release's installer files from the public Flashlight bucket into the config bucket. Runs on every stack create and update. On the rollback of a failed first creation it empties the bucket, so CloudFormation can delete it (it tells such a rollback by the stack's status); a normal delete leaves the bucket to the admin |
+| Lambda DownloadBundles | Copies the release's installer files from the public Flashlight bucket into the config bucket. Runs when the stack is created, and on an update that changes what it is given: the mail domains, the release (its folder or its list of files) or the `Updater` switch. On the rollback of a failed first creation it empties the bucket, so CloudFormation can delete it (it tells such a rollback by the stack's status); a normal delete leaves the bucket to the admin |
 | Lambda DnsPreset | Finds the newest Flashlight image (AMI) and copies it into the account's region if needed, waiting until the copy can be used; creates the A records of `mail.` and `admin.` in the main zone, and an MX record and the records that let mail programs and phones set themselves up (SRV, TXT) in every mail zone; sets reverse DNS of the Elastic IP to `mail.<main domain>`. On deletion, or when a domain leaves the list, it removes Flashlight's values from these records and from DKIM, SPF and DMARC, leaving other values of the same records alone. On the rollback of a failed first creation (its own failure, or the stack's status `ROLLBACK_IN_PROGRESS`) it removes only the A records with the stack's address, which is released next; the MX, DKIM, SPF and DMARC records stay, as the domain may have had them before the install |
 | Server image (AMI), not a stack resource | DnsPreset's copy of the Flashlight image in the account's region, with its snapshot; stage 2's instances start from it. One copy serves every Flashlight stack in the region. CloudFormation doesn't know about it: it stays when the stack is deleted, and an older copy stays when a newer image comes, until you deregister it (see [Old server images](INSTALL.md#old-server-images)). Its tags: see [Tags](#tags) |
 | Log groups | The logs of the two functions |
@@ -213,8 +213,8 @@ limit stops it first, and the data go back before CloudFormation deletes the ins
 | Step | Limit, minutes (one of them until KILL) | Usual |
 |---|---|---|
 | Start of the instance | 2 | 1 |
-| `dnf upgrade` | 21 | 1 to 5 |
 | AWS CLI | 6 | under 1 |
+| `dnf upgrade` | 21 | 1 to 5 |
 | Four downloads from the config bucket | 4 | seconds |
 | `base.sh` | 31 | 3 to 10; 14 when it first undoes an unfinished upgrade |
 | `user-script.sh` | 11 | the admin's |
@@ -302,8 +302,8 @@ mailboxes](#outgoing-mail-and-compromised-mailboxes)).
 The times are in the server's time zone (TimeZone). In each case the new instance goes through the same install.
 Mail is down for about 6 to 10 minutes, as the old instance is gone before the new one starts; other mail servers retry
 and deliver later. Only a stack update has both for a while: there the old one works until the new one has everything
-ready, and mail is down for about a minute and a half (measured on t3.medium: 84 to 90 seconds until the first greeting
-on 587, 101 to 107 with the antivirus, as Postfix waits for it).
+ready, and mail is down for one and a half to two minutes (measured until the first greeting on 587: 84 to 90 seconds on
+t3.medium, 101 to 107 there with the antivirus, as Postfix waits for it, and 90 to 112 on t3.small).
 
 ### Only one instance
 
@@ -381,7 +381,7 @@ exist only while the step runs, and not by process numbers.
 
 | Event | Meaning |
 |---|---|
-| BOOT | A new instance starts installing (logged once EFS is mounted, after the OS update) |
+| BOOT | A new instance has taken the EFS over and starts to work on the data. Its packages are installed by then, so an install that fails earlier has no `BOOT` line |
 | READY | Installed, rebooted, services up |
 | FAILED | An install, a data upgrade or a web application update failed, with the reason and where the log is |
 | REPLACE | The instance asks for a replacement, and why |
@@ -393,7 +393,7 @@ exist only while the step runs, and not by process numbers.
 | BACKUP | The daily database dump |
 | ALERT | A mailbox that may be compromised |
 | CHECK, ERROR | The weekly Spot price check: its decision with the prices, or why it couldn't compare |
-| WARN | Something works with less than planned or needs a look: swap made smaller, EPEL not pinned to the AlmaLinux minor release, ClamAV of the next EPEL branch kept out (it needs other packages), oletools not installed, the storage statistics database not set up or the nightly statistics had errors, an alert email not sent or an AlertEmail address not confirmed, the spam filter's data over 85% of Valkey's memory cap, a second SPF record of a domain deleted, the DNS records of the mail domains not all checked, a web application newer than the release's kept |
+| WARN | Something works with less than planned or needs a look; the line says what, and often what to do. For example: the operating system wasn't updated at the install, stage 1 and stage 2 are of different releases, an alert email wasn't sent, the public address or the DNS records couldn't be checked, the spam filter's data are over 85% of Valkey's memory cap, the previous server isn't back in service after 6 minutes |
 | USER | The admin's user-script.sh failed, was stopped after 10 minutes, or couldn't be downloaded |
 
 The file isn't rotated: a server in normal use adds about 30 KB a month.
@@ -529,12 +529,13 @@ service: if one is slow or down, the others start after the wait and mail flows 
 connects to clamd for every message, so the virus scan resumes by itself once clamd answers. A crashed clamd is
 restarted after 30 seconds, at most 5 times in 10 minutes (each start loads its database: about 1 GB).
 
-MariaDB, Postfix, Dovecot, Valkey, Rspamd, PHP-FPM and Apache restart after a crash every 30 seconds with no
-limit, so they come back by themselves after a short EFS outage or a lost NFS lock, for example; olefy restarts
-after 3 seconds, also with no limit; OpenDKIM, Unbound, fail2ban and crond keep their packages' own restart
-settings. A service stopped with `systemctl stop` (also when another instance takes over or this one is
-replaced) stays stopped. The Auto Scaling group's health check sees only the instance, not its services, so
-these restarts are what brings a crashed service back.
+MariaDB, Postfix, Dovecot, Valkey, Rspamd, PHP-FPM and Apache start again 30 seconds after they ended on an error, with
+no limit: after a crash, for example, or when MariaDB didn't get the lock of its files, as the EFS still held it for the
+server's previous boot. That doesn't help a service that hangs, like a MariaDB that has lost its locks (see [Data on
+EFS](#data-on-efs)): for systemd it runs. olefy restarts after 3 seconds, also with no limit; OpenDKIM, Unbound,
+fail2ban and crond keep their packages' own restart settings. A service stopped with `systemctl stop` (also when another
+instance takes over or this one is replaced) stays stopped. The Auto Scaling group's health check sees only the
+instance, not its services, so these restarts are what brings a crashed service back.
 
 `/usr/local/etc/flashlight-services` lists the services of this instance (they depend on the stack's
 parameters): `services_running` must be up after an install, `services_efs` write to EFS and are stopped

@@ -134,8 +134,8 @@ resources and costs are easy to tell apart:
 |---|---|---|
 | DnsPreset | | The name of your stage 1 stack (`example-com` in the example above) |
 | AdminEmail | | Your e-mail address. It becomes the PostfixAdmin login and receives the mail to `postmaster@` and `abuse@` of your domains, and, with Antispam, a warning about a mailbox that may have been taken over (one that hits the sending limits or sends spam). It is also the contact address of the Let's Encrypt certificate, though Let's Encrypt rarely writes any more. Use an address outside the new server, so this mail reaches you when the server has problems |
-| AlertEmail | empty | Optional, but recommended if you want to react quickly when the server breaks. Up to 3 addresses, separated by commas without spaces (`me@example.org,team@example.net`). They get an email when the server is down and can't recover by itself: the install on a new instance failed, or AWS can't start an instance at all. Each address is confirmed once, with the link in an email from AWS Notifications. Use addresses on another mail service, never on this server. See [Alert emails](#alert-emails) |
-| TimeZone | America/Chicago | The server's time zone ([list](https://www.php.net/manual/en/timezones.php)). Choose the one where most of your users live: the server does its maintenance at night by this clock, and its planned restarts, which leave mail down for 5 to 10 minutes, happen early on Sunday morning (the weekly Spot price check and the scheduled rebuild). Its logs show times in this zone too, and an all-day event makes a person busy for colleagues by this clock |
+| AlertEmail | empty | Optional, but recommended if you want to react quickly when the server breaks. Up to 3 addresses, separated by commas without spaces (`me@example.org,team@example.net`). They get an email when a new server can't take over: its install failed, or AWS can't start an instance at all. A service that hangs on a running server sends no email. Each address is confirmed once, with the link in an email from AWS Notifications. Use addresses on another mail service, never on this server. See [Alert emails](#alert-emails) |
+| TimeZone | America/Chicago | The server's time zone ([list](https://www.php.net/manual/en/timezones.php)). Choose the one where most of your users live: the server does its maintenance at night by this clock, and its planned restarts, which leave mail down for 6 to 10 minutes, happen early on Sunday morning (the weekly Spot price check and the scheduled rebuild). Its logs show times in this zone too, and an all-day event makes a person busy for colleagues by this clock |
 | CertificateMode | production | `production`: a trusted Let's Encrypt certificate. `staging`: an untrusted test certificate, for test installs; Let's Encrypt allows only a few production certificates for the same names per week. A test install can be switched to production later with a stack update |
 | KeyName | | Your EC2 key pair |
 
@@ -166,7 +166,7 @@ Don't change the network settings after the install.
 |---|---|---|
 | InstanceType | t3.small | Main instance type: t3.small, t3.medium, t3.xlarge, c7i.large, c7i.xlarge, m7i.large or m7i.xlarge. t3.small (2 GB) is enough for a small company with the spam filter; t3.medium (4 GB) or larger for the antivirus. See [Choosing the instance type](#choosing-the-instance-type) |
 | InstanceType2 | t3a.small | The pair of InstanceType, of the same size and memory: t3a for t3, c6a for c7i, m6a for m7i (t3.medium with t3a.medium; the template checks it). With Spot it gives the Auto Scaling group more capacity pools to choose from: a single type is sometimes unavailable on Spot for a while. With On-Demand the server runs on InstanceType, and on this one only when AWS has no capacity of the first. `None`: only InstanceType; when AWS has no capacity of it, the server waits without an instance until capacity returns |
-| InstanceLifecycle | On-Demand | `On-Demand`: the regular price, and the instance is never taken back. `Spot` costs much less, if you accept a short break in mail now and then: AWS may take the instance back when it needs the capacity, with a two-minute notice. The server watches for that notice: it stops its services cleanly and asks for a new instance, which installs itself and continues with the same mail storage (EFS). Mail is down for about 5 to 10 minutes; other mail servers deliver what they couldn't meanwhile, and no mail or data are lost. A weekly price check also moves the server to a cheaper Spot pool when its own has become expensive |
+| InstanceLifecycle | On-Demand | `On-Demand`: the regular price, and the instance is never taken back. `Spot` costs much less, if you accept a short break in mail now and then: AWS may take the instance back when it needs the capacity, with a two-minute notice. The server watches for that notice: it stops its services cleanly and asks for a new instance, which installs itself and continues with the same mail storage (EFS). Mail is down for about 6 to 10 minutes; other mail servers deliver what they couldn't meanwhile, and no mail or data are lost. A weekly price check also moves the server to a cheaper Spot pool when its own has become expensive |
 | RebuildAfterDays | 30 | The server is rebuilt from scratch on current packages once it is this old, on the next Saturday-to-Sunday night at 03:15 (6 to 10 minutes without mail). This is how it gets security fixes and updates: the operating system, and the programs installed from its repositories (Postfix, Dovecot, Rspamd, ClamAV and others). The web applications (Roundcube, PostfixAdmin, phpMyAdmin) come with the Flashlight release and are updated by [upgrades](UPGRADING.md). Every new server starts from Flashlight's base image (its AlmaLinux version is in the [CHANGELOG](../CHANGELOG.md) of each release) and updates it to the current packages at the install. 0 turns it off |
 | DiskVolumeSize | 10 | The server's disk in GiB: the system plus a swap file for short memory peaks, sized automatically (half the memory, at most 4 GB). 10 for types with 2-4 GB of memory, at least 12 for 8 GB and more |
 
@@ -214,7 +214,8 @@ after a failure, and the new instance installs itself. With AlertEmail you get a
 | Email | When |
 |---|---|
 | server install failed on a new instance, retrying | The install on a new instance failed; another one tries in 5 minutes (while a stack update runs, 5 minutes after its end) |
-| server is DOWN, install failed 3 times | Three installs in a row failed; no more attempts. The last instance stays up so you can look at it |
+| server is DOWN, install failed 3 times | Three installs in a row failed; no more attempts. The last instance stays up so you can look at it. Once the cause is fixed, terminate it (its Auto Scaling group starts a new one) or update the stack |
+| server install failed, no retry | The install on a new instance failed, and the stack's status can't be read or its last operation broke off, so no other attempt is made. The server may be down: terminate the instance (its Auto Scaling group starts a new one), or repair the stack first |
 | server is up again | An install worked after failed ones |
 | the stack update didn't learn that the new server works | The new server is ready, but AWS CloudFormation didn't take its signal, and rolls the update back. Run the same update again |
 | one command is needed on the server | The new server works, but the end of the data's upgrade couldn't be recorded. Run the command in the email soon: otherwise the next install brings back the data from before the upgrade |
@@ -232,6 +233,11 @@ after a failure, and the new instance installs itself. With AlertEmail you get a
 A failed stack create or update sends no email: the stack rolls back, and you see it in the console. Only the
 emails about a server that works but needs your help, or a previous server that can't take over again, come during a
 stack operation too.
+
+**What sends no email:** a server that runs, but whose mail doesn't work. AWS checks only that the instance runs. Let a
+monitoring service outside check it every few minutes: ports 25 and 587 (the answer starts with `220`) and 993. A check
+that also signs in to a mailbox sees more: a port can answer while the database behind it doesn't work. What to do
+then: [Troubleshooting](#troubleshooting).
 
 - **Use outside addresses.** When the server is down, it can't receive mail, so an address on one of its own
   domains would never get the alert. AdminEmail stays as it is; AlertEmail can be the same outside address or
@@ -585,9 +591,27 @@ and spam folders of both kinds after 30 days and learns from both, but a program
 
 Most stage 2 parameters can be changed with a stack update (**Use current template**): the instance type,
 Spot or On-Demand, the spam filter, the antivirus and the others. The update replaces the server with a new
-one that has the same data; mail is down for about a minute and a half, a little longer with the antivirus. The old
+one that has the same data; mail is down for one and a half to two minutes, a little longer with the antivirus. The old
 server works until the new one has all its packages and files. If the new one fails to install, the stack rolls back and
-the old one goes on working, without any break if the new one hadn't taken over yet.
+the old one goes on working, without any break if the new one hadn't taken over yet. In one case it needs your help:
+[If the previous server didn't stop](UPGRADING.md#if-the-previous-server-didnt-stop).
+
+### Replacing the server now
+
+The server is rebuilt on schedule (RebuildAfterDays). To do it at once, for an urgent security fix for example, run on
+the server:
+
+```
+sudo /mnt/mailserver/automation/replace-instance "security fix"
+```
+
+The text goes to the event log. Mail is down for 6 to 10 minutes, the data stay.
+
+If the command hangs for more than 5 minutes, a service doesn't stop. Log in a second time and run
+`sudo pkill -9 mariadbd`: the command then goes on, and no data are lost. If that doesn't help, or you can't log in,
+terminate the instance in the EC2 console: its Auto Scaling group starts a new one.
+
+A stack update that changes nothing doesn't replace the server.
 
 ### What can't be changed after the install
 
@@ -1056,6 +1080,14 @@ sudo aws s3 cp s3://<config bucket>/upload/some-file /root/                     
 `/root/` is on the server's own disk, lost when the server is replaced; a file that must stay goes to the mail
 storage, for example `/mnt/mailserver/root/`.
 
+### Restoring from a backup
+
+This guide describes how to restore a deleted mailbox ([above](#mailboxes)), and
+[UPGRADING](UPGRADING.md#if-the-upgrade-fails) what becomes of the data of a failed upgrade. Not described yet: single
+messages or the whole mail storage from AWS Backup, and a database from a nightly dump. AWS Backup restores to the same
+EFS or to a new one, but the stack can't be pointed to another EFS: the files have to be copied into its own. Try it on
+a test server before you need it.
+
 ### Your own SPF, DKIM and DMARC records
 
 Flashlight writes `v=spf1 ip4:<server address> -all`, a DKIM key and a DMARC record with `p=reject` for every
@@ -1068,11 +1100,12 @@ records in Route 53:
   add it to the same record as its instructions say, for example
   `v=spf1 ip4:203.0.113.10 include:_spf.example.net -all`. Without that, its mail fails SPF and, with
   Flashlight's DMARC `p=reject`, is refused or goes to spam.
-  - Edit Flashlight's record, don't create a second one: a domain with two SPF records fails every SPF check,
-    this server's mail included. If there are two, the server keeps the one with its address at its next start
-    and deletes the other, with a WARN line in `/mnt/mailserver/log/instance.log` that shows it: add what it
-    allowed to the remaining record. In Route 53 the SPF record is one of the values of the domain's TXT
-    record; leave the other values (site verifications and the like) as they are.
+  - Edit Flashlight's record, don't create a second one: a domain with two SPF records fails every SPF check, this
+    server's mail included. If there are two, the next new server (a replacement, a rebuild or a stack update; a reboot
+    isn't enough) keeps the one with its address and deletes the other, with a WARN line in
+    `/mnt/mailserver/log/instance.log` that shows it: add what it allowed to the remaining record. In Route 53 the SPF
+    record is one of the values of the domain's TXT record; leave the other values (site verifications and the like) as
+    they are.
   - Keep `ip4:<server address>` exactly so. The server checks the record on every new instance: it leaves a record
     that has it and replaces any other with its own, dropping your additions (`mx` or `a` in its place don't
     count).
@@ -1155,8 +1188,9 @@ Two more things to keep in mind:
    the mail storage stays (below).
 2. **Empty the config bucket** of stage 1: S3 console, the bucket from stage 1's output `S3Bucket`, **Empty**.
    CloudFormation can't delete a bucket that has files in it, so without this the deletion of stage 1 fails.
-   Empty it only after step 1: the server writes its logs and backups there while it runs. (If the first
-   creation of stage 1 fails, its rollback empties and deletes the bucket by itself.)
+   Empty it only after step 1: a server that is being installed writes there (the log of a failed install, an empty
+   marker file in `upload/`). (If the first creation of stage 1 fails, its rollback empties and deletes the bucket by
+   itself.)
 3. **Delete the stage 1 stack.** It removes Flashlight's DNS records, resets the reverse DNS and releases the
    Elastic IP address. (Stage 1 can't be deleted while stage 2 exists: stage 2 uses its outputs.)
    If AWS Support once lifted the email sending limit or set the reverse DNS for this address, AWS may keep the
@@ -1184,6 +1218,7 @@ first creation of the stack fails, its empty file system is cleaned up automatic
 | `/var/log/flashlight-install.log` | The install log of the running server |
 | `/var/log/maillog` | Postfix and Dovecot |
 | `/var/log/rspamd/rspamd.log` | The spam filter |
+| EC2 console: the instance, **Actions**, **Monitor and troubleshoot**, **Get system log** | The steps of the install and, if it failed, the reason, without SSH |
 | The stage 1 Outputs | Links to the logs of its Lambda functions (DNS records, file copy) |
 
 **The stack failed.** Open the install log from `install-logs/`; the last commands before the end show where
@@ -1191,6 +1226,35 @@ it stopped. The `FAILED` line in `instance.log` also names the command.
 
 **Mail doesn't go out.** Check that AWS lifted the port 25 block for the account. Then
 `sudo tail -50 /var/log/maillog` shows what the receiving servers answered.
+
+**The server runs, but mail doesn't work.** After a failed stack update, see
+[If the previous server didn't stop](UPGRADING.md#if-the-previous-server-didnt-stop) first. Otherwise log in to the
+server and look at its last lines in the event log (without those of other servers):
+
+```
+sudo awk -v id="$(sudo /usr/local/sbin/imds instance-id)" '$3 == id' /mnt/mailserver/log/instance.log | tail
+```
+
+- The command hangs: the mail storage (EFS) doesn't answer. Wait, and look at Amazon EFS in the AWS Health Dashboard.
+  When it answers again and mail still doesn't work, go on below.
+- The last `STOP` line has no `RESUME` after it: the services are stopped on purpose, as another server has the data or
+  a new one is on its way. **Don't start them:** two servers on the same data would destroy them. If a `FAILED` or
+  `WARN` line follows, it says what to do. More: [Only one instance](ARCHITECTURE.md#only-one-instance).
+
+In all other cases:
+
+```
+sudo journalctl -k | grep "lost .* locks"
+systemctl is-active mariadb postfix dovecot httpd php-fpm
+df -h /
+```
+
+- The first command shows `NFS: ... lost N locks`: the server had no connection to its mail storage for a while, and
+  MariaDB may hang since then, although it is shown as `active`; its log can fill the disk. Run
+  `sudo pkill -9 mariadbd`: it starts again by itself after 30 seconds, with all of its data. Don't use
+  `systemctl restart` for MariaDB here: it would hang.
+- A service isn't `active`: `sudo systemctl status <service>` says why, `sudo systemctl restart <service>` starts it.
+- Nothing helps: [replace the server](#replacing-the-server-now).
 
 **The server was replaced unexpectedly.** `instance.log` says why: a Spot interruption, the weekly Spot price
 check, the scheduled rebuild, or a failed health check.
