@@ -1244,17 +1244,21 @@ sudo awk -v id="$(sudo /usr/local/sbin/imds instance-id)" '$3 == id' /mnt/mailse
 In all other cases:
 
 ```
-sudo journalctl -k | grep "lost .* locks"
+sudo grep "InnoDB: IO Error" /var/log/mariadb/mariadb.log | tail -3
 systemctl is-active mariadb postfix dovecot httpd php-fpm
 df -h /
 ```
 
-- The first command shows `NFS: ... lost N locks`: the server had no connection to its mail storage for a while, and
-  MariaDB may hang since then, although it is shown as `active`; its log can fill the disk. Run
+- The first command shows lines of the last minutes: the server had no connection to its mail storage for a long time,
+  and MariaDB hangs since then, although it is shown as `active`; its log can fill the disk. Run
   `sudo pkill -9 mariadbd`: it starts again by itself after 30 seconds, with all of its data. Don't use
   `systemctl restart` for MariaDB here: it would hang.
 - A service isn't `active`: `sudo systemctl status <service>` says why, `sudo systemctl restart <service>` starts it.
 - Nothing helps: [replace the server](#replacing-the-server-now).
+
+**The kernel's log says `NFS: ... lost N locks`.** While mail works, there is nothing to do: the connection to the mail
+storage broke for a moment, and usually no lock was lost. Why the kernel says so:
+[What "NFS: lost N locks" means](ARCHITECTURE.md#what-nfs-lost-n-locks-means).
 
 **The server was replaced unexpectedly.** `instance.log` says why: a Spot interruption, the weekly Spot price
 check, the scheduled rebuild, or a failed health check.

@@ -446,10 +446,9 @@ the Infrequent Access class.
 Each instance introduces itself to EFS with its own NFS client identity, the instance ID (`nfs4_unique_id`,
 set in `/etc/modprobe.d/flashlight-nfs.conf`). By default Linux uses the hostname, which the old and the new
 instance share during a replacement: EFS would take them for one client, and when one of them reconnected or
-unmounted, it would wipe the other's state, so the new server could lose its file locks (the kernel's
-`NFS: lost N locks`).
+unmounted, it would wipe the other's state, so the new server could lose its file locks.
 
-The connection to EFS breaks now and then and is made anew at once, a few times a day (`RECLAIM_COMPLETE` in
+The connection to EFS breaks now and then and is made anew, usually at once, a few times a day (`RECLAIM_COMPLETE` in
 `/proc/self/mountstats` counts it). A file lock of the old connection can stay taken on the EFS for up to 90 seconds
 after that. Postfix's processes take turns at a port with such a lock, in `pid/` of the queue, and a stuck one means no
 greeting on that port. So `pid/` is a small RAM disk on the instance (`/etc/fstab`); the messages in the queue stay on
@@ -460,10 +459,47 @@ gives its locks up as soon as **another client asks for them**, so nothing may a
 long break they are gone without anyone asking: measured, a server still had them after 8 minutes, but not after 20.
 
 The programs aren't told that their locks are gone. MariaDB looks alive, but every write to `ibdata1` fails, it can't be
-stopped any more (`systemctl stop` doesn't end), and its log grows by hundreds of MB a minute until the disk is full. The
-kernel's log has `NFS: ... lost N locks`. The way out is `sudo pkill -9 mariadbd` on that server: systemd starts MariaDB
+stopped any more (`systemctl stop` doesn't end), and its log grows by hundreds of MB a minute until the disk is full. You
+recognize this by the lines `InnoDB: IO Error: 5 during write` in `/var/log/mariadb/mariadb.log`, not by the kernel's
+`NFS: ... lost N locks` (see below). The way out is `sudo pkill -9 mariadbd` on that server: systemd starts MariaDB
 again after 30 seconds, with all of its data. Before each start a `mariadb.log` over 500 MB is cut to its last megabyte
 (`mariadb-log-trim`), so the disk has room again.
+
+### What "NFS: lost N locks" means
+
+After a break of the connection to EFS the kernel's log often has a line like this:
+
+```
+NFS: 127.0.0.1: lost 4 locks
+```
+
+After a short break it usually means nothing: no lock is lost, and there is nothing to do.
+
+We studied this in December 2026. Two test servers in one region worked for 20 hours with six file systems. They did
+the usual work of a mail server, and test programs held locks and wrote under them. Nobody touched the network: only
+the breaks that came by themselves count here.
+
+- **EFS closes the connection itself.** It does so in an orderly way, on busy and on idle connections, with TLS and
+  without, sometimes for both servers at the same moment. 75 of the 77 breaks came in the first 10 minutes after the
+  server had connected, the other two within 15 minutes. Connections older than half an hour had none in 88 hours,
+  though one of another server broke after 23 hours. So a break is most likely soon after a new server has started or
+  after a reboot. Why EFS does this, we don't know.
+- **No lock was lost.** Once connected again, the kernel gets its locks back within a fraction of a second. It wrote 62
+  such lines in this time, with 283 "lost" locks in all. The test programs still had every lock, and none of their
+  writes failed.
+- **The kernel counts wrong.** It also counts the processes that only wait for a lock. If one process holds a lock and
+  three wait for it, the line says `lost 3 locks`. In some cases it also leaves out a lock that really is lost. This
+  isn't special to EFS: it happens on a single machine with an NFS server of its own and the unchanged Linux kernel
+  7.4. We sent [a patch](https://lore.kernel.org/linux-nfs/?q=s%3A%22count+only+lost+locks%22) to the Linux NFS
+  developers on 2026-12-27. Until such a fix is in the server's kernel, the line will keep appearing.
+- **Locks are really lost after a long break**, one of many minutes (see above). MariaDB then writes its lines with
+  `InnoDB: IO Error`, and that is the sign to look for.
+
+If EFS closes several connections in a row, the programs may have to wait. `efs-proxy`, the part of amazon-efs-utils
+that encrypts the connection, counts a connection closed within 10 seconds as a failure and waits longer before every
+new try. In the longest series, right after a reboot, the waits added up to 27 seconds. Nothing is lost meanwhile: the
+programs go on when the connection is back. We [reported this to AWS](https://github.com/aws/efs-utils/issues/396),
+with a patch.
 
 ## Configuration: Flashlight's and the admin's
 
