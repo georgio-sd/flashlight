@@ -150,7 +150,7 @@ Parameters:
     Type: String
     Description: >-
       On-Demand: the regular price, the instance is never taken back. Spot: much cheaper, but AWS may take the
-      instance back with a two-minute notice; the server then moves to a new one by itself, with 5 to 10
+      instance back with a two-minute notice; the server then moves to a new one by itself, with 6 to 10
       minutes without mail
     Default: On-Demand
     AllowedValues: [ On-Demand, Spot ]
