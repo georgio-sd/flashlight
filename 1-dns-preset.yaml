@@ -299,7 +299,7 @@ Resources:
       - 'packages/roundcube-larry-03ccd35.tar.gz'
       - 'packages/roundcube-kolab-calendar-3.6.1-fl21.tar.gz'
       - 'packages/sabredav-4.7.1-fl21.tar.gz'
-      - 'packages/rspamd-4.3.4-1.el10.x86_64.rpm'
+      - 'packages/rspamd-4.3.5-1.el10.x86_64.rpm'
       - 'rspamd/rspamd.asc'
   DownloadBundlesLambdaFunction:
     Type: 'AWS::Lambda::Function'

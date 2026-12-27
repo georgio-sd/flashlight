@@ -16,7 +16,7 @@ folder is frozen.
 | Roundcube skin Larry | 03ccd35 | 03ccd35 |
 | PostfixAdmin | 4.0.7 | 4.0.7 |
 | phpMyAdmin | 5.2.3 | 5.2.3 |
-| Rspamd (spam filter) | 4.3.2 | **4.3.4** |
+| Rspamd (spam filter) | 4.3.2 | **4.3.5** |
 | oletools (macro check in attachments) | 0.60.2 | 0.60.2 |
 | olefy (connects oletools to Rspamd) | 9c01c57 | 9c01c57 |
 | amazon-efs-utils (EFS client) | 4.0.1 | **4.0.2** |
@@ -52,10 +52,12 @@ From 1.0, upgrade to 1.4 first: a new server of 1.5 refuses the data of 1.0.
   128 KB each), while the storage costs less.
 - Webmail: its scripts, styles and images come straight from the web server, not through PHP. A page opens
   faster the first time, and several users logging in at once no longer keep each other waiting.
-- Rspamd 4.3.4 (spam filter, with the fixes of 4.3.3): a crafted From address can no longer make the DMARC check
-  look at another domain; attachments hidden by unusual MIME markup or encodings are found and checked; crafted
-  messages can no longer crash or stall it; SPF checks no longer fail for a while on some short DNS answers; fewer
-  false hidden-text marks on newsletters. A message that stalls the filter twice within an hour is refused for a
+- Rspamd 4.3.5 (spam filter, with the fixes of 4.3.3 and 4.3.4): a small crafted 7z attachment can no longer stall
+  it, and a 7z archive can no longer hide the names of its files from the attachment check; a crafted From address
+  can no longer make the DMARC check look at another domain; attachments hidden by unusual MIME markup or encodings
+  are found and checked; other crafted messages can no longer crash or stall it, or run a script in its web interface
+  when they are learned there; SPF checks no longer fail for a while on some short DNS answers; fewer false
+  hidden-text marks on newsletters. A message that stalls the filter twice within an hour is refused for a
   day with a temporary error (Rspamd's new protection).
 - Limits on outgoing mail: mail to colleagues (the sender's own mail domain) is counted apart, 200 messages an hour
   and 1000 a day, so an invitation to a large meeting no longer stops at the 30th participant. Mail to the outside
