@@ -17,8 +17,12 @@ A release `X.Y` consists of:
   repository: a new release folder starts as a copy of the previous one (Starting a version, step 4);
 - the tag `vX.Y` on `main`, its GitHub release with the release notes, and its section in `CHANGELOG.md`.
 
-Stage 1 copies the files listed in its `Files` property from `BaseUrl` into the stack's config bucket. The
-config bucket is flat: each file is stored by its name only, so file names must be unique across all folders.
+Stage 1 copies the files listed in its `Files` property from `BaseUrl` into the stack's config bucket. A listed file that
+isn't there fails the stage 1 update, so a new file goes into `vX.Y/` before anyone uses the template that lists it.
+A file that `base.sh` uses is also in its own list (`need`, by the stack's parameters): it downloads all of them at once
+and stops if one isn't there.
+Files that are no longer listed stay in a config bucket. The config bucket is flat: each file is stored by its name only,
+so file names must be unique across all folders.
 Instances read their files from the config bucket only, never from the public bucket.
 
 A published release folder is never changed. Users' stacks point to it, and stage 1 copies it again on later
@@ -62,7 +66,9 @@ Data is what lives on EFS and isn't rewritten on every new instance: the databas
 `flashlight`), the admin's settings files and the certificates and keys (`etc/`, `root/`), the spam filter's
 learning (`valkey/`, `rspamd/`), mail and the mail queue (`mail/`, `spool/`). A release that needs a one-off
 change to the data ships a migration (below). Before any upgrade, with or without a migration, the databases and
-the `etc`, `www`, `root` and `automation` folders are backed up, and restored if the install fails before READY.
+the `etc`, `www`, `root`, `automation` and `rspamd` folders are backed up, and restored if the install fails before
+READY. `rspamd/` is among them because a new Rspamd has changed its files before (4.3.1 renamed its settings file,
+which an older one then didn't find). `valkey/` isn't backed up: it holds only learning, and losing it costs relearning, not mail.
 
 Mail (`/mnt/mailserver/mail`) and the mail queue are never changed by a migration: they are not in the
 upgrade backup.
@@ -88,7 +94,7 @@ new secret must therefore:
 
 1. generate it for new installs in `base.sh` (`secrets set`, in the first-install part);
 2. generate it for existing installs in its migration;
-3. add the key to the `keys` list in `system/secrets`.
+3. name the key in the comment `Keys:` at the top of `system/secrets`.
 
 A secret that can simply be made when it is missing, like the Rspamd web interface's password, needs none of
 this: `base.sh` reads it with `secrets get ... 2> /dev/null` and makes and stores it on any new instance that
@@ -103,7 +109,7 @@ of each application is recorded in `/mnt/mailserver/versions` (`roundcube=`, `la
 
 The calendar's two packages (`cal_tar`, `dav_tar` in `base.sh`, built as in
 [build/calendar.md](../build/calendar.md)) are different: they hold no user data, so every instance unpacks them
-again, and the schemas of their tables are brought up to date at every boot. They need no recipe and no record in
+again, and the schemas of their tables are brought up to date at every install. They need no recipe and no record in
 `versions`; the upgrade backup has their files and databases anyway (`www/` and every database).
 
 An application is installed on the first install. On existing data, every new instance runs
@@ -149,9 +155,15 @@ none.
 
 - after EFS is mounted and MariaDB is running, before any other service is configured;
 - with `bash -e`, so the first failing command fails the migration;
-- after a backup of all databases and of the `etc`, `www`, `root` and `automation` folders;
+- after a backup of all databases and of the `etc`, `www`, `root`, `automation` and `rspamd` folders;
 - one after another, from the data's release to the installer's release, so a user can skip releases. A release
-  step without a migration only raises the release recorded for the data.
+  step without a migration does nothing.
+
+The release recorded for the data (`flashlight=` in `versions`) is raised to the installer's release before the first
+migration, in one write with `upgrade_pending=`: while a migration runs, and if restoring after a failed one fails
+too, an older instance or installer must not take the data for its own. So a migration doesn't find its `<from>`
+in `versions`. Only restoring the backup lowers the release again. If `versions` can't be written, the install stops
+before the first migration.
 
 If a migration fails, everything is restored from the backup and the install stops. The upgrade stays open
 (`upgrade_pending=` in `versions`) until the install is READY (`upgrade-data commit` in `install-finish`): if the
@@ -168,8 +180,8 @@ Migrations live in `s3bucket/migrations/` and go into the stage 1 `Files` list. 
 stay in the list for good: a server several releases behind needs every step in between.
 
 To add a migration: put `upgrade-<from>-<to>.sh` into `s3bucket/migrations/`, name the step `<from>-<to>` in
-`migrations` in `system/upgrade-data` (a step that isn't listed runs no script, it only raises the data's
-release), and add the file to the stage 1 `Files` list.
+`migrations` in `system/upgrade-data` (a step that isn't listed runs no script), and add the file to the stage 1
+`Files` list.
 
 A migration runs before the steps that every new instance does where something is missing (the database of the
 storage statistics from `storage-stats.sql`, for example). It may only rely on what the data of `<from>` have; a
@@ -177,8 +189,12 @@ change to the `flashlight` database goes into `storage-stats.sql` itself, which 
 `meta` table.
 
 The backup is `backup/upgrade-<from>-<to>-<date>/` (compressed dumps `db-*.sql.gz` and `users.sql.gz`,
-`files.tar.gz`, `versions`), kept 90 days; after a failure the failed state is kept in its `failed/` folder and
-the install log in `install.log`. Its `HISTORY` file gets a line for each event (`note` in `upgrade-data`): a new
+`files.tar.gz`, `versions`, and `databases`, the list of the dumps), kept 90 days. A restore first checks that all of it is
+there and readable (`whole` in `upgrade-data`), and changes nothing if not: whatever a release adds to the backup
+is added to that check too, for the backups that have it. The folders with temporary files and logs go into the
+backup empty (`--exclude='.../*'` in `backup`), since a restored server needs them; a new one is excluded the same way
+and added to the list in `restore`. After a failure the failed state is kept in its `failed/` folder (the folders and
+a dump of each database; of a repeated restore in `failed/attempt-2/` and so on) and the install log in `install.log`. Its `HISTORY` file gets a line for each event (`note` in `upgrade-data`): a new
 event that changes a backup writes one too. When an upgrade to a release finishes (`commit`), the failed attempts
 at it or an older release are closed, and the nightly `db-backup` packs their `failed/` into `failed.tar.gz`
 (`pack-closed`); a successful application update closes its earlier failed updates the same way. The event log
@@ -190,15 +206,16 @@ in backup/". How to test a migration: checklist, step 12.
 Released versions are on `main`; the next version is worked on in the `develop` branch. As soon as work on `X.Y`
 starts, the code names `X.Y` everywhere, so a stand installed from `develop` is an `X.Y` server:
 
-1. In `s3bucket/system/upgrade-data`, set `this_release=X.Y` and append `X.Y` to `releases` (oldest first, every
-   release listed). The flag file on EFS and the `versions` file take the number from there.
+1. In `s3bucket/system/upgrade-data`, set `this_release=X.Y` and append `X.Y` to `releases` (oldest first,
+   from the oldest one whose data can still be upgraded; older data are refused, with the advice to go through `bridge`). The flag file on EFS and the `versions` file take the number from there.
 2. In `1-dns-preset.yaml`, point `BaseUrl` under `Mappings` to `.../vX.Y` (the one place it is set; DnsPreset
    gets it too, so an upgrade also takes the newest server image). In `2-deployment.yaml`, set
    `FLASHLIGHT_TEMPLATE=X.Y` in UserData: it makes a stage 2 update to `X.Y` replace the instance even when nothing
    else in UserData changed, and `base.sh` warns when it differs from `this_release`.
 3. In `CHANGELOG.md`, open an `[Unreleased]` section for the changes of `X.Y`, with the version table under its
    first paragraph: the previous release's column and an `X.Y` column, same rows in the same order (AlmaLinux,
-   Roundcube, Larry, PostfixAdmin, phpMyAdmin, Rspamd, oletools, olefy, amazon-efs-utils).
+   Roundcube, Larry, PostfixAdmin, phpMyAdmin, Rspamd, oletools, olefy, amazon-efs-utils, the Kolab calendar plugins,
+   SabreDAV, libphonenumber).
 4. Create the bucket folder `vX.Y/` as a copy of the previous release's folder, packages included
    (`aws s3 cp --recursive s3://flashlight-mail-server/v<previous>/ s3://flashlight-mail-server/vX.Y/`), then
    upload `s3bucket/` over it. The public bucket's policy already makes every `v*/` folder readable. Until the
@@ -299,6 +316,12 @@ The release fixes what was done on `develop` and builds the bridge from the prev
     calendar list's search, and a phone or Thunderbird over CalDAV and CardDAV (the Colleagues book). The DNS
     records of the automatic setup (SRV `_imaps`, `_submission`, `_submissions`, `_caldavs`, `_carddavs`, TXT
     `path=/dav/`) are in every domain's zone. `cloud-init status` says `done`.
+    **Calendar in the programs:** the eight scenarios of the client test bench (S1 to S8: a meeting, a series, meetings
+    made in each program, own events, shared calendars, changes of a whole series, groups and the address book, people
+    outside) on a server with the release's files. The bench (Outlook, an iPhone simulator, an Android emulator, a free
+    Gmail account for S8) is the developer's own and isn't in this repository. Repeat after every fix, until the
+    last run of each scenario is clean on the release's final code.
+    Once per release with Antispam `DISABLED`: a server without Rspamd and its packages also gets `READY`.
     Once per release with Fail2ban `DISABLED`: `/run/dovecot/anvil-auth-penalty` exists (Dovecot's own slow-down
     is on).
     **ClamAV version:** `journalctl -u clamav-freshclam | grep -A1 OUTDATED` on that install shows nothing. ClamAV
@@ -322,7 +345,60 @@ The release fixes what was done on `develop` and builds the bridge from the prev
     config bucket, then a missing service after the reboot, one right after the other): `data back at` in the event
     log, `versions` as before, the old instance resumes by itself on a stack update without maintenance mode, and
     its services work (each takes its own folder on EFS). Two failures in a row matter: what the first one leaves
-    behind (a MariaDB user, for one) goes into the second one's backup.
+    behind (a MariaDB user, for one) goes into the second one's backup. How long bringing the data back took is in
+    the event log and in the backup's `HISTORY`.
+    When `install-finish` or `services-shutdown` changed: a server that comes back after a failed update runs its own
+    version of them, the previous release's. So test the coming back with a second update, from a server that already
+    runs the new release. Look also at what only AWS can show:
+    - an install that hangs after the data were upgraded (a long `sleep` at the end of `base.sh` in the stand's config
+      bucket): it is stopped after 30 minutes, the data go back, FAILURE reaches the stack, and CloudFormation hasn't
+      given up before that;
+    - an update with `install-start` missing in the stand's config bucket, as if stage 1 had been forgotten, and one with
+      `install-finish` missing: the email comes with the reason, the stack fails at once (UserData's own FAILURE), and the
+      server in service hasn't noticed anything;
+    - an update with a short limit for `dnf upgrade` in the bucket's `install-start`, so that it is cut off while it installs
+      packages: does the AWS CLI still work? The last line of the install log in the config bucket names it (the EFS
+      isn't mounted yet, so the event log has nothing), or UserData reports it, and `base.sh` wasn't run;
+    - the previous release's stage 2 template with the new installer files (a server between the stage 1 and the stage 2
+      update that is replaced): READY, with the `WARN` line about the template;
+    - the system log of each new instance (EC2 console): it shows how far the install got, and no password or key. And
+      `grep permissive=0 /var/log/audit/audit.log` finds no refusals of SELinux from before `install-start` turned it off
+      (the journal of the first boot is gone after the reboot);
+    - an update during which `user-script.sh` of the new instance sleeps for some minutes, and the old instance is
+      terminated by hand meanwhile: its group's new instance takes the EFS, the install guard of the first one stops the
+      script and MariaDB, that instance isn't rebooted, and the stack gets its FAILURE;
+    - a replacement whose `base.sh` fails after MariaDB has started: with another instance's flag on the EFS during the
+      5-minute pause, the guard stops MariaDB and no new instance is asked for;
+    - a change of settings on a server in service, with the ports 587 and 993 asked from outside every second (the
+      greeting counts, not the open port): how long mail was down. INSTALL.md, UPGRADING.md and ARCHITECTURE.md say
+      one and a half to two minutes;
+    - during that change, once the new server has written its flag and before the old one's `STOP` line: the lock of the
+      old MariaDB on `mysql/aria_log_control` is seen from the new server (`base.sh`, `databases_free`);
+    - Route 53 refusing (a policy with a `Deny` on `route53:*` put on the stand's instance role for the time of the check) and
+      Route 53 not answering (`192.0.2.1 route53.amazonaws.com` in `/etc/hosts`, added in the bucket's `base.sh` before
+      `dnsupd.py`), each during a replacement: `WARN`, the email, `READY`, and the command from the email works afterwards;
+    - an update on data with the mark of an unfinished upgrade from a release that isn't supported any more (`flashlight=` and
+      `upgrade_pending=` in `versions` changed by hand, and put back afterwards): refused before the takeover, mail works
+      all the time;
+    - stage 1 updated to the previous release and back in maintenance mode, as UPGRADING.md asks for an unfinished upgrade
+      from 1.0: the config bucket has the installer of that release each time;
+    - a new server that is gone without a word in the middle of an upgrade: terminate it after the line `data now at`, with
+      `aws ec2 terminate-instances --skip-os-shutdown`. The upgrade stays open, and the next install brings the data back
+      first. (An ordinary termination lets the server send its FAILURE, and before that line the data aren't changed yet);
+    - an update whose new server can't install a package (a wrong name in the bucket's `base.sh`): the server in service
+      takes mail all the time, and there is no `BOOT` line;
+    - an update while the previous server has no connection to the EFS for 8 minutes (nftables: drop port 2049) and writes to
+      its databases: the new one ends after 3 minutes, a second update at once ends too, and neither asks for the lock of
+      the databases; when the connection is back, the previous server is in service again with the address, and no data
+      are lost;
+    - the connection to the EFS broken by hand a few times on a server in service (`ss -K dport = 2049`): ports 25, 587
+      and 993 go on answering;
+    - an instance of the old group replaced during an update (terminate it by hand): CloudTrail has no `SignalResource`
+      from it, neither SUCCESS nor FAILURE;
+    - the old server rebooted while it is coming back and doesn't have the address yet: it goes on by itself, the address
+      is back, `RESUME` is in the event log, and `versions` has no `upgrade_pending=`;
+    - the Elastic IP taken away from the new instance before its `READY` (associate it with the old one by hand): it
+      is back on the new one at `READY`.
 13. **Publish the files.** Make sure `vX.Y/packages/` holds exactly the release's packages: the ones it updates
     (steps 6 to 8) replaced, the old ones removed. Upload `s3bucket/` to
     `s3://flashlight-mail-server/vX.Y/` once more, keeping the layout, so the folder matches the release, and check
@@ -341,12 +417,13 @@ The release fixes what was done on `develop` and builds the bridge from the prev
   for the same names.
 - Keep `MailStorageBackupPolicy=DISABLED` on test stands: AWS Backup's recovery points cost money and stay
   until they expire (35 days).
-- Test mail only between the stand's own domains, never with outside addresses, and never with a forged sender:
+- Test mail only between the stand's own domains, never with outside addresses (except the test account of the
+  calendar's scenario S8), and never with a forged sender:
   make temporary mailboxes (`postfixadmin-cli mailbox add`, in `/mnt/mailserver/www/admin/padmin/scripts/`) and
   delete them afterwards (`mailbox delete`; their mail then stays 30 days in `mail/.deleted/`).
 - Try a change to `base.sh` on the running instance first: write the file it makes by hand and reload the
   service, and try the variants there. Once the way is chosen, upload `base.sh` to the stand's config bucket and
-  replace the instance once (`sudo /mnt/mailserver/automation/replace-instance "reason"`, about 4 minutes), to
+  replace the instance once (`sudo /mnt/mailserver/automation/replace-instance "reason"`, 6 to 10 minutes), to
   test the real install.
 - Dry runs: `DRY_RUN=1` for `install-finish` (its AWS actions), `replace-instance` and `rebuild-check`;
   `spotprices.py --dry-run` (with `--types` and `--zones` also outside an Auto Scaling group); `upgrade-data`

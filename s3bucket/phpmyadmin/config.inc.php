@@ -4,7 +4,7 @@
 /* vim: set expandtab sw=4 ts=4 sts=4: */
 /**
  * Flashlight configuration of phpMyAdmin.
- * DON'T EDIT THIS FILE: base.sh rewrites it at every boot from the Flashlight release, so upgrades can
+ * DON'T EDIT THIS FILE: base.sh rewrites it at every install from the Flashlight release, so upgrades can
  * change it. Your own settings go to /mnt/mailserver/etc/phpmyadmin/custom.php, included at the end.
  *
  * phpMyAdmin sample configuration, you can use it as base for

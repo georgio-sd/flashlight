@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: LicenseRef-PolyForm-Shield-1.0.0 (see LICENSE)
 //
 // Flashlight: the "Mail storage statistics" page of the administration site (/var/www/admin/storage_stats/index.php).
-// DON'T EDIT THIS FILE: base.sh rewrites it at every boot from the Flashlight release.
+// DON'T EDIT THIS FILE: base.sh rewrites it at every install from the Flashlight release.
 // It only reads the flashlight database (storage-stats.sql), filled every night by storage-stats, as the apache user
 // through the unix socket (SELECT only, no password). Nothing is loaded from outside; the strict Content-Security-Policy
 // allows only this page's own style and script (no inline style attributes: sizes go into SVG attributes).
@@ -500,7 +500,8 @@ if ($csv && $last) {
             ['Infrequent Access', 'c-ia', $last['efs_ia_bytes'], 'Files nobody opened for the period of the '
                 . 'MailStorageLifecyclePolicy setting (30 days by default) move here: cheaper storage, with a small fee '
                 . 'per read. A file returns to Standard on its first read. Zero while the storage is younger than that '
-                . 'period.']]
+                . 'period. AWS counts every file here as at least 128 KB, so small messages count several times their '
+                . 'size, still for less than in Standard (about a twelfth of its price per GB).']]
             + ((float)$last['efs_archive_bytes'] > 0 ? [2 => ['Archive', 'c-other', $last['efs_archive_bytes'],
                 'Files nobody opened for a long time: the cheapest storage, with a higher fee per read.']] : []),
             'Storage by class') ?>
@@ -522,8 +523,10 @@ if ($last['webapps_bytes'] !== null && $last['database_bytes'] !== null && $last
             . 'application is upgraded, kept 90 days, and the nightly database dumps, kept 28 days.']];
     $counted += (float)$last['webapps_bytes'] + (float)$last['database_bytes'] + (float)$last['backup_bytes'];
     $parts[] = ['File overhead and the rest', 'c-other', max(0, $efs - $counted), 'EFS stores every file in 4 KB '
-        . 'blocks and adds metadata for each file and folder, so small messages take more space than their size. Also '
-        . 'Dovecot\'s indexes, the logs and the spam filter\'s data.'];
+        . 'blocks and adds metadata for each file and folder, so small messages take more space than their size. A '
+        . 'file in Infrequent Access counts as at least 128 KB: when old mail moves there (after 30 days by default), '
+        . 'this part grows by up to 128 KB per message, while the storage costs less. Also Dovecot\'s indexes, the logs '
+        . 'and the spam filter\'s data.'];
 else:
     // a snapshot without the folder sizes (before 1.3, or their measurement failed)
     $parts = [$mail, $trash, ['Other', 'c-other', max(0, $efs - $counted), 'The web applications, the databases '

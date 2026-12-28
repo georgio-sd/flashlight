@@ -102,8 +102,8 @@ Parameters:
     Description: >-
       Attachments of risky file types (with Antispam = ENABLED). Score: they only add points to the spam score
       (Rspamd's default). Gmail: mail with an attachment of a type Gmail blocks (exe, js, bat, iso, lnk...), also
-      inside archives, is rejected, and encrypted archives go to Junk. Strict: Gmail plus more Windows code types
-      from Outlook's blocked list (reg, url, inf, vhdx, PowerShell files...)
+      inside archives, is rejected; archives that can't be checked (encrypted, damaged) go to Junk. Strict: Gmail
+      plus more Windows code types from Outlook's blocked list (reg, url, inf, vhdx, PowerShell files...)
     Default: Score
     AllowedValues: [ Score, Gmail, Strict ]
   Antivirus:
@@ -150,7 +150,7 @@ Parameters:
     Type: String
     Description: >-
       On-Demand: the regular price, the instance is never taken back. Spot: much cheaper, but AWS may take the
-      instance back with a two-minute notice; the server then moves to a new one by itself, with 5 to 10
+      instance back with a two-minute notice; the server then moves to a new one by itself, with 6 to 10
       minutes without mail
     Default: On-Demand
     AllowedValues: [ On-Demand, Spot ]
@@ -158,7 +158,7 @@ Parameters:
     Type: Number
     Description: >-
       Rebuild the server from scratch on current packages once it is this many days old: it is replaced on
-      the first Saturday-to-Sunday night (03:15) after that age; mail is down for about 4 minutes. 0 turns it off
+      the first Saturday-to-Sunday night (03:15) after that age; mail is down for 6 to 10 minutes. 0 turns it off
     Default: 30
     MinValue: 0
   DiskVolumeSize:

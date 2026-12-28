@@ -1,9 +1,9 @@
 <!-- Copyright 2020-2026 Samson (https://github.com/georgio-sd). SPDX-License-Identifier: LicenseRef-PolyForm-Shield-1.0.0 (see LICENSE) -->
 # Calendars and contacts
 
-> **Beta.** The calendar is in beta testing. A lot of work went into improving and testing the calendar software:
-> errors and wrong behavior were fixed, including in the programs on phones. Please report any calendar error you
-> find, with the steps that reproduce it (see [Reporting an error](#reporting-an-error)).
+> The calendar is tested with the webmail, Outlook with CalDav Synchronizer, an iPhone and an Android phone (both
+> virtual), and with a Gmail user outside. If you find an error, please report it with the steps that reproduce it
+> (see [Reporting an error](#reporting-an-error)).
 
 Every mailbox of a Flashlight server has a calendar. People of one mail domain invite each other to meetings,
 see when the others are busy, show their calendars to colleagues and let an assistant manage them. People
@@ -86,6 +86,11 @@ delegated the meeting, and gets a letter. The person you chose gets an invitatio
 calendar (the server puts into calendars only the organizer's own invitations): when they answer the letter, the
 meeting goes into their calendar, and the organizer sees them with their answer.
 
+**A large meeting:** each participant gets a letter of their own, and a user may send 30 letters an hour to people
+outside. With more of them, the last letters aren't sent, and the webmail says "Failed to send notifications to event
+participants". Letters to colleagues have a limit of their own, 200 an hour, and the meeting is in their calendars
+anyway. The administrator can change both ([Limits on outgoing mail](INSTALL.md#limits-on-outgoing-mail)).
+
 **Moving or cancelling:** drag the meeting to the new time, or open it and click **Delete**. The webmail asks
 whether to notify the participants. A new time sets everyone's answer back to "waiting": they confirm the new
 time.
@@ -101,12 +106,16 @@ the webmail, a group added to a meeting turns into its members, each invited per
 
 **Steps:**
 
-1. In **Participants**, type the group's name, choose it from the suggestions and click **Add participant**.
-2. Click **Substitute with group members** next to the group: it turns into its members. Remove anyone who
-   shouldn't come.
+1. In **Participants**, type the beginning of the group's name and choose the group from the suggestions (it shows the
+   number of its people): it turns into its members at once.
+2. Remove anyone who shouldn't come.
 3. Click **Save**.
 
-> Phones don't open groups into their members. Invite a group from the webmail.
+Choose the group from the suggestions, don't type its whole address and add it: then the address itself is invited.
+Its members get only a letter, the meeting comes into their calendars when they accept it there, and the group stays
+in the list as "waiting".
+
+> Phones and Outlook don't open groups into their members. Invite a group from the webmail.
 
 ### 4. A meeting with people outside
 
@@ -127,6 +136,11 @@ it arrives. The answer letter also stays in your inbox.
 
 Moving or cancelling the meeting sends them a letter too
 (see [meeting with colleagues](#2-a-meeting-with-colleagues)).
+
+**If the person doesn't see the meeting,** ask them to look in their spam folder and mark your letter **Not spam**:
+Google Calendar takes no notice of a letter that lies there, be it an invitation, a change or an answer. Also, Google
+Calendar adds meetings by itself only from people its user already deals with. From anyone else the meeting waits in
+the letter until they answer it there with **Yes**, **No** or **Maybe**.
 
 ### 5. An invitation from someone outside
 
@@ -163,8 +177,9 @@ confidential events stay closed (see [Part 1, 8](#8-private-and-confidential-eve
 
 Your colleague finds your calendar in their list as "Your Name (you@yourdomain)", or "Your Name
 (you@yourdomain): Calendar name" for another calendar of yours, switched off at first: they switch it on to see
-your events. Their phone shows it after its next sync, read-only; there the address is short: "Your Name (you@):
-Calendar name".
+your events. An iPhone or iPad shows it after its next sync; on Android it is switched on in DAVx⁵ first, and
+Outlook needs a profile for it (see [Part 3](#part-3-phones-and-computers)). There the address is short: "Your Name
+(you@): Calendar name".
 
 To stop sharing, remove the person in the same tab.
 
@@ -199,8 +214,23 @@ A meeting the assistant makes in their own calendar stays the assistant's.
 3. To answer an invitation of the manager, open it in the manager's calendar and click **Accept**, **Maybe** or
    **Decline**: the answer goes as the manager's.
 
-> On iPhone, iPad and Android, choose the manager's calendar for the new meeting: the server makes the manager its
+> In the other programs, choose the manager's calendar for the new meeting: the server makes the manager its
 > organizer, as in the webmail.
+
+**What an assistant can do in each program:**
+
+| In the manager's calendar | Webmail | iPhone, iPad | Android (Google Calendar) | Outlook (classic) |
+|---|---|---|---|---|
+| Make and change events without participants | yes | yes | yes | yes |
+| Make a meeting | yes | yes | yes | yes |
+| Move a meeting | yes | yes | no | yes, with colleagues only |
+| Delete (cancel) a meeting | yes | yes | yes | yes, with colleagues only |
+| Answer an invitation for the manager | yes | yes | no | no |
+
+Google Calendar and Outlook take the manager's meetings for someone else's. Outlook therefore sends no letters when
+the assistant moves or deletes one: colleagues see the change in their calendars, people outside don't learn of
+it. An answer given for the manager in Outlook stays in Outlook. Use the webmail for what the table says "no" to, and
+for meetings with people outside.
 
 ### 8. Private and confidential events
 
@@ -264,7 +294,9 @@ The webmail remembers both for your next visit.
 calendar.
 
 **How it works:** their busy times show as grey **Busy** blocks, without titles or details. Which of their
-calendars count is their choice (see **Count in my busy time** in [Who sees what](#who-sees-what)).
+calendars count is their choice (see **Count in my busy time** in [Who sees what](#who-sees-what)). An all-day event
+makes them busy from midnight to midnight by the server's clock. If they work in another time zone, those hours are
+off by the difference.
 
 **Steps:**
 
@@ -307,7 +339,9 @@ meeting it turns into its members. Groups are made by the administrator: ask the
 
 In a letter or a meeting, type the group's name and choose it: it turns into its members.
 
-> Phones get the people of the Colleagues address book, not its groups.
+> Phones get the people of the Colleagues address book, not its groups. A new colleague, a new number or a colleague
+> who left shows there after the phone's next sync of the contacts: on iPhone and iPad when you open **Contacts**, on
+> Android every 4 hours, or at once with **Synchronize now** on the **CardDAV** tab of DAVx⁵.
 
 ## Part 3. Phones and computers
 
@@ -333,19 +367,33 @@ calendars into the phone's calendar app and the Colleagues address book into its
    **Colleagues**.
 5. In DAVx⁵'s settings, set the sync of calendars to every 15 minutes, and in Android's battery settings let DAVx⁵
    run **Unrestricted**.
+6. In **Google Calendar** (if that is your calendar app): **Settings** → **Manage accounts** → under **Non-Google
+   accounts**, switch on your account. Until then Google Calendar doesn't show the calendars of DAVx⁵.
+
+**A calendar shown to you later:** in DAVx⁵, open your account, tap **Refresh list** on the **CalDAV** tab, switch
+the calendar on and tap **Synchronize now**. Tap **Refresh list** also when you were given the right to change a
+calendar (or it was taken away): until then the phone keeps the old right.
 
 Your changes reach the server within a minute or two; changes of others reach the phone at the next sync (every
 15 minutes at most often: an Android limit). **Refresh** in the calendar app syncs at once.
 
 ### iPhone and iPad
 
-Calendars and contacts are two accounts:
+Calendars and contacts are two accounts, each with server `mail.<main domain>`, user name your e-mail address and
+your password:
 
 1. **Calendars:** Settings → Apps → Calendar → Calendar Accounts → Add Account → Other → **Add CalDAV Account**.
-2. **Contacts:** Settings → Apps → Contacts → Accounts → Add Account → Other → **Add CardDAV Account**.
+   After **Next** comes a screen with **Calendars** and **Reminders**: keep **Calendars** on and tap **Save**. (An
+   account saved without that screen shows "Inactive" and doesn't sync: delete it and add it again.)
+2. **Contacts:** Settings → Apps → Contacts → Contacts Accounts → Add Account → **Add Other Account…** (at the
+   bottom of the list) → **CardDAV Account**. After **Next**, the phone asks about the contacts already on it:
+   **Keep on My iPhone** (or iPad). The Colleagues address book appears in Contacts.
 
-For each: server `mail.<main domain>`, user name your e-mail address, your password. The calendar refreshes when
-you open it.
+Your changes reach the server at once; changes of others reach the phone at its next sync. Opening Calendar
+doesn't always sync: to sync at once, tap **Calendars** at the bottom and pull the list down.
+
+To answer one meeting of a repeating series, open that day's meeting, answer, and choose **Save for This Event
+Only**: the organizer sees your answer for that day only.
 
 The default calendar for new events is in Settings → Apps → Calendar → **Default Calendar**.
 
@@ -381,6 +429,10 @@ take it: use the webmail, or the calendars and contacts of the system (see above
    - **DAV URL** `https://mail.<main domain>/dav/`, **Username** and **Email address** your e-mail address,
      **Use IMAP/POP3 account password** on;
    - **Show Advanced Settings:** **Use WebDAV collection sync** on, **Synchronization interval** 5 minutes;
+   - **Conflict resolution:** **Outlook wins**. When a meeting changes in Outlook and on the server between two
+     syncs (you answer while a colleague answers too), the add-in otherwise keeps the newer version and your
+     answer can be lost. The server takes only your own part from Outlook anyway: the meeting stays as the
+     organizer made it;
    - **Test or discover settings**, and choose your calendar;
    - **Event Mapping Configuration** (under the profile on the left): **Use GlobalAppointmentID for UID
      attribute** on; keep **Set SCHEDULE-AGENT=CLIENT** on (the default).
@@ -389,21 +441,37 @@ take it: use the webmail, or the calendars and contacts of the system (see above
    and **Synchronization mode: Outlook ← Server (Replicate)** (the book can only be read).
 
 A calendar shown to you is one more profile, with a calendar folder of its own (**Add multiple profiles**, the
-second button in the profiles window, makes the profiles of all your calendars at once). When a calendar is
-no longer shown to you, its profile fails to sync: delete it.
+second button in the profiles window, makes the profiles of all your calendars at once):
+
+- **Shown to you to read only:** set the profile's **Synchronization mode** to **Outlook ← Server (Replicate)**. Then
+  a change made in Outlook by mistake is undone at the next sync. Otherwise it stays in Outlook, though the server
+  refused it.
+- **Now you may change it, too:** set the mode of the same profile back to **Outlook ←→ Server (Two-Way)**. Don't make
+  a new profile for the same folder: it would put the folder's old "Busy" entries on the server as new events.
+- **A private event of the owner ("Busy"):** the server refuses a change of it, but Outlook keeps showing yours.
+- **No longer shown to you:** its profile fails to sync, delete it.
 
 What to know:
 
-- **Meetings.** Outlook sends the letters of its meetings itself: invitations, changes, cancellations and
-  answers. People outside get one letter, from Outlook. Colleagues get it too, and the server puts the meeting
+- **Meetings.** Outlook sends the letters of what you do in it itself: invitations, changes, cancellations and
+  answers. People outside get one letter, from Outlook. When you move, cancel or answer the same meeting on your
+  phone or in the webmail, the letter goes from there. Colleagues get Outlook's letters too, and the server puts the meeting
   into their calendars at once, as for meetings of the webmail. An invitation from a colleague is one meeting in
   Outlook, and your answer reaches the organizer's meeting at the next sync.
 - **A changed meeting.** When you move a meeting, Outlook asks whether to send an update: choose it, and press
   **Send Update** in the meeting that opens. Keep "Synchronize items immediately after change" off: with it on,
   the add-in rewrites the meeting while Outlook prepares the letter, and no letter goes out. The change reaches the
   server at the next sync.
-- **Answers.** Outlook's **Tracking** shows an answer once Outlook has read the answer letter in the Inbox; the
-  webmail and phones show it at once.
+- **Answers.** Outlook's **Tracking** shows an answer once Outlook has read the answer letter in the Inbox (the
+  server sends one for answers given on phones too; **Send/Receive** fetches the letters at once); the webmail and
+  phones show it at once.
+- **A colleague's meeting moved.** Your answer goes back to "waiting" on the server, and the organizer sees that.
+  If the add-in brings the new time before Outlook reads the letter about it, Outlook still shows your old answer
+  at the new time: answer again from the letter ("... has been updated") in the Inbox.
+- **A colleague's meeting cancelled.** Outlook marks it "Canceled:"; remove it from the calendar yourself, as
+  Outlook asks.
+- **A meeting twice.** When Outlook makes a second copy of a meeting from the invitation letter, the server takes
+  your answer from it, and the add-in removes that copy at the next sync.
 - **Busy times.** Outlook doesn't show colleagues' busy times from the server: use the webmail.
 
 ### What works where
@@ -462,6 +530,10 @@ with them. Letters you send from a phone or another mail program don't count: ad
 
 A change or cancellation of one occurrence of a repeating meeting stays a letter too.
 
+**In their spam folder:** a letter of yours that the other mail service took for spam doesn't reach the person's
+calendar (see [A meeting with people outside](#4-a-meeting-with-people-outside)). The same holds for your answer: the
+organizer goes on seeing you as not answered until they mark the letter **Not spam**.
+
 The administrator can switch both off (see [Part 5](#switching-letters-into-the-calendar-off)).
 
 ### Programs: what to know
@@ -481,7 +553,7 @@ The administrator can switch both off (see [Part 5](#switching-letters-into-the-
 
 ### Reporting an error
 
-The calendar is in beta: errors are possible. When something works wrong, write down:
+When something works wrong, write down:
 
 1. what you did, step by step (which program: webmail, Android with DAVx⁵, iPhone and so on);
 2. what you expected and what happened;
@@ -588,7 +660,7 @@ The calendar server writes its own logs in `/var/www/dav/logs/`:
 | Log | What's in it |
 |---|---|
 | `auth.log` | failed sign-ins of programs and phones (fail2ban reads it) |
-| `imip.log` | letters about meetings: sent to people outside, and those received and what was done with them |
+| `imip.log` | letters about meetings: sent to people outside, those received and what was done with them, and users' own answers taken into their calendars |
 | `meetings.log` | meetings the server changed: answers set back to "waiting" after a new time, the organizer changed for a calendar's owner |
 | `errors.log` | PHP errors of the calendar server (made at the first one) |
 

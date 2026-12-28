@@ -25,7 +25,7 @@ is "a new instance installs itself over the existing data".
 |---|---|
 | Elastic IP | The server's permanent address |
 | S3 config bucket | The installer files of the release; `install-logs/` (logs of failed installs, 90 days); `upload/` (the admin's folder) |
-| Lambda DownloadBundles | Copies the release's installer files from the public Flashlight bucket into the config bucket. Runs on every stack create and update. On the rollback of a failed first creation it empties the bucket, so CloudFormation can delete it (it tells such a rollback by the stack's status); a normal delete leaves the bucket to the admin |
+| Lambda DownloadBundles | Copies the release's installer files from the public Flashlight bucket into the config bucket. Runs when the stack is created, and on an update that changes what it is given: the mail domains, the release (its folder or its list of files) or the `Updater` switch. On the rollback of a failed first creation it empties the bucket, so CloudFormation can delete it (it tells such a rollback by the stack's status); a normal delete leaves the bucket to the admin |
 | Lambda DnsPreset | Finds the newest Flashlight image (AMI) and copies it into the account's region if needed, waiting until the copy can be used; creates the A records of `mail.` and `admin.` in the main zone, and an MX record and the records that let mail programs and phones set themselves up (SRV, TXT) in every mail zone; sets reverse DNS of the Elastic IP to `mail.<main domain>`. On deletion, or when a domain leaves the list, it removes Flashlight's values from these records and from DKIM, SPF and DMARC, leaving other values of the same records alone. On the rollback of a failed first creation (its own failure, or the stack's status `ROLLBACK_IN_PROGRESS`) it removes only the A records with the stack's address, which is released next; the MX, DKIM, SPF and DMARC records stay, as the domain may have had them before the install |
 | Server image (AMI), not a stack resource | DnsPreset's copy of the Flashlight image in the account's region, with its snapshot; stage 2's instances start from it. One copy serves every Flashlight stack in the region. CloudFormation doesn't know about it: it stays when the stack is deleted, and an older copy stays when a newer image comes, until you deregister it (see [Old server images](INSTALL.md#old-server-images)). Its tags: see [Tags](#tags) |
 | Log groups | The logs of the two functions |
@@ -46,8 +46,9 @@ CloudFormation exports. That's why stage 1 can't change its domain list or the i
 | SNS topic, up to 3 email subscriptions, CloudWatch alarm | Alert emails, only with AlertEmail (see [Alert emails](#alert-emails)) |
 
 The Auto Scaling group uses a mixed instances policy with up to two interchangeable types (InstanceType and
-InstanceType2) and, for Spot, the `price-capacity-optimized` allocation strategy. It waits up to 30 minutes for
-the instance's success signal (CreationPolicy). A stack update that changes the launch template creates a new
+InstanceType2) and, for Spot, the `price-capacity-optimized` allocation strategy. It waits up to 100 minutes for
+the instance's signal (CreationPolicy); a good or a failed install ends that wait at once (see
+[When an install fails](#when-an-install-fails)). A stack update that changes the launch template creates a new
 Auto Scaling group (AutoScalingReplacingUpdate): the old instance runs until the new one has signalled success,
 and if the new one fails, the update rolls back and the old one stays.
 
@@ -83,38 +84,75 @@ associations, SNS subscriptions), short-lived Spot requests, and the network obj
 
 ### Install
 
-1. **UserData** (in the launch template) sets up the basics: turns SELinux off, makes the AWS CLI retry
-   temporary errors, updates the operating system (`dnf upgrade`), installs the AWS CLI, downloads
-   `install-finish` first (so even an install that can't go on is reported), then downloads and runs `base.sh`
-   from the config bucket, stopping it after 60 minutes if it hangs. The install log goes to the root-only
-   `/var/log/flashlight-install.log`. It traces every command, except the steps that handle passwords and keys:
-   those show only a `+ secret_step <what it does>` line, so the log, also its copy in the config bucket, holds
-   no passwords.
-2. **`base.sh`** does the rest:
+1. **UserData** (in the launch template) holds the stack's parameters and starts the install: it makes the AWS CLI retry
+   temporary errors and `dnf` leave slow mirrors (`minrate=100k`; with its own limit of 1 KB/s a download at 6 KB/s once
+   made an install take 40 minutes), installs the AWS CLI, downloads `install-start` from
+   the config bucket to `/root`, runs it and deletes it. It also reports the failure when nothing else can (see
+   [When an install fails](#when-an-install-fails)).
+2. **`install-start`** is the course of the install. It turns SELinux off, downloads `install-finish` and `base.sh` (a
+   missing one stops the install in the first minute), updates the operating system (`dnf upgrade`) and
+   runs `base.sh`, `user-script.sh` and `install-finish result` (below), each step with a time limit. A failed
+   `dnf upgrade` doesn't stop the install, `base.sh` writes a `WARN` line. One that was cut off, by its limit or because
+   the memory was full, may leave packages installed in part, so `base.sh` isn't run and the install fails.
+   A line at the start and the end of each step (`flashlight 12:00:05 dnf upgrade: started, at most 20 minutes`) goes to
+   the system log, and so do the `FAILED` lines of `install-finish`. The EC2 console shows it without SSH (the
+   instance, Actions, Monitor and troubleshoot, Get system log): the last line is where the install stopped. What the
+   steps print goes only to the root-only `/var/log/flashlight-install.log`. It traces every command of `base.sh`,
+   except the steps that handle passwords and keys: those show only a `+ secret_step <what it does>` line, so the log,
+   also its copy in the config bucket, holds no passwords.
+3. **`base.sh`** does the rest, in this order.
+
+   *Before it takes the EFS over.* A server that is in service doesn't notice any of this, so if a package can't be
+   installed, a file is missing or a step hangs, the install ends and mail goes on:
    - turns off what the image runs but the server doesn't need: IPv6 (the VPC has none), amazon-ssm-agent, EC2
      Instance Connect (the package is removed: its SSH key lookup needs the instance metadata, which only root may
      reach), nm-cloud-setup (it sets
      up extra IPs and network interfaces from the instance metadata, while the server has one interface with one
      IP), fwupd, the dnf cache refresh, SSSD and gssproxy;
-   - makes the services that keep data on EFS start only after it is mounted, and start again by themselves
-     30 seconds after a crash;
+   - downloads all of the installer's files that it needs from the config bucket, at once, and stops if one is missing;
    - mounts EFS (TLS) at `/mnt/mailserver`, with an NFS client identity of its own, and installs the helper
      scripts;
-   - stops if the data on EFS belong to a newer Flashlight release; warns (`WARN`) if the stage 2 template is of
+   - stops if the data on EFS belong to a newer Flashlight release or to 1.0, or if an upgrade was left open that this
+     release can't undo: one from 1.0, for example, or one whose backup isn't whole;
+   - makes the users that own files on the EFS, and installs the packages, those of the stack's options too (EPEL from
+     the branch of this AlmaLinux minor release, a `WARN` if the pin fails; ClamAV also from the next branch, see
+     [What it checks](#what-it-checks));
+   - quiets known harmless warnings, rebuilds the boot image, closes the instance metadata to everyone but root and
+     limits webmail's network access (nftables), creates swap and raises the inotify limit for IMAP IDLE;
+   - with the antivirus, downloads the virus signatures if the EFS has none yet (it has just been switched on).
+
+   *Taking the EFS over.* From here on mail stands still until `READY`:
+   - looks at the release of the data once more, and associates the Elastic IP;
+   - writes its own flag `flag-ec2id-<instance id>` on EFS, which makes any other running instance stop its
+     services, takes the Elastic IP once more (an instance that was just coming back may have taken it before it could
+     see the flag), and starts the install guard, which stops this install if another instance takes the EFS over
+     (see [Only one instance](#only-one-instance));
+   - writes the `BOOT` line, and the `WARN` lines from before the takeover; warns (`WARN`) if the stage 2 template is of
      another release than the installer files (`FLASHLIGHT_TEMPLATE` in UserData; a new release changes it, so
      a stage 2 update to it always replaces the instance);
-   - associates the Elastic IP;
-   - writes its own flag `flag-ec2id-<instance id>` on EFS, which makes any other running instance stop its
-     services, and starts the install guard, which stops this install if another instance takes the EFS over
-     (see [Only one instance](#only-one-instance));
-   - installs the packages (EPEL from the branch of this AlmaLinux minor release, a `WARN` if the pin fails;
-     ClamAV also from the next branch, see [What it checks](#what-it-checks)), quiets known harmless
-     warnings, closes the instance metadata to everyone but root and limits webmail's network access
-     (nftables), creates swap and raises the inotify limit for IMAP IDLE;
-   - starts MariaDB and, if the data are from an older release, backs them up and upgrades them (see
-     [UPGRADING](UPGRADING.md)); the upgrade stays open until READY. An upgrade to this release that another
-     install left open (its instance was gone before READY: a Spot interruption, or another instance took the EFS
-     over) may have stopped halfway, so the data first go back to its backup, then are upgraded afresh;
+   - waits until the previous server has stopped its services (its `STOP` line). If it still runs without that line after 3
+     minutes, or is still shutting down after 10, the install ends here (see [Only one instance](#only-one-instance)).
+
+   *The data and the settings.* Nothing is downloaded or installed any more. Three things still need an answer from
+   outside. Each has a time limit, and on data that exist a missing answer doesn't end the install:
+   - EC2: the Elastic IP once more (2 minutes), and whether the previous server is gone (15 seconds each time, within the 3
+     minutes above);
+   - Let's Encrypt: a trusted certificate in place of the test one when CertificateMode is switched to production (5
+     minutes; if it fails, the test one stays, with a `CERT` line). The certificate of a first install has only the
+     limit of `base.sh` itself, and the install ends without it;
+   - Route 53: the SPF, DKIM and DMARC records (2 minutes; if they can't be checked, a `WARN` line and an alert email
+     with the command for later). A first install ends without them.
+
+   The rest is done on the instance and the EFS:
+   - makes the services that keep data on EFS start only after it is mounted, and start again by themselves
+     30 seconds after a crash;
+   - makes sure that no other MariaDB has the databases open, starts MariaDB and, if the data are from an older release,
+     backs them up and upgrades them (see [UPGRADING](UPGRADING.md)); the upgrade stays open until READY. From its
+     start the data are recorded as this release's, so an older instance doesn't take them back in the middle of it.
+     An upgrade that another install
+     left open (its instance was gone before READY: a Spot interruption, or another instance took the EFS over), to
+     this release or an older one, may have stopped halfway, so the data first go back to its backup, then are
+     upgraded afresh;
      creates the database of the storage statistics where it is missing;
    - on existing data, updates a web application whose installed package (in `versions`) is older than the
      release's, with its own upgrade steps, a backup, and a restore on a failure;
@@ -128,14 +166,22 @@ associations, SNS subscriptions), short-lived Spot requests, and the network obj
      instance taking over the EFS;
    - records the versions of the packages that work with the data, and writes the list of its services for the
      helper scripts.
-3. **`user-script.sh`**, if the admin put one into the config bucket, runs next. Its failure is reported
-   (`USER` line) but doesn't fail the install.
-4. **`install-finish result`** decides: on success it writes the EFS `flag` (the first install is done) and
+4. **`user-script.sh`**, if the admin put one into the config bucket, runs next, but not after a failed `base.sh`. It is
+   stopped after 10 minutes. Its failure is reported (`USER` line) but doesn't fail the install, and so is one that is
+   there but can't be downloaded.
+5. **`install-finish result`** decides: on success it writes the EFS `flag` (the first install is done) and
    schedules a check for after the reboot; on failure, see below. After a good install the instance reboots, into
    the new kernel if the update brought one. A failed install doesn't reboot, so the services configured before
-   the failure never start on a half-configured server.
-5. **`install-finish ready`** runs once after the reboot: when all services of the list are up (it waits up to
-   2 minutes), it writes `READY` to the event log and signals SUCCESS to CloudFormation.
+   the failure never start on a half-configured server. Nor does one whose EFS another instance has taken over.
+6. **`install-finish ready`** runs once after the reboot: when all services of the list are up and the EFS is still
+   this instance's, it writes `READY` to the event log and signals SUCCESS to CloudFormation. It waits up to 6
+   minutes for the services (they start one after another, see [Services](#services)), during a stack operation
+   not beyond the 88th minute of the group's 100, which leaves time to bring the data back. Before `READY` it takes the
+   Elastic IP once more, for the same reason as above; if that fails, there is a `WARN` line and an email, and the
+   install goes on. If CloudFormation doesn't
+   take the signal, it is repeated as long as the operation runs; if the operation then fails all the same, there
+   is a `WARN` line and an alert email. It needs the instance's ID from the instance metadata and waits up to 3 minutes for it; without
+   it there is no check, only a `FAILED` line with the command that makes the check later.
 
 An install takes 6 to 10 minutes from the instance's start to READY, depending on the instance type and on
 whether the antivirus database must be downloaded.
@@ -143,24 +189,73 @@ whether the antivirus database must be downloaded.
 ### When an install fails
 
 `install-finish` keeps the install log in the config bucket (`install-logs/`), which survives even when the stack
-rolls back and deletes the EFS, and writes a `FAILED` line naming the command that failed. An install still
-running after 60 minutes (hung on a download, for example) is stopped and fails the same way. If the install
+rolls back and deletes the EFS, and writes a `FAILED` line naming the command that failed. A `base.sh` still
+running after 30 minutes (hung on a download, for example) is stopped and fails the same way. If the install
 upgraded the data from an older release, it first brings them back from the upgrade backup (`upgrade-data
-rollback`, with the services that write to EFS stopped), so a failed upgrade leaves the data at the old release.
+rollback`, with the services that write to EFS stopped), so a failed upgrade leaves the data at the old release. If it
+can't (another instance has the EFS, or the install failed before `/var/lib/mysql` was linked to the EFS), the
+upgrade stays open, and the next install brings the data back first.
 Then:
 
 - **during a stack create or update:** it signals FAILURE at once, so the rollback starts in a minute instead of
-  after the 30-minute timeout. No retry: the person running the update takes over.
+  after the timeout. No retry: the person running the update takes over.
 - **during a replacement by the Auto Scaling group** (Spot, price check, rebuild, health check): it tries a new
   instance after 5 minutes, up to 3 failed installs in 3 hours. After that the last instance stays up for
   diagnosis. With AlertEmail, the first failure and the last one send an alert email, and so does the first
-  working install after failures (see [Alert emails](#alert-emails)).
+  working install after failures (see [Alert emails](#alert-emails)). If the group doesn't take the request for a
+  new instance, the instance shuts down, which terminates it, and the group starts a new one. If another instance
+  took the EFS over during the 5 minutes, nothing is asked for: a new instance would take the EFS from it.
 
-If the install can't even start (the AWS CLI can't be installed, or the config bucket can't be read), there is no
-`install-finish` to report it. UserData then sends the alert email itself (with the AWS CLI, or without it with
-`curl` signing the request with the instance role's keys), and the instance turns itself off after 30 minutes,
-which terminates it, and the Auto Scaling group starts a new one. Until an install works, this repeats about
-every 35 minutes, with one alert email each time.
+The timeout of the stack (CreationPolicy, 100 minutes from the creation of the group) is only for an instance that is
+gone or hangs without a word. It covers all the limits of the install together, so whatever hangs, its own
+limit stops it first, and the data go back before CloudFormation deletes the instance:
+
+| Step | Limit, minutes (one of them until KILL) | Usual |
+|---|---|---|
+| Start of the instance | 2 | 1 |
+| AWS CLI | 6 | under 1 |
+| `dnf upgrade` | 21 | 1 to 5 |
+| Four downloads from the config bucket | 4 | seconds |
+| `base.sh` | 31 | 3 to 10; 14 when it first undoes an unfinished upgrade |
+| `user-script.sh` | 11 | the admin's |
+| Reboot | 6 | under 1 |
+| `READY` and the Elastic IP | 7 | under 1, up to 4 |
+| Bringing the data back, the log, the signal | 12 | 4 to 7 |
+| All | 100 | |
+
+It also leaves room for a second instance, when AWS takes the new Spot instance back during an update: the count goes on
+from the creation of the group. UserData passes the number to `install-finish` (`STACK_TIMEOUT`); without it (a stage 2
+template up to 1.4) `install-finish` counts with that template's 30 minutes.
+
+`install-finish` tells the two apart by the age of the instance's group, as the old group can replace its instance
+during a stack update too (a Spot interruption at that moment, or while the update rolls back). A group older than
+the operation (its `CreatedTime` against the stack's `LastUpdatedTime`) means a replacement: the instance sends no
+signal to CloudFormation, which waits for the new group's instance. If its install fails, the email goes out at once,
+but the next try waits until the operation has ended: a new instance of the old group would take the EFS from the one
+the update installs, and make the update fail.
+
+`install-start` ends with code 0 after a good install and with 10 after one that failed and that `install-finish` has
+reported. After any other code (3: it stopped with a reason; or bash's own codes, when the script broke off or was
+killed) nobody has reported the failure yet, and UserData does. It stops `base.sh` and `user-script.sh`, should they
+still run, and calls `install-finish result`, which brings the data back like after any failed install. A `result` that
+is still at work isn't disturbed: the second call waits for it and takes its answer.
+
+If `install-finish` can't report the failure (the AWS CLI can't be installed, the config bucket can't be read, or a
+`dnf upgrade` that was cut off has broken the AWS CLI), UserData does it with `curl`, which signs the requests with the
+instance role's keys: FAILURE, so a stack create or update fails at once, and the alert email with the reason. Before
+that it sets a shutdown in 30 minutes, which terminates the instance, and the Auto Scaling group starts a new one. Until
+an install works, this repeats about every 35 minutes, with one alert email each time. In these three cases `base.sh`
+hasn't run, so a server that is in service keeps the EFS.
+
+A signal outside a stack operation does no harm: CloudFormation takes it without an error, and nothing happens (seen with
+the SUCCESS after every replacement). An instance that the old group started during an update may send FAILURE this way too;
+the one time that happened, CloudFormation ignored it. A SUCCESS sent again with the same instance ID while the update
+still waits is taken without an error too. Only while the stack deletes the old group at the end of an update
+(`UPDATE_COMPLETE_CLEANUP_IN_PROGRESS`) the answer is a `ValidationError` ("cannot be signaled"): the update has ended well
+by then, so `install-finish` doesn't take it for a failure.
+
+This also catches a stage 2 that was updated to a new release before stage 1: the config bucket has no `install-start` (up
+to 1.4), nothing is installed, and the email asks about stage 1.
 
 ### Alert emails
 
@@ -175,7 +270,14 @@ with it subscribes it again. The server never subscribes anyone itself.
 | Event | Sent by | Emails |
 |---|---|---|
 | An install after a replacement failed | `install-finish` | The first failure ("retrying"; a new instance tries 5 minutes later), the last of 3 failures within 3 hours ("server is DOWN"; that instance stays up for diagnosis), and the first working install after failures ("up again"; the newest failure log it reported is kept in `log/alert-last-failure` on EFS, so each run of failures gets one). If the stack's status can't be read, one email ("no retry") and no further attempt. Stack creates and updates send none: the person running them watches |
-| The install can't start | UserData | One per attempt, about every 35 minutes. No "up again" afterwards: without the bucket and EFS the instance has nowhere to record the failure |
+| CloudFormation didn't take the SUCCESS signal of a server that works | `install-finish` | One, also during a stack create or update: the stack rolls back and deletes this server, so the update must be run again |
+| The server is READY, but its upgrade of the data couldn't be closed, or its ID couldn't be read for the check | `install-finish` | One, also during a stack create or update, with the command to run |
+| The Elastic IP couldn't be taken once more during an install | `install-finish` | One |
+| The DNS records of the mail domains couldn't all be checked during an install on existing data | `base.sh` | One, also during a stack create or update, with the command to run |
+| The newer instance is gone, but the older one can't read which release the data belong to for 6 minutes | `services-shutdown` | One, and one more ("up again") when it is back |
+| The newer instance is gone, but the older one can't use the data | `services-shutdown` | One, when no stack operation runs any more: "its data belong to a newer release" (the admin acts), or "installing it on a new instance" (it asked for one) |
+| An older instance is taking over again after a newer one is gone, but its services or the Elastic IP aren't back after 6 minutes | `services-shutdown` | One, and one more ("up again") when everything is back |
+| The install can't start | UserData | One per attempt, about every 35 minutes, also during a stack create or update (which then fails). No "up again" afterwards: without the bucket and EFS the instance has nowhere to record the failure |
 | No instance for 15 minutes | CloudWatch alarm `<stack>-no-mail-server-instance` on the group's `GroupInServiceInstances` metric (collected only with AlertEmail, at no cost) | ALARM once, OK when an instance runs again. AWS has no capacity for the instance types (Spot or On-Demand); a normal replacement leaves the group empty for a few minutes only. A new alarm goes from INSUFFICIENT_DATA to OK and sends one OK email: when AlertEmail is set on an existing stack and when maintenance ends (the alarm is made again). A stack update keeps the alarm and its state |
 
 At `READY`, `install-finish` also compares AlertEmail (read from the stack's parameters) with the topic's
@@ -198,30 +300,80 @@ mailboxes](#outgoing-mail-and-compromised-mailboxes)).
 | Stack update that changes the launch template (image, instance type, a parameter the install uses) | A new Auto Scaling group with a new instance; the old one is removed after the new one's success |
 
 The times are in the server's time zone (TimeZone). In each case the new instance goes through the same install.
-Mail is down for about 6 to 10 minutes; other mail servers retry and deliver later.
+Mail is down for about 6 to 10 minutes, as the old instance is gone before the new one starts; other mail servers retry
+and deliver later. Only a stack update has both for a while: there the old one works until the new one has everything
+ready, and mail is down for one and a half to two minutes (measured until the first greeting on 587: 84 to 90 seconds on
+t3.medium, 101 to 107 there with the antivirus, as Postfix waits for it, and 90 to 112 on t3.small).
 
 ### Only one instance
 
 Two instances must never write to the same data. The Auto Scaling group has at most one instance, and every
 replacement terminates the old instance first, but a stack update makes a new group while the old one still
 runs. The `double-inst-prot` service runs `services-shutdown`, which checks the EFS flags every 15 seconds: when
-a newer instance writes its flag (before it installs its packages, minutes before it starts MariaDB), this one
+a newer instance writes its flag (its packages are installed by then), this one
 stops every service that writes to EFS (MariaDB, Postfix, Dovecot, Apache and PHP-FPM, OpenDKIM, Rspamd, Valkey,
 the antivirus updater, cron with Flashlight's jobs, the log rotation and certificate renewal timers) and the
 Spot watcher, so it can't ask for yet another instance, and waits. What keeps running only reads EFS or works
 locally (fail2ban, the virus scanner, Unbound); the event log gets this instance's `STOP` line. Usually it's
 terminated soon after. If instead the newer instance is terminated first (its install failed and the update
 rolled back), this one takes over again: its flag, its services, the Elastic IP. The failed instance has brought
-an upgrade of the data back before that; if it couldn't, this one doesn't take over data of a newer release.
+an upgrade of the data back before that. If it couldn't, this one looks at what it finds (`upgrade-data
+may-resume`, every minute) and stays stopped, with a `STOP` line, when it can't use the data:
 
-An instance that is still installing is guarded the same way: from its flag on, a guard in `base.sh` checks it
-every 5 seconds. Two installs can meet when the old instance is replaced by its own group while a stack update
-installs the new one (a Spot interruption at that moment). The newer flag wins: the older install is stopped at
-once (`base.sh` with the command it runs, then what it started that writes to EFS; `STOP ... took over the EFS
-during this install`), and `install-finish` changes nothing more on EFS: no rollback, no retry, `FAILED another
-instance took over the EFS during this install`, FAILURE to a stack operation. The instance stays idle until it is
-terminated. The newer install goes on alone; if it finds an upgrade left open by the stopped one, it undoes it
-first (above).
+- They belong to a newer release: it waits for a new install of that release, or for the upgrade backup restored by
+  hand. Once no stack operation runs any more, a `FAILED` line and an alert email say so.
+- They may be changed in part (the other instance was gone in the middle of an upgrade, or of undoing this one's), or
+  were brought back to an older release: only a new install can put that right. Once no stack operation runs any
+  more (until then a new instance may be on its way), it sends an alert email and asks its group for a new instance.
+- The file `versions` can't be read, so it isn't known: it goes on looking, after 6 minutes with a `WARN` line and an
+  alert email.
+
+Before its services start, it puts its own block of cron jobs back into the crontab: the failed install, with other
+parameters, may have written another one (without the price check when changing from Spot to On-Demand, for example).
+If this instance's own upgrade is still open, because it lost the EFS just before its `READY`, it closes the upgrade as
+soon as the services that use the EFS run. The `RESUME` line comes only when all services are up and the address is
+back. Until then it goes on trying: every minute it starts the services that aren't up, every 15 seconds it takes the
+address, and after 6 minutes there is a `WARN` line and an alert email. A restart of the server in the middle changes
+nothing: a mark on its disk (`/usr/local/etc/coming-back`) makes it go on where it was. If yet another instance writes
+its flag meanwhile, this one stops again and leaves the address alone.
+
+The newer instance waits until the previous server has stopped before it uses the data. It looks for the `STOP` line with
+its own ID, from each server whose flag it found, and asks EC2 about those that haven't written one:
+
+| EC2 says | What the install does |
+|---|---|
+| terminated, stopped, or doesn't know it | Goes on: it needs no line |
+| running | Waits 3 minutes for the line, then ends |
+| shutting down, stopping | May have the databases open: waits up to 10 minutes, then ends |
+| nothing (no answer in all that time) | After 3 minutes a `WARN` line, and the lock of the databases decides |
+| an instance of another stack (its tag `aws:cloudformation:stack-name`) | Goes on: its flag came with data restored from a copy of that server's EFS |
+
+An install that ends there hasn't touched the databases, and writes the flags of the servers it asked about again: the
+next attempt finds them and asks once more. Its own flag stays too, so a previous server that had no connection to the
+EFS for a few minutes sees it when the connection is back, stops, and takes over again once the new one is gone. Two can't
+do that and need the admin: one after a long break, whose MariaDB has lost its locks and doesn't stop any more (see [Data
+on EFS](#data-on-efs)), and one whose `services-shutdown` doesn't run. Mail is down then, as the new one had taken the
+public address. What to do: [UPGRADING](UPGRADING.md#if-the-previous-server-didnt-stop).
+
+Before it starts MariaDB, `base.sh` also tries the lock that a running one holds on `mysql/aria_log_control` (it holds
+another on `mysql/ibdata1`, and a second MariaDB doesn't start while they are taken). If it is still taken after 3
+minutes, the install ends. It stays for up to 90 seconds after a server that was gone without a shutdown. A free lock
+isn't proof, though (see [Data on EFS](#data-on-efs)), so EC2 is asked first.
+
+An instance that is still installing is guarded the same way: from its flag on, the install guard
+(`flashlight-guard.service`, `install-finish guard`) checks it every 5 seconds. Two installs can meet when the old
+instance is replaced by its own group while a stack update installs the new one (a Spot interruption at that moment).
+The newer flag wins: the older install is stopped at once (`base.sh` or `user-script.sh` with the command it runs, then
+the services that write to EFS; `STOP ... took over the EFS before this one was READY`), and `install-finish` changes
+nothing more on EFS: no rollback, no retry, `FAILED another instance took over the EFS before this install was READY`,
+FAILURE to a stack operation. The instance isn't rebooted, as its services would start again, and stays idle until it
+is terminated. The same happens if the EFS is taken over after the reboot, just before `READY`. The newer install goes
+on alone; if it finds an upgrade left open by the stopped one, it undoes it first (above).
+
+The guard lives until the reboot, so also on an instance whose install failed and that stays up for diagnosis. MariaDB may
+still run there, on the EFS, when a stack update installs the next instance. That may be days later, so the guard
+stops the steps by the names of their systemd units (`flashlight-base.scope`, `flashlight-user-script.scope`), which
+exist only while the step runs, and not by process numbers.
 
 ### The event log
 
@@ -229,7 +381,7 @@ first (above).
 
 | Event | Meaning |
 |---|---|
-| BOOT | A new instance starts installing (logged once EFS is mounted, after the OS update) |
+| BOOT | A new instance has taken the EFS over and starts to work on the data. Its packages are installed by then, so an install that fails earlier has no `BOOT` line |
 | READY | Installed, rebooted, services up |
 | FAILED | An install, a data upgrade or a web application update failed, with the reason and where the log is |
 | REPLACE | The instance asks for a replacement, and why |
@@ -241,8 +393,8 @@ first (above).
 | BACKUP | The daily database dump |
 | ALERT | A mailbox that may be compromised |
 | CHECK, ERROR | The weekly Spot price check: its decision with the prices, or why it couldn't compare |
-| WARN | Something works with less than planned or needs a look: swap made smaller, EPEL not pinned to the AlmaLinux minor release, ClamAV of the next EPEL branch kept out (it needs other packages), oletools not installed, the storage statistics database not set up or the nightly statistics had errors, an alert email not sent or an AlertEmail address not confirmed, the spam filter's data over 85% of Valkey's memory cap, a second SPF record of a domain deleted, a web application newer than the release's kept |
-| USER | The admin's user-script.sh failed |
+| WARN | Something works with less than planned or needs a look; the line says what, and often what to do. For example: the operating system wasn't updated at the install, stage 1 and stage 2 are of different releases, an alert email wasn't sent, the public address or the DNS records couldn't be checked, the spam filter's data are over 85% of Valkey's memory cap, the previous server isn't back in service after 6 minutes |
+| USER | The admin's user-script.sh failed, was stopped after 10 minutes, or couldn't be downloaded |
 
 The file isn't rotated: a server in normal use adds about 30 KB a month.
 
@@ -254,7 +406,7 @@ The file isn't rotated: a server in normal use adds about 30 KB a month.
 | `mail/sieve/`, `mail/shared-folders/` | Users' Sieve filters, shared folders |
 | `mail/.deleted/` | Mail of deleted mailboxes and their calendars as `.ics` files, kept 30 days |
 | `mysql/` | MariaDB data |
-| `spool/postfix/` | The Postfix queue |
+| `spool/postfix/` | The Postfix queue, but for its lock files (`pid/`, see below) |
 | `etc/letsencrypt/` | Certificates |
 | `etc/postfix/dkim/` | DKIM keys and OpenDKIM's config |
 | `etc/crontab` | The system crontab: Flashlight's block and the admin's own lines |
@@ -264,7 +416,7 @@ The file isn't rotated: a server in normal use adds about 30 KB a month.
 | `www/dav/` | The CalDAV and CardDAV server (`/var/www/dav`): its program and config, rewritten at every install, and `logs/` (rotated weekly, kept 13 weeks). The events are in the `caldav` database |
 | `rspamd/` | The spam filter's web interface settings, statistics, graphs, whitelist |
 | `valkey/` | What the spam filter has learned |
-| `clamav/` | The antivirus signatures (only while Antivirus is enabled) |
+| `clamav/` | The antivirus signatures (only while Antivirus is enabled; without it a new server deletes them at `READY`) |
 | `root/` | `credentials`, `secrets` (generated passwords and keys), `unbanip` (how to lift a fail2ban ban) |
 | `automation/` | Flashlight's scripts: the cron jobs, the Spot watcher, `replace-instance` |
 | `backup/` | Database dumps (28 days) and upgrade backups (90 days, each with its `HISTORY`; see [UPGRADING](UPGRADING.md#whats-in-backup)) |
@@ -294,14 +446,65 @@ the Infrequent Access class.
 Each instance introduces itself to EFS with its own NFS client identity, the instance ID (`nfs4_unique_id`,
 set in `/etc/modprobe.d/flashlight-nfs.conf`). By default Linux uses the hostname, which the old and the new
 instance share during a replacement: EFS would take them for one client, and when one of them reconnected or
-unmounted, it would wipe the other's state, so the new server could lose its file locks (the kernel's
-`NFS: lost N locks`).
+unmounted, it would wipe the other's state, so the new server could lose its file locks.
+
+The connection to EFS breaks now and then and is made anew, usually at once, a few times a day (`RECLAIM_COMPLETE` in
+`/proc/self/mountstats` counts it). A file lock of the old connection can stay taken on the EFS for up to 90 seconds
+after that. Postfix's processes take turns at a port with such a lock, in `pid/` of the queue, and a stuck one means no
+greeting on that port. So `pid/` is a small RAM disk on the instance (`/etc/fstab`); the messages in the queue stay on
+the EFS.
+
+A short break takes no lock away from the server that holds it. After more than 90 seconds without a connection the EFS
+gives its locks up as soon as **another client asks for them**, so nothing may ask while the server may be alive. After a
+long break they are gone without anyone asking: measured, a server still had them after 8 minutes, but not after 20.
+
+The programs aren't told that their locks are gone. MariaDB looks alive, but every write to `ibdata1` fails, it can't be
+stopped any more (`systemctl stop` doesn't end), and its log grows by hundreds of MB a minute until the disk is full. You
+recognize this by the lines `InnoDB: IO Error: 5 during write` in `/var/log/mariadb/mariadb.log`, not by the kernel's
+`NFS: ... lost N locks` (see below). The way out is `sudo pkill -9 mariadbd` on that server: systemd starts MariaDB
+again after 30 seconds, with all of its data. Before each start a `mariadb.log` over 500 MB is cut to its last megabyte
+(`mariadb-log-trim`), so the disk has room again.
+
+### What "NFS: lost N locks" means
+
+After a break of the connection to EFS the kernel's log often has a line like this:
+
+```
+NFS: 127.0.0.1: lost 4 locks
+```
+
+After a short break it usually means nothing: no lock is lost, and there is nothing to do.
+
+We studied this in December 2026. Two test servers in one region worked for 20 hours with six file systems. They did
+the usual work of a mail server, and test programs held locks and wrote under them. Nobody touched the network: only
+the breaks that came by themselves count here.
+
+- **EFS closes the connection itself.** It does so in an orderly way, on busy and on idle connections, with TLS and
+  without, sometimes for both servers at the same moment. 75 of the 77 breaks came in the first 10 minutes after the
+  server had connected, the other two within 15 minutes. Connections older than half an hour had none in 88 hours,
+  though one of another server broke after 23 hours. So a break is most likely soon after a new server has started or
+  after a reboot. Why EFS does this, we don't know.
+- **No lock was lost.** Once connected again, the kernel gets its locks back within a fraction of a second. It wrote 62
+  such lines in this time, with 283 "lost" locks in all. The test programs still had every lock, and none of their
+  writes failed.
+- **The kernel counts wrong.** It also counts the processes that only wait for a lock. If one process holds a lock and
+  three wait for it, the line says `lost 3 locks`. In some cases it also leaves out a lock that really is lost. This
+  isn't special to EFS: it happens on a single machine with an NFS server of its own and the unchanged Linux kernel
+  7.4. We sent [a patch](https://lore.kernel.org/linux-nfs/?q=s%3A%22count+only+lost+locks%22) to the Linux NFS
+  developers on 2026-12-27. Until such a fix is in the server's kernel, the line will keep appearing.
+- **Locks are really lost after a long break**, one of many minutes (see above). MariaDB then writes its lines with
+  `InnoDB: IO Error`, and that is the sign to look for.
+
+If EFS closes several connections in a row, the programs may have to wait. `efs-proxy`, the part of amazon-efs-utils
+that encrypts the connection, counts a connection closed within 10 seconds as a failure and waits longer before every
+new try. In the longest series, right after a reboot, the waits added up to 27 seconds. Nothing is lost meanwhile: the
+programs go on when the connection is back. We [reported this to AWS](https://github.com/aws/efs-utils/issues/396),
+with a patch.
 
 ## Configuration: Flashlight's and the admin's
 
 Flashlight's configuration files are rewritten from the release at every install, that is on every new instance
-(a reboot of the same instance doesn't rewrite them; "at every boot" in the files' headers means the same), so
-they always match the installed programs and the release. Most live on the instance (in `/etc`); the configs of
+(a reboot of the same instance doesn't rewrite them), so they always match the installed programs and the release. Most live on the instance (in `/etc`); the configs of
 the web applications, OpenDKIM's config and Flashlight's block of the crontab live on EFS next to what they
 configure, and are rewritten all the same. They carry a "DON'T EDIT" header. A handful of values in them come
 from the stack's parameters and from `root/secrets`.
@@ -311,7 +514,7 @@ Flashlight. Each program reads them after Flashlight's, so they win:
 
 | Program | The admin's file | How it is applied |
 |---|---|---|
-| Postfix | `etc/postfix/main.local.cf` | Each setting applied with `postconf -e` at boot; a rejected one is reported and skipped |
+| Postfix | `etc/postfix/main.local.cf` | Each setting applied with `postconf -e` at every install; a rejected one is reported and skipped. Tables of the admin next to it stay as they are |
 | Dovecot | `etc/dovecot/custom.conf` | Included at the end of `dovecot.conf`; global Sieve scripts of the admin's own from `sieve_before11` (`sieve_before` to `sieve_before10` are Flashlight's) |
 | Apache | `etc/httpd/custom.conf`, `custom-mail.conf`, `custom-admin.conf` | Global, inside the webmail site, inside the admin site |
 | MariaDB | `etc/mariadb/custom.cnf` | Read after `flashlight.cnf` |
@@ -362,12 +565,13 @@ service: if one is slow or down, the others start after the wait and mail flows 
 connects to clamd for every message, so the virus scan resumes by itself once clamd answers. A crashed clamd is
 restarted after 30 seconds, at most 5 times in 10 minutes (each start loads its database: about 1 GB).
 
-MariaDB, Postfix, Dovecot, Valkey, Rspamd, PHP-FPM and Apache restart after a crash every 30 seconds with no
-limit, so they come back by themselves after a short EFS outage or a lost NFS lock, for example; olefy restarts
-after 3 seconds, also with no limit; OpenDKIM, Unbound, fail2ban and crond keep their packages' own restart
-settings. A service stopped with `systemctl stop` (also when another instance takes over or this one is
-replaced) stays stopped. The Auto Scaling group's health check sees only the instance, not its services, so
-these restarts are what brings a crashed service back.
+MariaDB, Postfix, Dovecot, Valkey, Rspamd, PHP-FPM and Apache start again 30 seconds after they ended on an error, with
+no limit: after a crash, for example, or when MariaDB didn't get the lock of its files, as the EFS still held it for the
+server's previous boot. That doesn't help a service that hangs, like a MariaDB that has lost its locks (see [Data on
+EFS](#data-on-efs)): for systemd it runs. olefy restarts after 3 seconds, also with no limit; OpenDKIM, Unbound,
+fail2ban and crond keep their packages' own restart settings. A service stopped with `systemctl stop` (also when another
+instance takes over or this one is replaced) stays stopped. The Auto Scaling group's health check sees only the
+instance, not its services, so these restarts are what brings a crashed service back.
 
 `/usr/local/etc/flashlight-services` lists the services of this instance (they depend on the stack's
 parameters): `services_running` must be up after an install, `services_efs` write to EFS and are stopped
@@ -379,7 +583,9 @@ most 4 GB) absorbs short peaks, such as ClamAV holding two copies of its databas
 The template's rules make the disk big enough for it; only if it is still short of space (a much bigger operating
 system image, for example) the swap file is made smaller, or not at all, with a `WARN` line. PHP-FPM's webmail pool
 and the CalDAV server's are sized by memory, about 10 processes per 2 GB each; the admin site's pool has 3.
-Processes start on demand and exit when idle, so no pool reserves memory.
+Processes start on demand and exit when idle, so no pool reserves memory. Roundcube's scripts, styles, images and
+fonts, which it links as `/static.php/<file>`, come from Apache itself (only the file types and folders static.php
+serves, cached for a week): through PHP, each page load took some twenty webmail processes at once.
 
 MariaDB logs with `log_warnings = 1` instead of its default 2: Postfix's lookups go through proxymap, which ends
 its database connections without a goodbye when it exits (after 100 clients, like every Postfix process), and
@@ -449,9 +655,16 @@ If a milter is down, mail still flows, unchecked or unsigned (`milter_default_ac
    change it: [Limits on outgoing mail](INSTALL.md#limits-on-outgoing-mail)).
 3. Rspamd counts the user's messages: each user has an allowance of 30 messages that refills at 30 an hour, and
    one of 300 that refills at 300 a day (so at most about 60 in the first hour and 600 in the first day); over
-   either, the message is refused for now. Messages it scores at 15 points or more, or with a virus or a blocked
-   attachment, are refused. Outgoing mail never gets a spam header.
+   either, the message is refused for now. Mail to the user's own mail domain only is counted apart, with 200 an
+   hour and 1000 a day (the webmail sends the letters about a meeting one per participant); Flashlight's own Rspamd
+   selectors tell the two apart (`rspamd/flashlight.lua`). Messages it scores at 15 points or more, or with a virus
+   or a blocked attachment, are refused. Outgoing mail never gets a spam header.
 4. OpenDKIM signs it with the domain's key. Postfix delivers it, with TLS when the receiving server offers it.
+5. An answer to an invitation (a calendar part with `method=REPLY`, found by the header check of a Postfix `cleanup`
+   that only ports 587 and 465 use) gets a hidden second recipient, `answers@calendar.invalid`, whose transport is a
+   pipe to the calendar server ("Letters about meetings" in [Calendars and contacts](#calendars-and-contacts)). The pipe
+   always succeeds: a calendar that is down costs the mark in the calendar, not the letter. The address can't be reached
+   from outside.
 
 Webmail sends the same way, logging in to Postfix on the server itself. Mail generated on the server (cron,
 PostfixAdmin, the alerts) is only signed. Undeliverable mail is retried for five days, then returned to the sender.
@@ -460,7 +673,7 @@ PostfixAdmin, the alerts) is only signed. Undeliverable mail is retried for five
 
 With Antispam (the default), the spam filter is Rspamd 4.3 with its own helpers:
 
-- **Rspamd** is the exact package that comes with the release (4.3.2), installed after a check of its signature
+- **Rspamd** is the exact package that comes with the release (4.3.5), installed after a check of its signature
   with the Rspamd signing key of the release; its dependencies come from AlmaLinux and EPEL. Rspamd's own
   repository isn't used: it keeps only its newest package, and its bug-fix releases have changed what Flashlight
   relies on. A newer Rspamd comes with a Flashlight release, after testing.
@@ -481,7 +694,7 @@ attachments. Added by Flashlight:
 | Check | Setting | Effect |
 |---|---|---|
 | Spamhaus via DQS | SpamhausDQSKey | Spamhaus's address, domain and hash lists, queried with the key (Spamhaus refuses AWS without one) |
-| Risky attachments | AttachmentPolicy | `Score` (the default): Rspamd's own rules only add points for risky file types. `Gmail`: the file types Gmail blocks (`attachments-gmail.map`), also inside archives: the message is refused with an explanation for the sender; encrypted archives and archives inside archives go at least to Junk. `Strict`: the same with Gmail's list plus more Windows code types from Outlook's list (`attachments-strict.map`) |
+| Risky attachments | AttachmentPolicy | `Score` (the default): Rspamd's own rules only add points for risky file types. `Gmail`: the file types Gmail blocks (`attachments-gmail.map`), also inside archives: the message is refused with an explanation for the sender; encrypted archives, archives inside archives and archives whose list of files can't be read (crafted to hide it, or damaged) go at least to Junk. `Strict`: the same with Gmail's list plus more Windows code types from Outlook's list (`attachments-strict.map`) |
 | Macros in Office documents | always | olefy passes Office files to oletools; a macro that runs by itself and does suspicious things adds 7 points (Junk). If pip can't install oletools, the server works without the check (`WARN` line) |
 | Viruses | Antivirus | ClamAV scans every part of the message; a virus is refused. The signature database is on EFS, so a new instance only updates it. ClamAV's security fixes reach EPEL's branches at different times, so every new instance takes ClamAV from the branch of the next AlmaLinux minor release when its packages install as they are (only ClamAV's own packages upgraded, nothing else); otherwise, or with no such branch, it keeps the one of its own branch (a `WARN` when the next branch needs other packages) |
 | Partner whitelist | `rspamd/whitelist-domains.map` | −6 points if a listed domain's SPF passes, −6 more if its DKIM passes (−12 when both pass) |
@@ -520,7 +733,7 @@ with an `ALERT` line in the event log. The limits can be changed by the admin
 
 ## Calendars and contacts
 
-Calendars and contacts are always on in the server (BETA); the admin can hide the webmail's calendar
+Calendars and contacts are always on in the server; the admin can hide the webmail's calendar
 ([how](CALENDAR.md#turning-the-calendar-off)), and phones and programs keep using the server. How people use them:
 [CALENDAR](CALENDAR.md).
 
@@ -535,6 +748,7 @@ flowchart LR
     dav -- "sign-in check (IMAP)" --> dovecot["Dovecot"]
     dav -- "letters to people outside<br/>(587, the user's sign-in)" --> postfix["Postfix"]
     dovecot -- "letters about meetings<br/>(Sieve, /dav/imip)" --> dav
+    postfix -- "users' own answers<br/>(pipe, /dav/imip-sent)" --> dav
 ```
 
 - **Two parts.** The calendar in the webmail is Kolab's calendar plugins for Roundcube (with Flashlight's
@@ -562,29 +776,94 @@ flowchart LR
   server checks it on every request, and calendars and events someone may not see aren't even listed to them.
   Events marked private, or confidential to those who may only read, are given to the others as a copy that
   says "Busy" with the time only, so their programs never receive the details; a program's "Busy" copy can't go
-  over the real event, and an event someone sees as "Busy" can't be changed or deleted by them.
+  over the real event, and an event someone sees as "Busy" can't be changed or deleted by them (the webmail
+  offers neither).
 - **Meetings.** The server schedules them (RFC 6638): colleagues find a meeting in their calendar at once, and
   their answers update the organizer's meeting. Work in a calendar someone may change is done for its owner (an
   assistant's work): the owner is the organizer, the user is `SENT-BY`, and the answers come back to the owner.
   People outside get letters (iMIP): the webmail sends its own, and the server sends those of changes made in
   programs and phones, through port 587 with the user's own sign-in, as any letter of the user
-  (`logs/imip.log`). Outlook with CalDav Synchronizer sends its own letters and marks the people of its meetings
-  `SCHEDULE-AGENT=CLIENT`; for requests with its User-Agent the server drops the mark for the people of the
-  owner's domain, so colleagues are scheduled by the server and people outside get only Outlook's letters.
+  (`logs/imip.log`). For a meeting made in Outlook (its UID is Outlook's meeting ID) the server also sends a
+  colleague organizer the answers given in other programs as letters (besides putting them into the meeting):
+  Outlook shows the attendees' answers only from letters, CalDav Synchronizer doesn't bring them, and phones
+  answer without letters (the webmail and Outlook send their own). Outlook with CalDav Synchronizer sends its own
+  letters and marks the people of its meetings `SCHEDULE-AGENT=CLIENT`; for requests with its User-Agent the
+  server drops the mark for the people of the owner's domain, so colleagues are scheduled by the server and people
+  outside get only Outlook's letters. For a change made in another program the mark counts only if that program sends
+  letters itself: never for phones and Macs, for others (Thunderbird) if the organizer carries the mark too. So a
+  meeting made in Outlook and moved or cancelled on a phone reaches people outside through the server. An invitation
+  Outlook saves from its letter comes with Outlook's own UID, which has the organizer's inside: the server keeps it
+  under the organizer's, so that later changes find it. In a manager's calendar Outlook also lists the manager, the
+  organizer, among the attendees, waiting for an answer: the server leaves that entry out (or keeps the manager's
+  answer it has).
+  A program saves a meeting only over the version it has (`If-Match`), and every answer makes a new version of
+  the organizer's meeting and (Sabre passes the answer on) of the other attendees' copies. When only answers came
+  in since the program's version, the server takes its change or answer anyway, with those answers kept (the
+  versions answers made: table `flashlight_answer_versions`; each case in `logs/meetings.log`); after any other
+  change it refuses (412), and DAVx5 then drops the program's change. An answer for a single occurrence of a
+  repeating meeting is an answer too: Sabre gives that occurrence an entry of its own in the organizer's meeting
+  and in the other attendees' copies, which differs from the series only in the answers (the people compared by
+  address: programs write them with other parameters). A new time or repetition sets the attendees' answers back
+  to "waiting" (the webmail and Apple's programs do it themselves, Android's calendar doesn't); occurrences taken
+  out (`EXDATE`) don't, nor does a series that only ends earlier ("this and all later ones" moved or deleted, fewer
+  times): the ones left are as they were. When a series moves to another time, the server moves its `EXDATE`s along:
+  the webmail and Google Calendar leave them at the old time, where they match nothing, and most programs would show
+  the deleted occurrences again (iOS and Outlook drop them themselves: there they do come back). Otherwise an
+  organizer's save keeps the attendees' answers on the server where the program has none: Outlook knows only the
+  answers that came by letter, saves the others as "waiting" and counts the `SEQUENCE` up; when nothing
+  but answers changed, the `SEQUENCE` stays, so the attendees' copies differ only in answers and a phone's answer to
+  the version before is still taken.
+  An attendee's copy of a meeting stays the organizer's version: from a program that saves it, the server takes
+  only the attendee's own part (RFC 6638 3.2.2.1: their answer, alarms, free/busy, declined occurrences, a
+  delegation, the programs' `X-` properties) and keeps the rest (the time, the other attendees and their answers,
+  a cancellation). Outlook's CalDav Synchronizer saves the whole meeting as Outlook keeps it (a Windows time zone,
+  only the organizer and the user as attendees, no cancellation). Where RFC 6638 refuses other changes (403), the
+  server takes the allowed part instead: programs drop a refused change whole, the answer with it.
+  `logs/meetings.log` names what it left out. A program whose save the server changed gets no ETag and
+  downloads the meeting again; CalDav Synchronizer keeps what it downloads then as the version Outlook has, so it
+  gets the ETag of what it sent instead: the event's own differs, and at its next sync the add-in brings the
+  server's version into Outlook (a save it makes with that ETag before, when Outlook changed again, counts as made
+  over the server's version). Outlook marks a repeating meeting "tentative" as soon as one occurrence is answered
+  (its letter to the organizer has only that occurrence), and the add-in saves it as the answer for the series:
+  while the series waits for an answer and the attendee has answers for occurrences, it stays "waiting" (a real
+  answer for the series comes as Outlook's letter, see below).
+  A UID is one event in a calendar (RFC 4791 `no-uid-conflict`, which Sabre doesn't check): a second event with
+  the UID of one already there is refused (403, with the address of the first). Outlook can keep a second copy of
+  a meeting, made from the invitation letter without seeing the synced one; CalDav Synchronizer saves it under
+  Outlook's meeting ID (`040000008200E000…`, over 200 characters, with the meeting's UID inside: hence the
+  1024-byte file names and UIDs in `caldav.sql`) and would try again every minute after a refusal. So the server
+  answers "created" without keeping it: an answer in it that the server copy hasn't goes into that copy (as a
+  change of it, with the protection above), the calendar's list of changes says the second copy's address was
+  deleted, and the add-in deletes the copy in Outlook at its next sync. A delete or change of that address the
+  add-in sends meanwhile is taken without an error. The same for Outlook's copy of a meeting whose organizer, a
+  user of this server, has deleted it: when the server copy went (deleted on a phone or in the webmail) while
+  Outlook changed its own, the add-in saves Outlook's as new, and keeping it would bring the meeting back.
 - **Busy times.** `/dav/freebusy/<address>.ifb` gives a person's busy times, without titles, to people of the same
   domain: from their own calendars whose `schedule-calendar-transp` is `opaque` (the webmail's "Count in my busy
   time", on by default), not from calendars shared with them; events marked free and cancelled ones don't count.
-  Sabre's scheduling uses the same rule. The webmail shows it in the attendees' availability and as a colleague's
-  busy-time calendar (the calendar list's search finds people in "Colleagues"; the added ones are kept in the
-  user's Roundcube preferences, `calendar_colleagues`).
-- **Letters from outside.** Dovecot hands every letter about a meeting that isn't spam to the server (a global
-  Sieve script, `sieve_before2`, with a key made at every boot). The server takes it into the calendar only if
+  Sabre's scheduling uses the same rule. An all-day event is only a date, and some events have no time zone: both
+  count in the time zone of the person's main calendar (`calendar-timezone`), if a program has set one, else in the
+  server's (TimeZone); Sabre alone would take UTC. The webmail shows the busy times in the attendees' availability
+  and as a colleague's busy-time calendar (the calendar list's search finds people in "Colleagues"; the added ones
+  are kept in the user's Roundcube preferences, `calendar_colleagues`).
+- **Letters about meetings.** Dovecot hands every letter about a meeting that isn't spam to the server (a global
+  Sieve script, `sieve_before2`, with a key of its own, `imip_key`). The server takes it into the calendar only if
   it is genuine: received by this server's Postfix from another server (not sent by a user of the server), with
   Rspamd's (or, without the spam filter, OpenDKIM's) DMARC or DKIM check passed for the sender's domain. What
   it takes is the admin's choice (`etc/calendar/custom.ini`): answers to the user's meetings
   (`answers_from_outside`, `yes` by default) and invitations (`invitations_from_outside`: `all`, `known` by
   default, or `no`; `known` is from people the user wrote to, has in contacts or has a meeting with). The letter
-  is always delivered too.
+  is always delivered too. A colleague's answer by letter is taken as well: Outlook with CalDav Synchronizer
+  answers by letter at once, and the add-in brings the answer only at a later sync, or never (an answer given
+  before the add-in linked Outlook's copy of the invitation to the server's). It counts when it came in through
+  this server's Postfix with a sign-in (ESMTPSA) and the envelope sender, which Postfix lets a user give only as
+  one of their own addresses, is its `From` and the answering attendee (Dovecot's LMTP `Received` header, written
+  above Postfix's). It goes into the organizer's meeting and into the attendees' copies here, the answering one's
+  own among them; an answer already there changes nothing. A user's own answer to an organizer outside doesn't
+  come back to this server, so Postfix hands it over on its way out (`/dav/imip-sent`), ten seconds later: it goes into
+  the user's own copy, if the sender answers for themselves and the answer isn't there already (the webmail and phones
+  have put it there by then). Colleagues' other letters about meetings aren't needed: the server delivers those
+  meetings itself.
 - **Colleagues.** The webmail's address book "Colleagues" and the programs' read-only CardDAV book
   "Colleagues (*domain*)" list the active mailboxes of the user's own domain, with the names from PostfixAdmin
   and the phone numbers users give themselves (webmail: Settings → Preferences → Phone numbers; table
@@ -624,6 +903,11 @@ say) and any existing DMARC record. A name may have only one SPF record (with tw
 next to the one that allows the server's address `dnsupd.py` deletes any other, with a WARN line in
 instance.log that shows it. A domain removed from the stack loses its DKIM key and Flashlight's records.
 
+A domain whose records can't be read or written doesn't keep the others from theirs; without any answer from Route 53
+`dnsupd.py` gives up after three short tries. It then ends with an error, and its last line names the domains that weren't
+done. A first install stops there. On existing data the install goes on, as the records are there from before; only a
+domain added just now has none, so the admin gets an email with the command that writes them.
+
 The records of stage 1 (A, MX, SRV and their TXT) have a TTL of 3 hours (10800 seconds): they change only when
 the stack does. SPF, DKIM and DMARC have 1 hour (3600), so a change of them, by the server or the admin, is
 seen sooner.
@@ -644,7 +928,7 @@ test CA; switching to `production` with a stack update replaces it on the next n
 | Every 10 minutes | `outbound-alert` (spam filter): warns the admin about mailboxes that may have been taken over (see [Outgoing mail and compromised mailboxes](#outgoing-mail-and-compromised-mailboxes)) |
 | Daily 04:15 | `storage-stats`: the night's snapshot for the Mail storage statistics page (see [Mail storage statistics](#mail-storage-statistics)) |
 | Daily 05:40 | `valkey-check` (spam filter): a `WARN` line while Valkey is over 85% of its memory cap |
-| Daily 22:55 | `db-backup`: dumps of all databases to `backup/`, 28 days; packs what failed upgrade attempts left once a later upgrade worked (`upgrade-data pack-closed`) |
+| Daily 22:55 | `db-backup`: dumps of Flashlight's databases and MariaDB's users to `backup/`, 28 days; deletes upgrade backups after 90 days (`upgrade-data remove-old`), packs what failed upgrade attempts left once a later upgrade worked (`upgrade-data pack-closed`), and closes this server's upgrade if `READY` couldn't (`upgrade-data commit-again`) |
 | Saturday-to-Sunday 01:15 | `spotprices.py` (Spot) |
 | Sundays 03:15 | `rebuild-check` (RebuildAfterDays > 0) |
 | Twice a day | Certificate renewal |
@@ -676,7 +960,8 @@ only once in its life, with a 10-minute limit and three nights at most. The EFS 
 applications (`www/`), the database (`mysql/`) and the backups (`backup/`) are measured with `du` (whole blocks,
 as EFS stores them): about 25,000 files and 7 to 17 seconds, the same every night, since their number follows
 upgrades, not mail. What is left of the EFS size is the per-file overhead of EFS (4 KB blocks, metadata of every
-file and folder), Dovecot's indexes, logs and the spam filter's data. A source that fails leaves its fields
+file and folder; a file in Infrequent Access counts as at least 128 KB, so old small messages count up to 128 KB
+each once they move there), Dovecot's indexes, logs and the spam filter's data. A source that fails leaves its fields
 empty; its error goes to `storage_day` and to a `WARN` line. A snapshot without the folder sizes (from before
 1.3) shows them as one "Other".
 
@@ -754,7 +1039,7 @@ password), loads nothing from outside, and sends a strict Content-Security-Polic
 | `/var/log/rspamd/rspamd.log` | Rspamd, one line per checked message | Daily, 10 days |
 | `/var/log/httpd/` | Apache | Weekly, 4 weeks |
 | `/var/log/php-fpm/` | PHP-FPM (`error.log`), PHP errors of the admin site (`www-error.log`) | Weekly, 4 weeks |
-| `/var/log/mariadb/mariadb.log` | MariaDB | By size (its package's rule: from 50 MB monthly, 500 MB at once), 6 kept |
+| `/var/log/mariadb/mariadb.log` | MariaDB | By size (its package's rule: from 50 MB monthly, 500 MB at once), 6 kept. Over 500 MB at a start of MariaDB: only the last megabyte is kept |
 | `/var/log/secure` | SSH logins, sudo | Weekly, 4 weeks |
 | `/var/log/fail2ban.log` | Bans and unbans | Weekly, 4 weeks |
 | `/var/log/messages`, `journalctl` | The system and all services | Weekly, 4 weeks; the journal by size |
@@ -768,7 +1053,8 @@ themselves and are rarely needed.
 - **Databases:** dumped every night at 22:55 to `backup/` on EFS (root only): MariaDB's users and the postfix,
   roundcube, phpmyadmin, flashlight and caldav databases, as consistent snapshots taken without locking, so mail
   keeps flowing. Kept 28 days; old dumps are deleted only after a good run, so a run of failures never eats the
-  last good copies. Each night writes a `BACKUP` line to the event log: the size, or which dumps failed.
+  last good copies. A dump gets its name only when it is whole: one that was cut off leaves no file. Each night writes a
+  `BACKUP` line to the event log: the size, or which dumps failed.
 - **Mail and everything else:** only with MailStorageBackupPolicy. AWS then backs up the whole EFS once a day
   (its plan `aws/efs/automatic-backup-plan`, vault `aws/efs/automatic-backup-vault`) and keeps each copy 35
   days, billed separately by AWS. A copy restores in the AWS Backup console, to the same file system or a new
@@ -777,10 +1063,11 @@ themselves and are rarely needed.
   settings), not the messages.
 - **Deleted mailboxes:** their mail and calendars are kept 30 days in `mail/.deleted/` and can be restored
   ([how](INSTALL.md#mailboxes)).
-- **Upgrades:** before a data upgrade, the new instance backs up the databases and the `etc`, `www`, `root` and
-  `automation` folders, and restores them if the upgrade or the rest of the install fails before READY
-  ([UPGRADING](UPGRADING.md)). Before a web
-  application update, the same for the application's database and folder. Kept 90 days.
+- **Upgrades:** before a data upgrade, the new instance backs up the databases and the `etc`, `www`, `root`,
+  `automation` and `rspamd` folders, and restores them if the upgrade or the rest of the install fails before READY
+  ([UPGRADING](UPGRADING.md)). The backup is checked first; if a file of it is missing or damaged, nothing is changed.
+  Before a web application update, the same for the application's database and folder. Kept 90 days: `db-backup`
+  deletes older ones after a good night, never the one of an upgrade that is still open.
 
 ## Releases and upgrades
 

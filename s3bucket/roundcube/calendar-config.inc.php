@@ -1,7 +1,7 @@
 <?php
 // Copyright 2020-2026 Samson (https://github.com/georgio-sd)
 // SPDX-License-Identifier: LicenseRef-PolyForm-Shield-1.0.0 (see LICENSE)
-// Flashlight's settings of the calendar plugin. base.sh writes plugins/calendar/config.inc.php at every boot: the
+// Flashlight's settings of the calendar plugin. base.sh writes plugins/calendar/config.inc.php at every install: the
 // plugin's own defaults (config.inc.php.dist), then this file. DON'T EDIT it there.
 // Your own settings go to /mnt/mailserver/etc/roundcube/custom.inc.php, which is included again at the end, so
 // they win here too (a plugin's config is read after Roundcube's).

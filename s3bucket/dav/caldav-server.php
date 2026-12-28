@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: LicenseRef-PolyForm-Shield-1.0.0 (see LICENSE)
 // Flashlight's CalDAV server (SabreDAV), at https://<mail domain>/dav/ for mail programs and phones, and at
 // http://127.0.0.1:8008/dav for the webmail calendar. Runs in its own PHP-FPM pool as the dav user.
-// DON'T EDIT THIS FILE: base.sh rewrites it at every boot from the Flashlight release.
+// DON'T EDIT THIS FILE: base.sh rewrites it at every install from the Flashlight release.
 //
 // - Users sign in with their mail address and mail password, checked by Dovecot (an IMAP login on 127.0.0.1); a
 //   good check is remembered for 10 minutes, so phones that sync often don't log in to Dovecot at every request.
@@ -157,15 +157,25 @@ class FlashlightPrincipalCollection extends Sabre\CalDAV\Principal\Collection
 // letters). A letter goes from the user's own address, signed in to the server's sending port (587) with the user's
 // own address and password, as any letter the user sends; it carries the meeting as text/calendar, which mail
 // programs show as an invitation (or answer, or cancellation). Each letter is logged in logs/imip.log.
+// Also an answer letter to a colleague whose meeting was made in Outlook, besides the answer the server puts into
+// their meeting: Outlook shows the attendees' answers only from answer letters (CalDav Synchronizer doesn't bring
+// them), and phones answer without letters. Not for answers from Outlook itself or the webmail: they send their own.
 class FlashlightImip
 {
     public static ?array $login = null;
     public static ?PDO $pdo = null;
+    public static ?FlashlightNames $names = null;
+
+    // Outlook's meetings: CalDav Synchronizer gives them Outlook's meeting ID as the UID
+    private const OUTLOOK_UID = '040000008200E00074C5B7101A82E008';
 
     public static function schedule(Sabre\VObject\ITip\Message $message): void
     {
         $status = (string) $message->scheduleStatus;
-        if (($_SERVER['SERVER_PORT'] ?? '') === '8008' || strncmp($status, '3.7', 3) !== 0 || !$message->significantChange
+        $for_outlook = strtoupper((string) $message->method) === 'REPLY' && strncmp($status, '1.2', 3) === 0
+            && strncasecmp((string) $message->uid, self::OUTLOOK_UID, strlen(self::OUTLOOK_UID)) === 0
+            && strncasecmp((string) ($_SERVER['HTTP_USER_AGENT'] ?? ''), 'CalDavSynchronizer/', 19) !== 0;
+        if (($_SERVER['SERVER_PORT'] ?? '') === '8008' || (strncmp($status, '3.7', 3) !== 0 && !$for_outlook) || !$message->significantChange
             || stripos((string) $message->sender, 'mailto:') !== 0 || stripos((string) $message->recipient, 'mailto:') !== 0
             || self::$login === null) {
             return;
@@ -190,8 +200,21 @@ class FlashlightImip
             $text .= 'Where: ' . $event->LOCATION . "\r\n";
         }
         $text .= 'Organizer: ' . ($event && isset($event->ORGANIZER) ? substr((string) $event->ORGANIZER, 7) : $from) . "\r\n";
+        foreach ($message->message->select('VEVENT') as $part) {      // (what programs and their server tell each other)
+            foreach ([...$part->select('ORGANIZER'), ...$part->select('ATTENDEE')] as $person) {
+                unset($person['SCHEDULE-AGENT'], $person['SCHEDULE-STATUS']);
+            }
+            // (an invitation accepted in Outlook from its letter: the organizer knows it only by its own UID)
+            if (strtoupper($message->method) === 'REPLY' && ($uid = FlashlightMeetings::wrapped_uid((string) $part->UID)) !== null) {
+                $part->UID = $uid;
+            }
+        }
         $boundary = 'flashlight-' . bin2hex(random_bytes(12));
+        // the sender's name: as the program wrote it, else from PostfixAdmin (an iPhone writes none, or the address)
         $name = trim((string) $message->senderName);
+        if ($name === '' || strcasecmp($name, $from) === 0) {
+            $name = self::$names?->person($from) ?? '';
+        }
         $name = $name === '' ? '' : (preg_match('/[^\x20-\x7e]/', $name) ? self::header($name)
             : '"' . addcslashes($name, '"\\') . '"') . ' ';
         $headers = [
@@ -212,10 +235,13 @@ class FlashlightImip
             . '--' . $boundary . "--\r\n";
         // the envelope is the user's own (the mail server takes only the signed-in user's address there)
         $error = self::send(self::$login[0], self::$login[1], self::$login[0], $to, $data);
-        $message->scheduleStatus = $error === null ? '1.1;Sent by mail' : '5.1;Could not send the letter';
+        if (!$for_outlook) {                                   // (delivered here already: that status stays)
+            $message->scheduleStatus = $error === null ? '1.1;Sent by mail' : '5.1;Could not send the letter';
+        }
         @file_put_contents(__DIR__ . '/logs/imip.log', sprintf("%s %s %s from %s to %s: %s\n", date('Y-m-d H:i:s'),
             strtoupper($message->method), preg_replace('/[^\x20-\x7e]/', '?', substr($summary, 0, 60)), $from, $to,
-            $error ?? 'sent'), FILE_APPEND | LOCK_EX);
+            ($error ?? 'sent') . ($for_outlook ? ' (also delivered here; for Outlook, which shows answers from letters)' : '')),
+            FILE_APPEND | LOCK_EX);
     }
 
     // whether the user may change a calendar of this person (works in it for them: FlashlightSchedule)
@@ -287,27 +313,257 @@ class FlashlightImip
 //   changed the meeting since the program's version (the server remembers each version an answer made, table
 //   flashlight_answer_versions), the change is taken, with those answers copied into it. Other changes in
 //   between (from another device, for example) still refuse it: they would be lost.
+// - The same for an attendee's answer: when someone answers, Sabre sends the other attendees the meeting with that
+//   answer in it, so their copies get a new version too, and an answer made on a phone right after was refused
+//   and dropped the same way. The server remembers each version of an attendee's copy that only others' answers
+//   made; an answer to such an older version is taken, with the other attendees' answers as on the server.
 // - A change of a meeting's time or repetition sets the attendees' answers back to "waiting" (the webmail and
-//   Apple's programs do it themselves, Android's calendar doesn't): they answer again for the new time.
-// The program gets no ETag for a meeting changed here, so it downloads it again. Each case: logs/meetings.log.
+//   Apple's programs do it themselves, Android's calendar doesn't): they answer again for the new time. Taking
+//   single occurrences out (EXDATE) is no new time, nor is ending a series earlier: the ones left are as they were.
+// - A series moved to another time keeps its deleted occurrences deleted: the webmail and Google Calendar leave them
+//   (EXDATE) at the old time, where they match nothing, so most programs would show them again.
+// - Otherwise an attendee's answer on the server stays where the organizer's program saves none ("waiting"):
+//   Outlook knows only the answers that came by letter, and when it takes one it saves the meeting with the
+//   phones' answers as "waiting". It also counts the SEQUENCE up then; when nothing but answers changed, the
+//   SEQUENCE stays, so the attendees' copies change only in answers and a phone's answer to the version before
+//   is still taken.
+// The program gets no ETag for a meeting changed here, so it downloads it again (CalDav Synchronizer gets an
+// ETag that isn't the event's, see outlook_etag). Each case: logs/meetings.log.
+// - A second event with the UID of one already in the calendar is refused (RFC 4791 5.3.2.1, CALDAV:no-uid-conflict,
+//   with the existing one's address), which Sabre doesn't check: Outlook can keep two copies of a meeting (one it
+//   took from the invitation letter), and CalDav Synchronizer saved the second as a new event. The plugin gives
+//   such an event Outlook's meeting ID as its UID, with the meeting's UID inside it; that second copy isn't refused
+//   but taken into the first (the plugin would try again every minute), and the plugin then deletes it in Outlook.
+//   So is Outlook's copy of a meeting its organizer here has deleted: not kept, the plugin deletes it in Outlook.
+class FlashlightUidConflict extends Sabre\DAV\Exception\Forbidden
+{
+    public function __construct(private string $href)
+    {
+        parent::__construct('The calendar has an event with this UID already: ' . $href);
+    }
+
+    public function serialize(Sabre\DAV\Server $server, DOMElement $errorNode)
+    {
+        $doc = $errorNode->ownerDocument;
+        $conflict = $doc->createElementNS('urn:ietf:params:xml:ns:caldav', 'cal:no-uid-conflict');
+        $conflict->appendChild($doc->createElementNS('DAV:', 'd:href', htmlspecialchars($this->href, ENT_XML1)));
+        $errorNode->appendChild($conflict);
+    }
+}
+
 class FlashlightMeetings
 {
     // the paths whose change is taken although the program's version is older (before_put -> change)
     private static array $merge = [];
-    // the organizer's meeting before an answer is written into it: [object id, etag], by UID and organizer
+    // the organizer's meeting before an answer is written into it, or an attendee's copy before the organizer's
+    // meeting comes to it: [object id, etag, data], by UID and recipient
     private static array $before = [];
 
     public function __construct(private PDO $pdo, private Sabre\DAV\Server $server, private FlashlightNames $names)
     {
     }
 
-    // before Sabre delivers an answer to the organizer: the version of the organizer's meeting
-    public function answer_before(Sabre\VObject\ITip\Message $message): void
+    // CalDav Synchronizer gives an Outlook item it has no server copy for the item's GlobalObjectId as its UID;
+    // for a meeting from another program's invitation that hex wraps the meeting's own UID ("vCal-Uid", 1, UID, 0)
+    public static function wrapped_uid(string $uid): ?string
     {
-        if (strtoupper((string) $message->method) !== 'REPLY' || stripos((string) $message->recipient, 'mailto:') !== 0) {
+        return preg_match('/^040000008200E00074C5B7101A82E008[0-9A-F]{40}[0-9A-F]{8}7643616C2D55696401000000((?:[0-9A-F]{2})+?)00$/i',
+            $uid, $m) ? hex2bin($m[1]) : null;
+    }
+
+    // a new event whose UID the calendar has under another name already: refused (see FlashlightUidConflict), or
+    // Outlook's second copy of a meeting taken into the first (see outlook_twin); runs before Sabre's checks and
+    // scheduling (100), which would take the second copy as a new meeting
+    public function uid_conflict(string $path, &$data, Sabre\DAV\ICollection $parent, &$modified)
+    {
+        if (!$parent instanceof Sabre\CalDAV\Calendar) {
             return;
         }
-        $object = $this->pdo->prepare('SELECT o.id, o.etag FROM calendarobjects o
+        $text = is_resource($data) ? stream_get_contents($data) : (string) $data;
+        if (is_resource($data)) {
+            $data = $text;
+        }
+        if (!preg_match('/^UID:(.*?)\r?$/mi', preg_replace('/\r?\n[ \t]/', '', $text), $uid)) {
+            return;
+        }
+        $uid = trim($uid[1]);
+        $wrapped = self::wrapped_uid($uid);
+        $id = (int) substr($parent->getShareResourceUri(), strlen('/ns/share/'));
+        $other = $this->pdo->prepare('SELECT uri FROM calendarobjects WHERE calendarid = ? AND uid = ? LIMIT 1');
+        $other->execute([$id, $uid]);
+        if ($uri = $other->fetchColumn()) {
+            throw new FlashlightUidConflict($this->server->getBaseUri() . Sabre\Uri\split($path)[0] . '/' . $uri);
+        }
+        if ($wrapped === null) {
+            return;
+        }
+        $other->execute([$id, $wrapped]);
+        if ($uri = $other->fetchColumn()) {
+            return $this->outlook_twin($path, $text, $parent, Sabre\Uri\split($path)[0] . '/' . $uri, $wrapped);
+        }
+        return $this->outlook_orphan($path, $text, $parent, $wrapped);
+    }
+
+    // Outlook's copy of a meeting its organizer, a user of this server, has deleted: the server copy went (deleted
+    // on a phone, in the webmail, by a clean-up) while Outlook changed its own one, and CalDav Synchronizer saves
+    // Outlook's as new. Keeping it would bring a deleted meeting back; so the server answers "created" without
+    // keeping it, and the plugin deletes it in Outlook at its next sync (as Outlook's second copy, outlook_twin).
+    private function outlook_orphan(string $path, string $text, Sabre\CalDAV\Calendar $parent, string $uid): ?bool
+    {
+        try {
+            $event = Sabre\VObject\Reader::read($text);
+        } catch (Throwable $e) {
+            return null;
+        }
+        $organizer = isset($event->VEVENT->ORGANIZER) ? self::address($event->VEVENT->ORGANIZER) : '';
+        $summary = preg_replace('/[^\x20-\x7e]/', '?', substr((string) ($event->VEVENT->SUMMARY ?? ''), 0, 60));
+        $event->destroy();
+        $owner = strtolower(substr(FlashlightSchedule::owner($parent, $this->names), strlen('principals/')));
+        if ($organizer === '' || $organizer === $owner) {
+            return null;
+        }
+        // only for an organizer of this server (one with a calendar), whose calendars no longer have the meeting
+        $has = $this->pdo->prepare('SELECT COUNT(*) FROM calendarinstances WHERE principaluri = ?');
+        $has->execute(['principals/' . $organizer]);
+        if (!$has->fetchColumn()) {
+            return null;
+        }
+        $meeting = $this->pdo->prepare('SELECT COUNT(*) FROM calendarobjects o JOIN calendarinstances i ON i.calendarid = o.calendarid
+            WHERE i.principaluri = ? AND o.uid = ?');
+        $meeting->execute(['principals/' . $organizer, $uid]);
+        if ($meeting->fetchColumn()) {
+            return null;
+        }
+        @file_put_contents(__DIR__ . '/logs/meetings.log', sprintf("%s %s by %s: Outlook's copy of a meeting its organizer deleted, not kept\n",
+            date('Y-m-d H:i:s'), $summary, FlashlightImip::$login[0] ?? '-'), FILE_APPEND | LOCK_EX);
+        return $this->kept_out($path, $parent, $text);
+    }
+
+    // CalDav Synchronizer takes a missing ETag after a save as "fetch it" (GET) and keeps the version it gets as the
+    // one Outlook has: a change the server made (the organizer's part of an attendee's copy kept, answers kept, the
+    // SCHEDULE-AGENT mark dropped) stayed out of Outlook until the next change on the server. So it gets the ETag
+    // of what it sent instead: the event's own differs, and at its next sync the plugin brings the server's
+    // version into Outlook.
+    private static array $sent = [];
+
+    public function outlook_sent(RequestInterface $request, ResponseInterface $response): void
+    {
+        if (strncasecmp((string) $request->getHeader('User-Agent'), 'CalDavSynchronizer/', 19) === 0) {
+            $body = $request->getBodyAsString();
+            $request->setBody($body);
+            self::$sent[$request->getPath()] = md5($body);
+        }
+    }
+
+    public function outlook_etag(RequestInterface $request, ResponseInterface $response): void
+    {
+        $sent = self::$sent[$request->getPath()] ?? null;
+        if ($sent === null || !in_array($response->getStatus(), [201, 204], true) || $response->hasHeader('ETag')) {
+            return;
+        }
+        $response->setHeader('ETag', '"' . $sent . '"');
+        // a save the plugin makes with that ETag before it fetched the server's version (Outlook changed again
+        // meanwhile) is a save over the version it saved: that ETag leads to the event's own, as an answer's version
+        [$parentPath, $name] = Sabre\Uri\split($request->getPath());
+        $calendar = $this->server->tree->getNodeForPath($parentPath);
+        if ($calendar instanceof Sabre\CalDAV\SharedCalendar) {
+            $row = $this->pdo->prepare('SELECT id, etag FROM calendarobjects WHERE calendarid = ? AND uri = ?');
+            $row->execute([(int) substr($calendar->getShareResourceUri(), strlen('/ns/share/')), $name]);
+            if (($row = $row->fetch(PDO::FETCH_ASSOC)) && $row['etag'] !== $sent) {
+                $this->pdo->prepare('REPLACE INTO flashlight_answer_versions (object_id, etag_before, etag_after, created) VALUES (?, ?, ?, ?)')
+                    ->execute([$row['id'], $sent, $row['etag'], time()]);
+            }
+        }
+    }
+
+    // Outlook's second copy of a meeting deleted or changed in Outlook before the plugin deleted it there: the
+    // plugin deletes it (or saves its change) at its address with If-Match, which fails for no event (412) and is
+    // tried again every minute. Deleting it is done already; a change is taken as the second copy anew.
+    public function outlook_gone(RequestInterface $request, ResponseInterface $response)
+    {
+        $path = $request->getPath();
+        if (strncasecmp((string) $request->getHeader('User-Agent'), 'CalDavSynchronizer/', 19) !== 0
+            || !preg_match('/^040000008200E00074C5B7101A82E008[0-9A-F]+\.ics$/i', Sabre\Uri\split($path)[1])
+            || $this->server->tree->nodeExists($path)
+            || !$this->server->tree->getNodeForPath(Sabre\Uri\split($path)[0]) instanceof Sabre\CalDAV\Calendar) {
+            return;
+        }
+        if ($request->getMethod() === 'PUT') {
+            $request->removeHeader('If-Match');
+            return;
+        }
+        $response->setStatus(204);
+        $response->setHeader('Content-Length', '0');
+        return false;
+    }
+
+    // Outlook's second copy of a meeting (one it made from the invitation letter without seeing the synced copy):
+    // refusing it makes CalDav Synchronizer try again every minute with an error. So the server answers "created"
+    // but keeps no second event: the attendee's answer in it, if it has one the server copy hasn't, goes into the
+    // server copy (as a change of that copy, with the attendee copy protection); the calendar's list of changes
+    // says the second copy's address was deleted, so at its next sync the plugin deletes that copy from Outlook, as
+    // one deleted on the server.
+    private function outlook_twin(string $path, string $text, Sabre\CalDAV\Calendar $parent, string $first, string $uid): bool
+    {
+        $owner = strtolower(substr(FlashlightSchedule::owner($parent, $this->names), strlen('principals/')));
+        $node = $this->server->tree->getNodeForPath($first);
+        $old = Sabre\VObject\Reader::read($node->get());
+        $twin = Sabre\VObject\Reader::read($text);
+        $answer = fn($cal) => array_values(array_map(fn($a) => strtoupper((string) ($a['PARTSTAT'] ?? 'NEEDS-ACTION')),
+            array_filter($cal->getBaseComponent('VEVENT')?->select('ATTENDEE') ?? [],
+                fn($a) => self::address($a) === $owner)))[0] ?? '';
+        $organizer = isset($old->VEVENT->ORGANIZER) ? self::address($old->VEVENT->ORGANIZER) : '';
+        $mine = $answer($twin);
+        $what = 'dropped, the server copy has all of it';
+        if ($organizer !== '' && $organizer !== $owner && in_array($mine, ['ACCEPTED', 'TENTATIVE', 'DECLINED'], true)
+            && $mine !== $answer($old)) {
+            foreach ($twin->select('VEVENT') as $event) {
+                $event->UID = $uid;
+            }
+            // the change goes through the server's usual steps for the first copy's address
+            $request = $this->server->httpRequest;
+            $url = $request->getUrl();
+            $request->setUrl($this->server->getBaseUri() . Sabre\HTTP\encodePath($first));
+            try {
+                $this->server->updateFile($first, $twin->serialize());
+            } finally {
+                $request->setUrl($url);
+            }
+            $what = 'its answer ' . $mine . ' taken into the server copy';
+        }
+        $summary = preg_replace('/[^\x20-\x7e]/', '?', substr((string) ($old->VEVENT->SUMMARY ?? ''), 0, 60));
+        @file_put_contents(__DIR__ . '/logs/meetings.log', sprintf("%s %s by %s: Outlook's second copy of the meeting %s\n",
+            date('Y-m-d H:i:s'), $summary, FlashlightImip::$login[0] ?? '-', $what), FILE_APPEND | LOCK_EX);
+        $old->destroy();
+        $twin->destroy();
+        return $this->kept_out($path, $parent, $text);
+    }
+
+    // a new event from CalDav Synchronizer answered as created but not kept: the plugin learns of deletions from the
+    // calendar's list of changes (sync-collection), so its address goes there as deleted, as Sabre writes it
+    // (operation 3), and the plugin deletes the item in Outlook at its next sync
+    private function kept_out(string $path, Sabre\CalDAV\Calendar $parent, string $text): bool
+    {
+        $id = (int) substr($parent->getShareResourceUri(), strlen('/ns/share/'));
+        $this->pdo->prepare('INSERT INTO calendarchanges (uri, synctoken, calendarid, operation) SELECT ?, synctoken, id, 3 FROM calendars WHERE id = ?')
+            ->execute([Sabre\Uri\split($path)[1], $id]);
+        $this->pdo->prepare('UPDATE calendars SET synctoken = synctoken + 1 WHERE id = ?')->execute([$id]);
+        $response = $this->server->httpResponse;
+        $response->setStatus(201);
+        $response->setHeader('Content-Length', '0');
+        $response->setHeader('ETag', '"' . md5($text) . '"');
+        return false;
+    }
+
+    // before Sabre delivers an answer to the organizer, or the meeting to an attendee: the version of the
+    // recipient's copy
+    public function answer_before(Sabre\VObject\ITip\Message $message): void
+    {
+        if (!in_array(strtoupper((string) $message->method), ['REPLY', 'REQUEST'], true)
+            || stripos((string) $message->recipient, 'mailto:') !== 0) {
+            return;
+        }
+        $object = $this->pdo->prepare('SELECT o.id, o.etag, o.calendardata FROM calendarobjects o
             JOIN calendarinstances i ON i.calendarid = o.calendarid AND i.access = 1
             JOIN principals p ON p.uri = i.principaluri
             WHERE p.email = ? AND o.uid = ? LIMIT 1');
@@ -315,7 +571,7 @@ class FlashlightMeetings
         self::$before[$message->uid . ' ' . $message->recipient] = $object->fetch(PDO::FETCH_NUM) ?: null;
     }
 
-    // after it: the version the answer made
+    // after it: the version the answer made (for an attendee's copy: only if nothing but others' answers changed)
     public function answer_after(Sabre\VObject\ITip\Message $message): void
     {
         $key = $message->uid . ' ' . $message->recipient;
@@ -324,13 +580,48 @@ class FlashlightMeetings
         if (!$before || strncmp((string) $message->scheduleStatus, '1.2', 3) !== 0) {
             return;
         }
-        $etag = $this->pdo->prepare('SELECT etag FROM calendarobjects WHERE id = ?');
-        $etag->execute([$before[0]]);
-        $after = $etag->fetchColumn();
-        if ($after !== false && $after !== $before[1]) {
-            $this->pdo->prepare('REPLACE INTO flashlight_answer_versions (object_id, etag_before, etag_after, created)
-                VALUES (?, ?, ?, ?)')->execute([$before[0], $before[1], $after, time()]);
+        $now = $this->pdo->prepare('SELECT etag, calendardata FROM calendarobjects WHERE id = ?');
+        $now->execute([$before[0]]);
+        [$after, $data] = $now->fetch(PDO::FETCH_NUM) ?: [false, ''];
+        if ($after === false || $after === $before[1]) {
+            return;
         }
+        if (strtoupper((string) $message->method) === 'REQUEST'
+            && !self::only_answers($before[2], $data, self::address($message->recipient))) {
+            return;
+        }
+        $this->pdo->prepare('REPLACE INTO flashlight_answer_versions (object_id, etag_before, etag_after, created)
+            VALUES (?, ?, ?, ?)')->execute([$before[0], $before[1], $after, time()]);
+    }
+
+    // two versions of a copy that differ only in the answers of attendees other than its owner (and in the
+    // stamps a program or Sabre writes with every save); an occurrence of its own that only answers made counts
+    // as answers too: when someone answers for one occurrence of a repeating meeting, Sabre gives that occurrence
+    // its own entry in the organizer's meeting and in the other attendees' copies
+    private static function only_answers(string $old, string $new, string $owner): bool
+    {
+        $plain = function (string $data) use ($owner): ?string {
+            try {
+                $calendar = Sabre\VObject\Reader::read($data);
+            } catch (Throwable $e) {
+                return null;
+            }
+            unset($calendar->PRODID);
+            self::drop_answer_occurrences($calendar);
+            foreach ($calendar->select('VEVENT') as $event) {
+                unset($event->DTSTAMP, $event->{'LAST-MODIFIED'});
+                foreach ($event->select('ATTENDEE') as $attendee) {
+                    if (self::address($attendee) !== $owner) {
+                        unset($attendee['PARTSTAT'], $attendee['RSVP'], $attendee['SCHEDULE-STATUS']);
+                    }
+                }
+            }
+            $text = $calendar->serialize();
+            $calendar->destroy();
+            return $text;
+        };
+        $a = $plain($old);
+        return $a !== null && $a === $plain($new);
     }
 
     // a change to an older version of an event: taken if only answers came in since that version (and the meeting
@@ -372,6 +663,10 @@ class FlashlightMeetings
         } catch (Throwable $e) {
             return;
         }
+        // (occurrences of their own that only answers made don't count: the program's own answer for one
+        // occurrence makes one, and so do the others' answers on the server)
+        self::drop_answer_occurrences($mine);
+        self::drop_answer_occurrences($theirs);
         if (self::occurrences($mine) !== self::occurrences($theirs)) {
             return;
         }
@@ -392,12 +687,26 @@ class FlashlightMeetings
         $owner = strtolower(substr(FlashlightSchedule::owner($this->server->tree->getNodeForPath($calendarPath), $this->names),
             strlen('principals/')));
         $old = Sabre\VObject\Reader::read($this->server->tree->getNodeForPath($path)->get());
-        $reset = $kept = [];
-        foreach ($vCal->select('VEVENT') as $event) {
+        $reset = $kept = $left = $moved = [];
+        $same_sequence = false;
+        // an attendee's copy of someone else's meeting: only the attendee's own part is taken from the program
+        $organizer = isset($old->VEVENT->ORGANIZER) ? self::address($old->VEVENT->ORGANIZER) : '';
+        $attending = $organizer !== '' && $organizer !== $owner && self::attends($old, $owner);
+        if ($attending) {
+            [$kept, $left] = self::protect($old, $vCal, $owner);
+            if (strncasecmp((string) $request->getHeader('User-Agent'), 'CalDavSynchronizer/', 19) === 0
+                && self::outlook_placeholder($old, $vCal, $owner)) {
+                $left[] = "Outlook's tentative for the series";
+            }
+        }
+        foreach ($attending ? [] : $vCal->select('VEVENT') as $event) {
+            if (($was = self::same($old, $event)) && $dates = self::move_exdates($was, $event)) {
+                $moved = array_merge($moved, $dates);
+            }
             if (!isset($event->ORGANIZER) || self::address($event->ORGANIZER) !== $owner || !$was = self::same($old, $event)) {
                 continue;
             }
-            if (self::when($event) !== self::when($was)) {
+            if (self::rescheduled($was, $event)) {
                 foreach ($event->select('ATTENDEE') as $attendee) {
                     if (self::address($attendee) !== $owner && strtoupper((string) ($attendee['PARTSTAT'] ?? 'NEEDS-ACTION')) !== 'NEEDS-ACTION') {
                         $attendee['PARTSTAT'] = 'NEEDS-ACTION';
@@ -405,33 +714,68 @@ class FlashlightMeetings
                         $reset[] = self::address($attendee);
                     }
                 }
-            } elseif ($merge) {
+            } else {
+                // the attendees' answers on the server stay where the program has none: a program that doesn't
+                // know an answer (Outlook knows only the answers that came by letter) saves "waiting" for it. A
+                // change to an older version keeps every answer on the server; the program's own answers of others
+                // (from letters) are taken otherwise.
                 $answers = [];
                 foreach ($was->select('ATTENDEE') as $attendee) {
-                    $answers[self::address($attendee)] = strtoupper((string) ($attendee['PARTSTAT'] ?? ''));
+                    $answers[self::address($attendee)] = [strtoupper((string) ($attendee['PARTSTAT'] ?? '')), $attendee];
                 }
                 foreach ($event->select('ATTENDEE') as $attendee) {
-                    $answer = $answers[self::address($attendee)] ?? '';
-                    if (self::address($attendee) !== $owner && $answer !== ''
-                        && $answer !== strtoupper((string) ($attendee['PARTSTAT'] ?? ''))) {
+                    [$answer, $theirs] = $answers[self::address($attendee)] ?? ['', null];
+                    $mine = strtoupper((string) ($attendee['PARTSTAT'] ?? ''));
+                    if (self::address($attendee) !== $owner && $answer !== '' && $answer !== $mine
+                        && ($merge || ($answer !== 'NEEDS-ACTION' && ($mine === '' || $mine === 'NEEDS-ACTION')))) {
                         $attendee['PARTSTAT'] = $answer;
+                        if (isset($theirs['RSVP'])) {
+                            $attendee['RSVP'] = (string) $theirs['RSVP'];
+                        } else {
+                            unset($attendee['RSVP']);
+                        }
                         $kept[] = self::address($attendee);
                     }
+                }
+                // nothing but answers changed: the SEQUENCE stays (Outlook counts it up when it takes an answer
+                // letter; the attendees' copies would change with it, and an answer a phone sends meanwhile, for
+                // the version before, would be refused)
+                $sequence = (int) (string) ($was->SEQUENCE ?? 0);
+                if ((int) (string) ($event->SEQUENCE ?? 0) > $sequence && self::same_but_answers($was, $event)) {
+                    $event->SEQUENCE->setValue($sequence);     // (in its place: a copy must stay the same text)
+                    $same_sequence = true;
                 }
             }
         }
         $old->destroy();
-        if ($reset || $kept) {
+        if ($reset || $kept || $left || $moved || $attending || $same_sequence) {
             $modified = true;
         }
-        if ($reset || $kept || $merge) {
+        if ($reset || $kept || $left || $moved || $merge || $same_sequence) {
             $summary = preg_replace('/[^\x20-\x7e]/', '?', substr((string) ($vCal->VEVENT->SUMMARY ?? ''), 0, 60));
-            $what = array_filter([$merge ? 'change to an older version taken' : '',
+            $what = array_filter([$merge ? ($attending ? 'answer to an older version taken' : 'change to an older version taken') : '',
                 $kept ? 'answers kept: ' . implode(', ', array_unique($kept)) : '',
-                $reset ? 'new time, answers back to waiting: ' . implode(', ', array_unique($reset)) : '']);
+                $left ? "the organizer's part kept, not the program's: " . implode(', ', array_unique($left)) : '',
+                $reset ? 'new time, answers back to waiting: ' . implode(', ', array_unique($reset)) : '',
+                $moved ? 'deleted occurrences moved with the series: ' . implode(', ', $moved) : '',
+                $same_sequence ? 'only answers changed: SEQUENCE kept' : '']);
             @file_put_contents(__DIR__ . '/logs/meetings.log', sprintf("%s %s by %s: %s\n", date('Y-m-d H:i:s'),
                 $summary, FlashlightImip::$login[0] ?? '-', implode('; ', $what)), FILE_APPEND | LOCK_EX);
         }
+    }
+
+    // two versions of an event that differ only in the attendees' answers, the stamps and the SEQUENCE
+    private static function same_but_answers(Sabre\VObject\Component $a, Sabre\VObject\Component $b): bool
+    {
+        $plain = function (Sabre\VObject\Component $event): string {
+            $copy = clone $event;
+            unset($copy->DTSTAMP, $copy->{'LAST-MODIFIED'}, $copy->SEQUENCE);
+            foreach ($copy->select('ATTENDEE') as $attendee) {
+                unset($attendee['PARTSTAT'], $attendee['RSVP'], $attendee['SCHEDULE-STATUS']);
+            }
+            return $copy->serialize();
+        };
+        return $plain($a) === $plain($b);
     }
 
     private static function address($property): string
@@ -439,10 +783,313 @@ class FlashlightMeetings
         return strtolower(preg_replace('/^mailto:/i', '', trim((string) $property)));
     }
 
+    // the owner is an attendee of some event of the meeting
+    private static function attends(Sabre\VObject\Document $calendar, string $owner): bool
+    {
+        foreach ($calendar->select('VEVENT') as $event) {
+            foreach ($event->select('ATTENDEE') as $attendee) {
+                if (self::address($attendee) === $owner) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    // An attendee's copy of a meeting is the organizer's version with the attendee's own part (RFC 6638 3.2.2.1):
+    // their answer (PARTSTAT, a delegation), alarms, free/busy (TRANSP), a task's progress, the stamps, their
+    // programs' X- properties, EXDATEs (declined occurrences) and new occurrences of their own with only such changes.
+    // The rest comes from the server's copy: a program that saves the whole meeting (Outlook's CalDav Synchronizer
+    // writes it as Outlook keeps it: a Windows time zone, only the organizer and the user as attendees, no
+    // STATUS:CANCELLED) can't change it for the other attendees' answers, the organizer's time or a cancellation.
+    // RFC 6638 refuses other changes (403); the server takes the allowed part instead, as programs drop a refused
+    // change whole, the answer with it. $vCal becomes the result; returns [others' answers kept, what was left out].
+    private static function protect(Sabre\VObject\Document $old, Sabre\VObject\Component\VCalendar $vCal, string $owner): array
+    {
+        $result = clone $old;
+        $mine = [];
+        foreach ($vCal->select('VEVENT') as $event) {
+            $mine[self::key($event)] = $event;
+        }
+        $master = null;
+        $kept = $left = [];
+        foreach ($result->select('VEVENT') as $event) {
+            $key = self::key($event);
+            if ($key === '') {
+                $master = $event;
+            }
+            if (isset($mine[$key])) {
+                self::own_part($event, $mine[$key], $owner, $kept, $left);
+                unset($mine[$key]);
+            }
+        }
+        // occurrences the attendee answered apart: built from the organizer's event, with the attendee's part
+        foreach ($mine as $key => $event) {
+            if ($key === '' || !$master) {
+                $left[] = 'events of its own';
+                continue;
+            }
+            $occurrence = clone $master;
+            foreach (['RRULE', 'RDATE', 'EXDATE', 'DTSTART', 'DTEND', 'DURATION', 'RECURRENCE-ID'] as $name) {
+                $occurrence->remove($name);
+            }
+            foreach (['RECURRENCE-ID', 'DTSTART', 'DTEND', 'DURATION'] as $name) {
+                foreach ($event->select($name) as $property) {
+                    $occurrence->add(clone $property);
+                }
+            }
+            self::own_part($occurrence, $event, $owner, $kept, $left, false);
+            $result->add($occurrence);
+        }
+        // the time zones the attendee's own occurrences or EXDATEs use (Outlook writes its own TZID)
+        $zones = array_map(fn($zone) => (string) $zone->TZID, $result->select('VTIMEZONE'));
+        $used = [];
+        foreach ($result->select('VEVENT') as $event) {
+            foreach ($event->children() as $property) {
+                if ($property instanceof Sabre\VObject\Property && isset($property['TZID'])) {
+                    $used[(string) $property['TZID']] = true;
+                }
+            }
+        }
+        foreach ($vCal->select('VTIMEZONE') as $zone) {
+            if (isset($used[(string) $zone->TZID]) && !in_array((string) $zone->TZID, $zones, true)) {
+                $result->add(clone $zone);
+            }
+        }
+        foreach ($vCal->children() as $child) {
+            $vCal->remove($child);
+        }
+        foreach ($result->children() as $child) {
+            $vCal->add(clone $child);
+        }
+        $result->destroy();
+        return [array_values(array_unique($kept)), array_values(array_unique($left))];
+    }
+
+    // the attendee's own part of an event, from their program's version ($mine) into the organizer's ($event)
+    private static function own_part(Sabre\VObject\Component $event, Sabre\VObject\Component $mine, string $owner,
+        array &$kept, array &$left, bool $compare = true): void
+    {
+        $allowed = ['TRANSP', 'PERCENT-COMPLETE', 'COMPLETED', 'CREATED', 'DTSTAMP', 'LAST-MODIFIED'];
+        if ($compare) {
+            $left = array_merge($left, self::differences($event, $mine, $owner, $kept));
+        }
+        // the answer, a delegation, the attendee's X- parameters
+        $theirs = null;
+        foreach ($mine->select('ATTENDEE') as $attendee) {
+            if (self::address($attendee) === $owner) {
+                $theirs = $attendee;
+            }
+        }
+        foreach ($event->select('ATTENDEE') as $attendee) {
+            if ($theirs && self::address($attendee) === $owner) {
+                foreach ($theirs->parameters() as $name => $parameter) {
+                    if (in_array($name, ['PARTSTAT', 'DELEGATED-TO'], true) || str_starts_with($name, 'X-')) {
+                        $attendee[$name] = $parameter->getParts();
+                    }
+                }
+            }
+        }
+        $there = array_map([self::class, 'address'], $event->select('ATTENDEE'));
+        foreach ($mine->select('ATTENDEE') as $attendee) {
+            $from = array_map([self::class, 'address'], isset($attendee['DELEGATED-FROM']) ? $attendee['DELEGATED-FROM']->getParts() : []);
+            if (in_array($owner, $from, true) && !in_array(self::address($attendee), $there, true)) {
+                $event->add(clone $attendee);
+            }
+        }
+        // alarms, free/busy, progress, stamps: the attendee's as they are
+        foreach ($event->select('VALARM') as $alarm) {
+            $event->remove($alarm);
+        }
+        foreach ($mine->select('VALARM') as $alarm) {
+            $event->add(clone $alarm);
+        }
+        foreach ($allowed as $name) {
+            $event->remove($name);
+            foreach ($mine->select($name) as $property) {
+                $event->add(clone $property);
+            }
+        }
+        // their programs' X- properties (those the program sends replace the server's of the same name)
+        foreach ($mine->children() as $property) {
+            if ($property instanceof Sabre\VObject\Property && str_starts_with($property->name, 'X-')) {
+                $event->remove($property->name);
+            }
+        }
+        foreach ($mine->children() as $property) {
+            if ($property instanceof Sabre\VObject\Property && str_starts_with($property->name, 'X-')) {
+                $event->add(clone $property);
+            }
+        }
+        // occurrences the attendee declined by an EXDATE (the organizer's EXDATEs stay)
+        if (!isset($event->{'RECURRENCE-ID'})) {
+            $have = [];
+            foreach ($event->select('EXDATE') as $exdate) {
+                foreach ($exdate->getDateTimes() as $moment) {
+                    $have[] = $moment->getTimestamp();
+                }
+            }
+            foreach ($mine->select('EXDATE') as $exdate) {
+                $new = array_filter($exdate->getDateTimes(), fn($moment) => !in_array($moment->getTimestamp(), $have, true));
+                if ($new) {
+                    $event->add(clone $exdate);
+                }
+            }
+        }
+    }
+
+    // what the program's version changed beyond the attendee's part (for the log), and the attendees whose answers
+    // differ in it (the server's are kept)
+    private static function differences(Sabre\VObject\Component $event, Sabre\VObject\Component $mine, string $owner,
+        array &$kept): array
+    {
+        $own = ['TRANSP', 'PERCENT-COMPLETE', 'COMPLETED', 'CREATED', 'DTSTAMP', 'LAST-MODIFIED', 'EXDATE', 'ATTENDEE',
+            'VALARM', 'SEQUENCE'];
+        $plain = function (Sabre\VObject\Component $component, string $name): array {
+            $values = [];
+            foreach ($component->select($name) as $property) {
+                $values[] = $property instanceof Sabre\VObject\Property\ICalendar\DateTime
+                    ? implode(',', array_map(fn($moment) => $moment->getTimestamp(), $property->getDateTimes())) . ($property->hasTime() ? '' : 'D')
+                    : $property->getValue();
+            }
+            sort($values);
+            return $values;
+        };
+        $names = [];
+        foreach ([$event, $mine] as $component) {
+            foreach ($component->children() as $child) {
+                if ($child instanceof Sabre\VObject\Property && !in_array($child->name, $own, true) && !str_starts_with($child->name, 'X-')) {
+                    $names[$child->name] = true;
+                }
+            }
+        }
+        $differ = [];
+        foreach (array_keys($names) as $name) {
+            if ($plain($event, $name) !== $plain($mine, $name)) {
+                $differ[] = $name;
+            }
+        }
+        $answers = [];
+        foreach ($event->select('ATTENDEE') as $attendee) {
+            $answers[self::address($attendee)] = strtoupper((string) ($attendee['PARTSTAT'] ?? 'NEEDS-ACTION'));
+        }
+        $theirs = [];
+        foreach ($mine->select('ATTENDEE') as $attendee) {
+            $address = self::address($attendee);
+            $theirs[] = $address;
+            if ($address !== $owner && isset($answers[$address])
+                && $answers[$address] !== strtoupper((string) ($attendee['PARTSTAT'] ?? 'NEEDS-ACTION'))) {
+                $kept[] = $address;
+            }
+        }
+        if (array_diff(array_keys($answers), $theirs, array_map([self::class, 'address'], $mine->select('ATTENDEE')))) {
+            $differ[] = 'attendees missing';
+        }
+        return $differ;
+    }
+
     // an event's own occurrence key: its RECURRENCE-ID, or '' for the event itself
     private static function key(Sabre\VObject\Component $event): string
     {
         return isset($event->{'RECURRENCE-ID'}) ? (string) $event->{'RECURRENCE-ID'}->getDateTime()->getTimestamp() : '';
+    }
+
+    // Outlook marks a repeating meeting nobody answered "tentative" as soon as one occurrence is answered (its own
+    // placeholder: its letter to the organizer has the occurrence's answer only), and CalDav Synchronizer saves that
+    // as the attendee's answer for the series. Kept "waiting" when the series was waiting and the attendee has
+    // answers for occurrences; a real "tentative" for the series comes as Outlook's letter (FlashlightLetters).
+    private static function outlook_placeholder(Sabre\VObject\Document $old, Sabre\VObject\Component\VCalendar $new, string $owner): bool
+    {
+        $master = function (Sabre\VObject\Document $calendar): ?Sabre\VObject\Component {
+            foreach ($calendar->select('VEVENT') as $event) {
+                if (!isset($event->{'RECURRENCE-ID'})) {
+                    return $event;
+                }
+            }
+            return null;
+        };
+        $mine = function (?Sabre\VObject\Component $event) use ($owner): ?Sabre\VObject\Property {
+            foreach ($event ? $event->select('ATTENDEE') : [] as $attendee) {
+                if (self::address($attendee) === $owner) {
+                    return $attendee;
+                }
+            }
+            return null;
+        };
+        $was = $master($old);
+        $now = $master($new);
+        $before = $mine($was);
+        $after = $mine($now);
+        if (!$was || !$now || !isset($now->RRULE) || !$after || !$before
+            || strtoupper((string) ($before['PARTSTAT'] ?? 'NEEDS-ACTION')) !== 'NEEDS-ACTION'
+            || strtoupper((string) ($after['PARTSTAT'] ?? '')) !== 'TENTATIVE') {
+            return false;
+        }
+        // the attendee's answers for occurrences: taken out (Outlook's decline) or answered apart
+        $answered = isset($now->EXDATE);
+        foreach ($new->select('VEVENT') as $event) {
+            $answer = isset($event->{'RECURRENCE-ID'}) ? $mine($event) : null;
+            if ($answer && strtoupper((string) ($answer['PARTSTAT'] ?? 'NEEDS-ACTION')) !== 'NEEDS-ACTION') {
+                $answered = true;
+            }
+        }
+        if (!$answered) {
+            return false;
+        }
+        $after['PARTSTAT'] = 'NEEDS-ACTION';
+        $after['RSVP'] = 'TRUE';
+        return true;
+    }
+
+    // removes the occurrences of their own that differ from the repeating event only in answers: the same time,
+    // the same title, place, attendees and the rest
+    private static function drop_answer_occurrences(Sabre\VObject\Document $calendar): void
+    {
+        $master = null;
+        foreach ($calendar->select('VEVENT') as $event) {
+            if (!isset($event->{'RECURRENCE-ID'})) {
+                $master = $event;
+            }
+        }
+        if ($master === null || !isset($master->DTSTART)) {
+            return;
+        }
+        $length = fn($e) => isset($e->DTEND) ? $e->DTEND->getDateTime()->getTimestamp() - $e->DTSTART->getDateTime()->getTimestamp()
+            : (isset($e->DURATION) ? Sabre\VObject\DateTimeParser::parseDuration((string) $e->DURATION, true) : null);
+        $plain = function (Sabre\VObject\Component $e): array {
+            $e = clone $e;
+            foreach (['UID', 'DTSTAMP', 'LAST-MODIFIED', 'CREATED', 'SEQUENCE', 'DTSTART', 'DTEND', 'DURATION', 'RECURRENCE-ID',
+                'RRULE', 'RDATE', 'EXDATE', 'EXRULE', 'TRANSP', 'VALARM'] as $name) {
+                unset($e->$name);
+            }
+            // (the attendee's own part, see own_part(): free/busy, alarms and the programs' X- properties, which a
+            // program writes into the series only, Outlook's X-MICROSOFT-CDO-BUSYSTATUS for one)
+            foreach ($e->children() as $child) {
+                if ($child instanceof Sabre\VObject\Property && str_starts_with(strtoupper($child->name), 'X-')) {
+                    $e->remove($child);
+                }
+            }
+            // the people by their addresses only: programs write an occurrence's attendees with other parameters
+            // than the series (DAVx5: an empty CN=, no PARTSTAT for the others)
+            foreach ([...$e->select('ATTENDEE'), ...$e->select('ORGANIZER')] as $person) {
+                foreach (array_keys($person->parameters()) as $name) {
+                    unset($person[$name]);
+                }
+                $person->setValue(self::address($person));
+            }
+            $lines = explode("\n", str_replace("\r\n ", '', $e->serialize()));
+            $lines = array_values(array_filter(array_map('trim', $lines), fn($l) => $l !== ''));
+            sort($lines);
+            return $lines;
+        };
+        $base = $plain($master);
+        foreach ($calendar->select('VEVENT') as $event) {
+            if (isset($event->{'RECURRENCE-ID'}, $event->DTSTART)
+                && $event->DTSTART->getDateTime()->getTimestamp() === $event->{'RECURRENCE-ID'}->getDateTime()->getTimestamp()
+                && $length($event) === $length($master) && $plain($event) === $base) {
+                $calendar->remove($event);
+            }
+        }
     }
 
     private static function occurrences(Sabre\VObject\Document $calendar): array
@@ -463,11 +1110,94 @@ class FlashlightMeetings
         return null;
     }
 
-    // an event's time and repetition, compared as moments (a program may write the same time another way)
-    private static function when(Sabre\VObject\Component $event): string
+    // the attendees have to answer again: an occurrence has another time than before, or there are new ones. A series
+    // that only ends earlier ("this and all later ones" moved or deleted, fewer times) asks nobody again.
+    private static function rescheduled(Sabre\VObject\Component $was, Sabre\VObject\Component $event): bool
+    {
+        [$old, $new] = [self::when($was), self::when($event)];
+        if ($old === $new) {
+            return false;
+        }
+        if (!isset($was->RRULE, $was->DTSTART) || $old[0] !== $new[0] || array_diff($new[2], $old[2])) {
+            return true;
+        }
+        $rest = fn(array $rule) => array_diff_key($rule, ['COUNT' => 1, 'UNTIL' => 1]);
+        if (!isset($event->RRULE)) {
+            return false;                                      // the first occurrence only is left
+        }
+        if ($rest($old[1]) !== $rest($new[1])) {
+            return true;
+        }
+        // an occurrence after the old series' last one?
+        $start = $was->DTSTART->getDateTime();
+        if (isset($old[1]['COUNT'])) {
+            $end = $start;
+            for ($i = new Sabre\VObject\Recur\RRuleIterator($was->RRULE->getParts(), $start), $n = 0; $i->valid() && $n < 5000; $i->next(), $n++) {
+                $end = $i->current();
+            }
+        } elseif (isset($old[1]['UNTIL'])) {
+            $end = Sabre\VObject\DateTimeParser::parse($old[1]['UNTIL'], $start->getTimezone());
+        } else {
+            return false;                                      // it had no end
+        }
+        $i = new Sabre\VObject\Recur\RRuleIterator($event->RRULE->getParts(), $event->DTSTART->getDateTime());
+        $i->fastForward($end->modify('+1 second'));
+        return $i->valid();
+    }
+
+    // The deleted occurrences (EXDATE) of a series moved to another time: those left at the old time go along. Returns
+    // the days moved.
+    private static function move_exdates(Sabre\VObject\Component $was, Sabre\VObject\Component $event): array
+    {
+        if (!isset($was->RRULE, $was->DTSTART, $was->EXDATE, $event->RRULE, $event->DTSTART, $event->EXDATE)
+            || $was->DTSTART->hasTime() !== $event->DTSTART->hasTime()) {
+            return [];
+        }
+        [$from, $to] = [$was->DTSTART->getDateTime(), $event->DTSTART->getDateTime()];
+        $wall = fn(DateTimeInterface $d) => new DateTimeImmutable($d->format('Y-m-d H:i:s'), new DateTimeZone('UTC'));
+        $shift = $wall($to)->getTimestamp() - $wall($from)->getTimestamp();
+        $occurs = function (Sabre\VObject\Component $series, DateTimeInterface $start, DateTimeInterface $date): bool {
+            $i = new Sabre\VObject\Recur\RRuleIterator($series->RRULE->getParts(), $start);
+            $i->fastForward($date);
+            return $i->valid() && $i->current()->getTimestamp() === $date->getTimestamp();
+        };
+        $moved = [];
+        foreach ($shift === 0 ? [] : $event->select('EXDATE') as $property) {
+            $dates = $property->getDateTimes($to->getTimezone());
+            $changed = false;
+            foreach ($dates as &$date) {
+                $new = $wall($date->setTimezone($from->getTimezone()))->modify(sprintf('%+d seconds', $shift));
+                $new = new DateTimeImmutable($new->format('Y-m-d H:i:s'), $to->getTimezone());
+                if ($occurs($was, $from, $date) && !$occurs($event, $to, $date) && $occurs($event, $to, $new)) {
+                    $moved[] = $date->setTimezone($from->getTimezone())->format('Y-m-d');
+                    $date = $new;
+                    $changed = true;
+                }
+            }
+            unset($date);
+            if ($changed) {
+                // written as the series' start is (its time zone is described in the event); any other as UTC
+                $zone = (string) ($event->DTSTART['TZID'] ?? '');
+                $start = (string) $event->DTSTART;
+                $format = $event->DTSTART->hasTime() ? 'Ymd\THis' : 'Ymd';
+                $utc = $event->DTSTART->hasTime() && $zone === '' && str_ends_with($start, 'Z');
+                unset($property['TZID']);
+                if ($zone !== '') {
+                    $property['TZID'] = $zone;
+                }
+                $property->setParts(array_map(fn($d) => $utc ? $d->setTimezone(new DateTimeZone('UTC'))->format($format . '\Z')
+                    : $d->setTimezone($to->getTimezone())->format($format), $dates));
+            }
+        }
+        return $moved;
+    }
+
+    // An event's time and repetition: [start and length, the rule, the dates added], compared as moments (a program may
+    // write the same time another way, or a rule with what is meant anyway)
+    private static function when(Sabre\VObject\Component $event): array
     {
         if (!isset($event->DTSTART)) {
-            return '';
+            return [[], [], []];
         }
         $start = $event->DTSTART->getDateTime();
         if (isset($event->DTEND)) {
@@ -478,19 +1208,23 @@ class FlashlightMeetings
             $end = $event->DTSTART->hasTime() ? $start : $start->modify('+1 day');
         }
         $rule = isset($event->RRULE) ? $event->RRULE->getParts() : [];
-        ksort($rule);
-        $dates = [];
-        foreach (['RDATE', 'EXDATE'] as $name) {
-            $list = [];
-            foreach ($event->select($name) as $property) {
-                foreach ($property->getDateTimes() as $date) {
-                    $list[] = $date->getTimestamp();
-                }
-            }
-            sort($list);
-            $dates[$name] = $list;
+        $rule = array_map(fn($part) => is_array($part) ? implode(',', $part) : (string) $part, $rule);
+        if (($rule['INTERVAL'] ?? '') === '1') {
+            unset($rule['INTERVAL']);
         }
-        return json_encode([$start->getTimestamp(), $event->DTSTART->hasTime(), $end->getTimestamp(), $rule, $dates]);
+        if (!isset($rule['INTERVAL'])) {
+            unset($rule['WKST']);                              // counts only for "every 2 weeks" and the like
+        }
+        ksort($rule);
+        // occurrences taken out (EXDATE) don't count: the others keep their time, so the answers stay
+        $dates = [];
+        foreach ($event->select('RDATE') as $property) {
+            foreach ($property->getDateTimes() as $date) {
+                $dates[] = $date->getTimestamp();
+            }
+        }
+        sort($dates);
+        return [[$start->getTimestamp(), $event->DTSTART->hasTime(), $end->getTimestamp()], $rule, $dates];
     }
 }
 
@@ -505,8 +1239,23 @@ class FlashlightMeetings
 // user as SENT-BY (RFC 5545). (Sabre itself schedules as the one who saves: their copy of the calendar.)
 class FlashlightSchedule extends Sabre\CalDAV\Schedule\Plugin
 {
-    public function __construct(private FlashlightNames $names)
+    public function __construct(private FlashlightNames $names, private FlashlightCalendars $calendars)
     {
+    }
+
+    // the busy times programs ask for (an attendee's, when a meeting is planned on an iPhone), in the person's zone
+    protected function getFreeBusyForEmail($email, DateTimeInterface $start, DateTimeInterface $end, Sabre\VObject\Component $request)
+    {
+        $this->calendars->busyTimes = true;
+        try {
+            $answer = parent::getFreeBusyForEmail($email, $start, $end, $request);
+        } finally {
+            $this->calendars->busyTimes = false;
+        }
+        if (isset($answer['calendar-data'])) {
+            FlashlightCalendars::dropEmptyTimes($answer['calendar-data']);
+        }
+        return $answer;
     }
 
     public function initialize(Sabre\DAV\Server $server)
@@ -535,10 +1284,68 @@ class FlashlightSchedule extends Sabre\CalDAV\Schedule\Plugin
         if (!$this->scheduleReply($this->server->httpRequest)) {
             return;
         }
-        $addresses = $this->getAddressesForPrincipal(self::owner($this->server->tree->getNodeForPath($calendarPath), $this->names));
+        $owner = self::owner($this->server->tree->getNodeForPath($calendarPath), $this->names);
         $old = $isNew ? null : Sabre\VObject\Reader::read($this->server->tree->getNodeForPath($request->getPath())->get());
-        $this->processICalendarChange($old, $vCal, $addresses, [], $modified);
+        $this->letters_of_outlook($owner, $old, $vCal);
+        $this->every_letter = $this->sends_no_letters($vCal);
+        if (!$this->answered_in_outlook($owner, $vCal)) {
+            $this->processICalendarChange($old, $vCal, $this->getAddressesForPrincipal($owner), [], $modified);
+        }
         $old?->destroy();
+    }
+
+    // Who writes to the people outside about a meeting (FlashlightImip or the program itself):
+    // - Outlook writes itself about every change made in it, whoever made the meeting. The server then leaves these people
+    //   out: marked SCHEDULE-AGENT=CLIENT in the meeting before and after the change. (Marked by Outlook only after it,
+    //   in a meeting made in the webmail or changed on a phone, they looked removed from it, and the server sent them
+    //   a cancellation.)
+    // - Phones and Macs never write. The mark Outlook has left in a meeting means nothing for a change made on them:
+    //   the server writes (a cancellation or a new time didn't reach the people outside).
+    // - Other programs (Thunderbird) write themselves if they mark the organizer; else the server does.
+    private bool $every_letter = false;
+
+    private function letters_of_outlook(string $owner, ?Sabre\VObject\Component\VCalendar ...$meetings): void
+    {
+        if (strncasecmp((string) $this->server->httpRequest->getHeader('User-Agent'), 'CalDavSynchronizer/', 19) !== 0) {
+            return;
+        }
+        $domain = strtolower((string) strrchr($owner, '@'));
+        foreach (array_filter($meetings) as $meeting) {
+            foreach ($meeting->select('VEVENT') as $event) {
+                foreach ($event->select('ATTENDEE') as $attendee) {
+                    if (strtolower((string) strrchr(trim((string) $attendee), '@')) !== $domain) {
+                        $attendee['SCHEDULE-AGENT'] = 'CLIENT';
+                    }
+                }
+            }
+        }
+    }
+
+    // an answer to an organizer outside, given in Outlook: its letter is Outlook's too
+    private function answered_in_outlook(string $owner, Sabre\VObject\Component\VCalendar $meeting): bool
+    {
+        $organizer = strtolower((string) strrchr(trim((string) ($meeting->VEVENT->ORGANIZER ?? '')), '@'));
+        return strncasecmp((string) $this->server->httpRequest->getHeader('User-Agent'), 'CalDavSynchronizer/', 19) === 0
+            && $organizer !== '' && $organizer !== strtolower((string) strrchr($owner, '@'));
+    }
+
+    private function sends_no_letters(Sabre\VObject\Component\VCalendar $meeting): bool
+    {
+        $agent = (string) $this->server->httpRequest->getHeader('User-Agent');
+        if (($_SERVER['SERVER_PORT'] ?? '') === '8008' || strncasecmp($agent, 'CalDavSynchronizer/', 19) === 0) {
+            return false;
+        }
+        return preg_match('~^(iOS|iPadOS|macOS|Mac[ _+]OS[ _+]X|DAVx5)/~i', $agent)
+            || strtoupper((string) ($meeting->VEVENT->ORGANIZER['SCHEDULE-AGENT'] ?? '')) !== 'CLIENT';
+    }
+
+    // for the change itself only, not for what its delivery to colleagues sets off
+    protected function createITipBroker(): Sabre\VObject\ITip\Broker
+    {
+        $broker = parent::createITipBroker();
+        $broker->scheduleAgentServerRules = !$this->every_letter;
+        $this->every_letter = false;
+        return $broker;
     }
 
     // Sabre's (a deleted meeting is cancelled, a deleted invitation declined), as the calendar's owner
@@ -553,10 +1360,14 @@ class FlashlightSchedule extends Sabre\CalDAV\Schedule\Plugin
             return;
         }
         $calendar = $this->server->tree->getNodeForPath(Sabre\Uri\split($path)[0]);
-        $addresses = $this->getAddressesForPrincipal(self::owner($calendar, $this->names));
-        foreach ($this->createITipBroker()->parseEvent(null, $addresses, $node->get()) as $message) {
+        $owner = self::owner($calendar, $this->names);
+        $meeting = Sabre\VObject\Reader::read($node->get());
+        $this->letters_of_outlook($owner, $meeting);
+        $this->every_letter = $this->sends_no_letters($meeting);
+        foreach ($this->createITipBroker()->parseEvent(null, $this->getAddressesForPrincipal($owner), $meeting) as $message) {
             $this->deliver($message);
         }
+        $meeting->destroy();
     }
 
     // a meeting saved in the owner's calendar with the user as its organizer: the owner's, sent by the user
@@ -629,7 +1440,10 @@ class FlashlightSchedule extends Sabre\CalDAV\Schedule\Plugin
     // takes only letters from outside). The mark is dropped for the people of the owner's own domain: the server puts
     // the meeting into their calendars and brings their answers back, as for meetings of the webmail and phones (the
     // organizer's mark goes too: Sabre copies it into the colleagues' meetings, where it would stop their answers).
-    // People outside keep it and get only Outlook's letters.
+    // People outside keep it and get only Outlook's letters (letters_of_outlook).
+    // In a manager's calendar Outlook takes the meeting an assistant made there for a received one, and lists its
+    // organizer, the manager, among the attendees too, waiting for an answer. The manager stays as the server has them:
+    // not listed, or with their answer.
     public function outlook(RequestInterface $request, ResponseInterface $response, Sabre\VObject\Component\VCalendar $vCal,
         $calendarPath, &$modified, $isNew): void
     {
@@ -638,7 +1452,37 @@ class FlashlightSchedule extends Sabre\CalDAV\Schedule\Plugin
         }
         $owner = substr(self::owner($this->server->tree->getNodeForPath($calendarPath), $this->names), strlen('principals/'));
         $domain = strtolower((string) strrchr($owner, '@'));
+        $address = fn($person) => strtolower(preg_replace('/^mailto:/i', '', trim((string) $person)));
+        $listed = null;
         foreach ($vCal->select('VEVENT') as $event) {
+            // an invitation Outlook saved from its letter is kept under the organizer's own UID, not Outlook's one with
+            // that UID inside: the organizer's changes are looked for by it (and would make a second event)
+            if (($uid = FlashlightMeetings::wrapped_uid((string) $event->UID)) !== null) {
+                $event->UID = $uid;
+                $modified = true;
+            }
+            foreach (isset($event->ORGANIZER) && $address($event->ORGANIZER) === $owner ? $event->select('ATTENDEE') : [] as $attendee) {
+                if ($address($attendee) !== $owner || !in_array(strtoupper((string) ($attendee['PARTSTAT'] ?? '')), ['', 'NEEDS-ACTION'], true)) {
+                    continue;
+                }
+                if ($listed === null) {
+                    $listed = false;
+                    if (!$isNew) {
+                        $old = Sabre\VObject\Reader::read($this->server->tree->getNodeForPath($request->getPath())->get());
+                        foreach ($old->select('VEVENT') as $was) {
+                            $listed = $listed || in_array($owner, array_map($address, $was->select('ATTENDEE')), true);
+                        }
+                        $old->destroy();
+                    }
+                }
+                if ($listed) {
+                    $attendee['PARTSTAT'] = 'ACCEPTED';
+                    unset($attendee['RSVP']);
+                } else {
+                    $event->remove($attendee);
+                }
+                $modified = true;
+            }
             foreach ([...$event->select('ORGANIZER'), ...$event->select('ATTENDEE')] as $person) {
                 if (isset($person['SCHEDULE-AGENT']) && strtoupper((string) $person['SCHEDULE-AGENT']) === 'CLIENT'
                     && strtolower((string) strrchr(trim((string) $person), '@')) === $domain) {
@@ -1031,8 +1875,63 @@ class FlashlightCalendars extends Sabre\CalDAV\Backend\PDO
         return array_map(fn($object) => $this->shown($calendarId, $object), parent::getMultipleCalendarObjects($calendarId, $uris));
     }
 
+    // Busy times are moments, but an all-day event is only a date, and some events have a time without a time zone:
+    // when they are depends on where the person is. The standard's answer is the calendar's own zone
+    // (calendar-timezone, RFC 4791), which hardly any program sets; Sabre then takes UTC, and an all-day event would
+    // make a person in New York busy from 7 PM the evening before. Here it is the zone of the person's main calendar,
+    // else the server's (the template's TimeZone). True while busy times are worked out:
+    public bool $busyTimes = false;
+    private const ZONE = '{' . Sabre\CalDAV\Plugin::NS_CALDAV . '}calendar-timezone';
+
+    public function zone(array $calendars): DateTimeZone
+    {
+        foreach ($calendars as $calendar) {
+            if ($calendar['uri'] === 'default' && ($calendar['share-access'] ?? 1) == 1 && !empty($calendar[self::ZONE])) {
+                try {
+                    return Sabre\VObject\Reader::read($calendar[self::ZONE])->VTIMEZONE->getTimeZone();
+                } catch (Throwable) {
+                    // not a time zone: the server's
+                }
+            }
+        }
+        return new DateTimeZone(date_default_timezone_get());
+    }
+
+    // for Sabre, which takes the zone from the calendars
+    public function getCalendarsForUser($principalUri)
+    {
+        $calendars = parent::getCalendarsForUser($principalUri);
+        if ($this->busyTimes) {
+            $zone = "BEGIN:VCALENDAR\r\nBEGIN:VTIMEZONE\r\nTZID:" . $this->zone($calendars)->getName()
+                . "\r\nEND:VTIMEZONE\r\nEND:VCALENDAR\r\n";
+            foreach ($calendars as &$calendar) {
+                $calendar[self::ZONE] = $zone;
+            }
+        }
+        return $calendars;
+    }
+
+    // A busy time without length: an event that ends when the asked time begins, or begins when it ends
+    public static function dropEmptyTimes(Sabre\VObject\Component\VCalendar $calendar): void
+    {
+        foreach ($calendar->VFREEBUSY->select('FREEBUSY') as $time) {
+            [$from, $to] = explode('/', (string) $time);
+            if ($from === $to) {
+                $calendar->VFREEBUSY->remove($time);
+            }
+        }
+    }
+
     public function calendarQuery($calendarId, array $filters)
     {
+        // Sabre searches all-day events in UTC: for busy times a day more on both sides, so that none is missed (what
+        // is outside the asked time is left out when the times are put together)
+        if ($this->busyTimes && isset($filters['comp-filters'][0]['time-range'])) {
+            $range = &$filters['comp-filters'][0]['time-range'];
+            $range['start'] = DateTimeImmutable::createFromInterface($range['start'])->modify('-1 day');
+            $range['end'] = DateTimeImmutable::createFromInterface($range['end'])->modify('+1 day');
+            unset($range);
+        }
         $this->query = $calendarId;
         try {
             return parent::calendarQuery($calendarId, $filters);
@@ -1290,7 +2189,10 @@ class FlashlightAuth extends Sabre\DAV\Auth\Backend\AbstractBasic
 //   change the whole series).
 // Only a genuine letter from outside counts (see genuine()), from the organizer or the one sending for them for an
 // invitation. The letter stays in the mailbox (logs/imip.log). Colleagues' meetings don't need it: the server
-// delivers them.
+// delivers them. Except a colleague's answer by letter (see colleague()): Outlook with CalDav Synchronizer answers
+// by letter at once, and the add-in sends the answer only at a later sync, or never (an answer given before the
+// add-in linked Outlook's copy of the invitation to the server's). Such an answer goes into the organizer's
+// meeting and into the copies of the attendees here, the attendee's own among them.
 class FlashlightLetters
 {
     public function __construct(private PDO $pdo, private Sabre\CalDAV\Backend\PDO $calendars,
@@ -1313,6 +2215,10 @@ class FlashlightLetters
             return ['-', 'no meeting in it'];
         }
         $method = strtoupper((string) $vcal->METHOD);
+        if ($from !== '' && self::colleague($head, $from)) {
+            // (a colleague's invitation, change or cancellation is in the calendars already: the server delivers it)
+            return [$method, $method === 'REPLY' ? $this->colleague_answer($mailbox, $from, $vcal) : 'a colleague\'s letter, delivered by the server'];
+        }
         if ($method === 'REPLY') {
             if (self::setting('answers_from_outside', 'yes') === 'no') {
                 return [$method, 'switched off (answers_from_outside)'];
@@ -1506,6 +2412,162 @@ class FlashlightLetters
             ->execute([$row['id'], $row['etag'], $etag->fetchColumn(), time()]);
     }
 
+    // A colleague's answer: the letter came in through our Postfix with a sign-in (ESMTPSA), and the sender of its
+    // envelope, which Postfix lets a user give only as one of their own addresses (reject_authenticated_sender_
+    // login_mismatch), is the letter's From. Dovecot writes the envelope sender into its own Received header (LMTP)
+    // above Postfix's, so neither can come from the sender.
+    private static function colleague(string $head, string $from): bool
+    {
+        $received = self::header($head, 'Received');
+        $host = preg_quote(gethostname(), '/');
+        return count($received) >= 2
+            && preg_match('/\bby ' . $host . ' with LMTP\b.*\(envelope-from <([^<>\s]+)>\)/i', $received[0], $envelope)
+            && strtolower($envelope[1]) === $from
+            && preg_match('/\bby ' . $host . ' \(Postfix\) with ESMTPSA\b/i', $received[1]);
+    }
+
+    // a colleague's answer by letter: taken into the organizer's meeting (as an answer from outside), then into the
+    // copies of the meeting in the calendars of the attendees here, the answering one's own among them; an answer
+    // already there (the add-in or the webmail brought it) changes nothing
+    private function colleague_answer(string $mailbox, string $from, Sabre\VObject\Component\VCalendar $reply): string
+    {
+        $uid = (string) $reply->VEVENT->UID;
+        if ($stored = $this->stored($mailbox, $uid)) {
+            if (self::answered($stored[1], $reply, $from)) {
+                return 'a colleague\'s answer, there already';
+            }
+        }
+        $result = $this->answer($mailbox, $from, $reply);
+        if (!str_starts_with($result, 'taken')) {
+            return 'a colleague\'s answer, ' . $result;
+        }
+        $copies = $this->pdo->prepare('SELECT o.id, o.uri, o.etag, o.calendardata, i.calendarid, i.id AS instance FROM calendarobjects o
+            JOIN calendarinstances i ON i.calendarid = o.calendarid AND i.access = 1
+            WHERE o.uid = ? AND i.principaluri <> ?');
+        $copies->execute([$uid, 'principals/' . $mailbox]);
+        $changed = 0;
+        foreach ($copies->fetchAll(PDO::FETCH_ASSOC) as $row) {
+            $copy = Sabre\VObject\Reader::read($row['calendardata']);
+            $organizer = isset($copy->VEVENT->ORGANIZER) ? self::address((string) $copy->VEVENT->ORGANIZER) : '';
+            if ($organizer !== $mailbox || self::answered($copy, $reply, $from)) {
+                continue;
+            }
+            $sender = null;
+            foreach ($copy->select('VEVENT') as $vevent) {
+                foreach ($vevent->select('ATTENDEE') as $attendee) {
+                    if (self::address((string) $attendee) === $from) {
+                        $sender = (string) $attendee;
+                    }
+                }
+            }
+            if ($sender === null) {
+                continue;
+            }
+            $message = new Sabre\VObject\ITip\Message();
+            $message->method = 'REPLY';
+            $message->component = 'VEVENT';
+            $message->uid = $uid;
+            $message->sender = $sender;
+            $message->recipient = 'mailto:' . $mailbox;
+            $message->message = $reply;
+            if ($updated = (new Sabre\VObject\ITip\Broker())->processMessage($message, $copy)) {
+                $this->save($row, $updated);
+                $changed++;
+            }
+        }
+        return 'a colleague\'s answer, ' . $result . ($changed ? ', and in ' . $changed . ' attendee cop' . ($changed > 1 ? 'ies' : 'y') : '');
+    }
+
+    // A user's own answer to an organizer outside, from the letter on its way out (Postfix hands over each user's
+    // answer, base.sh): taken into the user's copy of the meeting. Outlook answers by letter at once; when its add-in
+    // sees the server's copy only after that, it links the two without comparing the answers, and the user's phone and
+    // webmail went on showing the meeting as unanswered. The sender is the letter's envelope, which Postfix lets a user
+    // give only as one of their own addresses. null: nothing to do (a colleague's meeting: the server takes that answer
+    // when it is delivered; an answer that is there already, from the webmail or a phone; a meeting the server doesn't have).
+    public function sent(string $sender, string $letter): ?string
+    {
+        [$head, $body] = self::split($letter);
+        $ics = self::calendar(self::header($head, 'Content-Type')[0] ?? '', self::header($head, 'Content-Transfer-Encoding')[0] ?? '', $body);
+        try {
+            $reply = $ics !== null ? Sabre\VObject\Reader::read($ics) : null;
+        } catch (Throwable $e) {
+            $reply = null;
+        }
+        if (!$reply || !isset($reply->VEVENT->ATTENDEE) || strtoupper((string) $reply->METHOD) !== 'REPLY'
+            || self::address((string) $reply->VEVENT->ATTENDEE) !== $sender) {
+            return null;
+        }
+        $uid = (string) $reply->VEVENT->UID;
+        $uid = FlashlightMeetings::wrapped_uid($uid) ?? $uid;
+        if (!($stored = $this->stored($sender, $uid)) || self::answered($stored[1], $reply, $sender)) {
+            return null;
+        }
+        [$row, $copy] = $stored;
+        $master = self::master($copy) ?? $copy->VEVENT;
+        $organizer = isset($master->ORGANIZER) ? self::address((string) $master->ORGANIZER) : '';
+        if ($organizer === '' || strrchr($organizer, '@') === strrchr($sender, '@')) {
+            return null;
+        }
+        // (Outlook leaves the organizer out of its answers)
+        if (isset($reply->VEVENT->ORGANIZER) && self::address((string) $reply->VEVENT->ORGANIZER) !== $organizer) {
+            return 'a meeting of another organizer';
+        }
+        if ((int) (string) ($reply->VEVENT->SEQUENCE ?? 0) < (int) (string) ($master->SEQUENCE ?? 0)) {
+            return 'an answer to an older version';
+        }
+        // the user as the meeting writes them (Sabre adds an unknown sender as a new attendee)
+        $attendee = null;
+        foreach ($copy->select('VEVENT') as $event) {
+            foreach ($event->select('ATTENDEE') as $person) {
+                $attendee = self::address((string) $person) === $sender ? (string) $person : $attendee;
+            }
+        }
+        if ($attendee === null) {
+            return 'not an attendee';
+        }
+        foreach ($reply->select('VEVENT') as $event) {
+            $event->UID = $uid;
+        }
+        $message = new Sabre\VObject\ITip\Message();
+        $message->method = 'REPLY';
+        $message->component = 'VEVENT';
+        $message->uid = $uid;
+        $message->sender = $attendee;
+        $message->recipient = (string) $master->ORGANIZER;
+        $message->message = $reply;
+        if (!$updated = (new Sabre\VObject\ITip\Broker())->processMessage($message, $copy)) {
+            return 'not taken';
+        }
+        $this->save($row, $updated);
+        return 'taken into their own calendar: ' . strtolower((string) ($reply->VEVENT->ATTENDEE['PARTSTAT'] ?? '?'));
+    }
+
+    // the copy has the answer already: for each occurrence answered (or the series), the same PARTSTAT, in the
+    // occurrence's own entry or, without one, in the series
+    private static function answered(Sabre\VObject\Document $copy, Sabre\VObject\Component\VCalendar $reply, string $from): bool
+    {
+        $partstat = function (?Sabre\VObject\Component $event) use ($from): ?string {
+            foreach ($event ? $event->select('ATTENDEE') : [] as $attendee) {
+                if (self::address((string) $attendee) === $from) {
+                    return strtoupper((string) ($attendee['PARTSTAT'] ?? 'NEEDS-ACTION'));
+                }
+            }
+            return null;
+        };
+        $events = [];
+        foreach ($copy->select('VEVENT') as $event) {
+            $events[isset($event->{'RECURRENCE-ID'}) ? $event->{'RECURRENCE-ID'}->getDateTime()->getTimestamp() : 'master'] = $event;
+        }
+        foreach ($reply->select('VEVENT') as $answer) {
+            $key = isset($answer->{'RECURRENCE-ID'}) ? $answer->{'RECURRENCE-ID'}->getDateTime()->getTimestamp() : 'master';
+            $mine = strtoupper((string) ($answer->ATTENDEE['PARTSTAT'] ?? ''));
+            if ($mine === '' || $partstat($events[$key] ?? $events['master'] ?? null) !== $mine) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     // Genuine: a letter from outside (our Postfix took it without a sign-in: ESMTP or ESMTPS, not ESMTPSA), with the
     // Authentication-Results header our server wrote on taking it (right below Postfix's Received header, above the
     // sender's own headers, so a sender can't write one there) saying dmarc=pass for the sender's domain, or
@@ -1611,6 +2673,7 @@ function freebusy(string $email, FlashlightAuth $auth, Sabre\CalDAV\Backend\PDO 
     }
     $user = substr($principal, strlen('principals/'));
     $email = strtolower(rawurldecode($email));
+    $calendars->busyTimes = true;
     $own = array_filter($calendars->getCalendarsForUser('principals/' . $email), fn($c) => ($c['share-access'] ?? 1) == 1);
     // only people of the user's own mail domain who have a calendar or an active mailbox
     if (strrchr($email, '@') !== strrchr($user, '@') || (!$own && !$principals->active_mailbox($email))) {
@@ -1637,7 +2700,8 @@ function freebusy(string $email, FlashlightAuth $auth, Sabre\CalDAV\Backend\PDO 
             $objects[] = Sabre\VObject\Reader::read($o['calendardata']);
         }
     }
-    $result = (new Sabre\VObject\FreeBusyGenerator($start, $end, $objects, $utc))->getResult();
+    $result = (new Sabre\VObject\FreeBusyGenerator($start, $end, $objects, $calendars->zone($own)))->getResult();
+    FlashlightCalendars::dropEmptyTimes($result);
     $result->VFREEBUSY->add('ORGANIZER', 'mailto:' . $email);
     header('Content-Type: text/calendar; charset=utf-8');
     echo $result->serialize();
@@ -1663,6 +2727,24 @@ if (preg_match('#^/imip/([^/@]+@[^/]+)$#', $_SERVER['PATH_INFO'] ?? '', $m)) {
     @file_put_contents(__DIR__ . '/logs/imip.log', sprintf("%s %s letter from %s to %s: %s\n", date('Y-m-d H:i:s'),
         $method, substr(preg_replace('/[^\x20-\x7e]/', '?', trim($from[1] ?? '-')), 0, 100), $mailbox, $result),
         FILE_APPEND | LOCK_EX);
+    http_response_code(204);
+    exit;
+}
+
+// a user's answer to an invitation on its way out, from Postfix on the server itself (FlashlightLetters::sent)
+if (($_SERVER['PATH_INFO'] ?? '') === '/imip-sent') {
+    if (($_SERVER['SERVER_PORT'] ?? '') !== '8008' || ($_SERVER['REQUEST_METHOD'] ?? '') !== 'POST'
+        || !isset($cfg['imip_key']) || !hash_equals($cfg['imip_key'], (string) ($_SERVER['HTTP_X_FLASHLIGHT_KEY'] ?? ''))) {
+        http_response_code(403);
+        exit;
+    }
+    $sender = strtolower(trim((string) ($_SERVER['HTTP_X_FLASHLIGHT_SENDER'] ?? '')));
+    $result = (new FlashlightLetters($pdo, $calendars, $principals))->sent($sender,
+        (string) file_get_contents('php://input', false, null, 0, 10 * 1024 * 1024));
+    if ($result !== null) {
+        @file_put_contents(__DIR__ . '/logs/imip.log', sprintf("%s REPLY letter sent by %s: %s\n", date('Y-m-d H:i:s'),
+            substr(preg_replace('/[^\x20-\x7e]/', '?', $sender), 0, 100), $result), FILE_APPEND | LOCK_EX);
+    }
     http_response_code(204);
     exit;
 }
@@ -1721,14 +2803,20 @@ $server->addPlugin(new Sabre\CardDAV\Plugin());
 // meetings (RFC 6638): when the organizer saves a meeting, the server puts it in the calendars of the people of its
 // domain it invites (waiting for their answer), and their answers, changes and cancellations go back and forth by
 // themselves; people outside get the webmail's invitation letters
-$server->addPlugin(new FlashlightSchedule($names));
+$server->addPlugin(new FlashlightSchedule($names, $calendars));
 // people the server couldn't deliver to get a letter (FlashlightImip)
 FlashlightImip::$pdo = $pdo;
+FlashlightImip::$names = $names;
 $server->on('schedule', [FlashlightImip::class, 'schedule'], 120);
 // the organizer's changes in programs that don't keep up with the answers (FlashlightMeetings): after the sign-in
 // and the access check (10, 20), and before Sabre sends a change (100) or delivers an answer (100)
 $meetings = new FlashlightMeetings($pdo, $server, $names);
 $server->on('beforeMethod:PUT', [$meetings, 'before_put']);
+$server->on('beforeCreateFile', [$meetings, 'uid_conflict'], 50);
+$server->on('beforeMethod:DELETE', [$meetings, 'outlook_gone'], 40);
+$server->on('beforeMethod:PUT', [$meetings, 'outlook_gone'], 40);
+$server->on('beforeMethod:PUT', [$meetings, 'outlook_sent'], 45);
+$server->on('afterMethod:PUT', [$meetings, 'outlook_etag']);
 $server->on('calendarObjectChange', [$meetings, 'change'], 90);
 $server->on('schedule', [$meetings, 'answer_before'], 90);
 $server->on('schedule', [$meetings, 'answer_after'], 115);

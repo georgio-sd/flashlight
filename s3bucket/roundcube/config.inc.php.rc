@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: LicenseRef-PolyForm-Shield-1.0.0 (see LICENSE)
 /**
  * Flashlight overrides for Roundcube 1.7.
- * DON'T EDIT THIS FILE: base.sh rewrites it at every boot from the Flashlight release, so upgrades can
+ * DON'T EDIT THIS FILE: base.sh rewrites it at every install from the Flashlight release, so upgrades can
  * change it. Your own settings go to /mnt/mailserver/etc/roundcube/custom.inc.php, included at the end.
  * Only settings that differ from Roundcube's config/defaults.inc.php are listed here;
  * everything else keeps the upstream default. Values in curly braces are filled in by base.sh.

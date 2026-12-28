@@ -4,6 +4,277 @@
 All notable changes of Flashlight Mail Server. Each release has a tag (`v1.0`, ...) and a page under GitHub
 Releases with its templates. How to move a server to a newer release: [docs/UPGRADING.md](docs/UPGRADING.md).
 
+## [1.5] - 2026-12-27
+
+Important security fixes of the spam filter, calendars and contacts out of beta, much less time without mail when
+settings change, and upgrades and server replacements that survive far more. The data on EFS need no migration.
+
+| Program | 1.4 | 1.5 |
+|---|---|---|
+| AlmaLinux (server base image) | 10.3 | 10.3 |
+| Roundcube (webmail) | 1.7.7 | 1.7.7 |
+| Roundcube skin Larry | 03ccd35 | 03ccd35 |
+| PostfixAdmin | 4.0.7 | 4.0.7 |
+| phpMyAdmin | 5.2.3 | 5.2.3 |
+| Rspamd (spam filter) | 4.3.2 | **4.3.5** |
+| oletools (macro check in attachments) | 0.60.2 | 0.60.2 |
+| olefy (connects oletools to Rspamd) | 9c01c57 | 9c01c57 |
+| amazon-efs-utils (EFS client) | 4.0.1 | **4.0.2** |
+| Kolab calendar plugins (webmail calendar) | 3.6.1 | 3.6.1 |
+| SabreDAV (CalDAV/CardDAV server) | 4.7.1 | 4.7.1 |
+| libphonenumber (phone numbers) | 9.0.45 | **9.0.46** |
+
+### Upgrading from 1.4
+
+Follow [docs/UPGRADING.md](docs/UPGRADING.md). It has three steps, in this order, and none of them can be left out:
+
+1. maintenance mode: stage 2 with `x-maintenance.yaml`;
+2. stage 1 with `1-dns-preset.yaml`;
+3. stage 2 with `2-deployment.yaml`, back to service.
+
+No parameter needs to change: keep them all as they are.
+
+The data need no migration: the event log shows `UPGRADE data 1.4 -> 1.5` and `UPGRADE data now at 1.5`. If the
+install fails before the server is ready, the data go back to 1.4 by themselves (`data back at Flashlight 1.4`).
+
+From 1.1, 1.2 or 1.3, upgrade straight to 1.5 and keep the parameters; read the notes of the releases in between too.
+From 1.0, upgrade to 1.4 first: a new server of 1.5 refuses the data of 1.0.
+
+### Changed
+
+- Calendars and contacts are no longer beta. They were tested step by step, by scripts that work in the programs as
+  people do: the webmail, Outlook with CalDav Synchronizer, an iPhone and an Android phone (both virtual; on Android
+  DAVx⁵ and Google Calendar), and a Gmail user outside. The tests cover meetings and series, shared calendars and an
+  assistant's work, private events, busy times, groups, and the address book. The errors of the calendar they found are
+  fixed (see "Fixed"); what the programs themselves can't do is in the guide, docs/CALENDAR.md.
+- Mail storage statistics page: it explains that AWS counts every file in the Infrequent Access class as at
+  least 128 KB. When mail nobody opened for 30 days moves there, the storage size jumps (small messages count up to
+  128 KB each), while the storage costs less.
+- Webmail: its scripts, styles and images come straight from the web server, not through PHP. A page opens
+  faster the first time, and several users logging in at once no longer keep each other waiting.
+- Rspamd 4.3.5 (spam filter, with the fixes of 4.3.3 and 4.3.4): a small crafted 7z attachment can no longer stall
+  it, and a 7z archive can no longer hide a blocked file from the attachment check; a crafted From address
+  can no longer make the DMARC check look at another domain; attachments hidden by unusual MIME markup or encodings
+  are found and checked; other crafted messages can no longer crash or stall it, or run a script in its web interface
+  when they are learned there; SPF checks no longer fail for a while on some short DNS answers; fewer false
+  hidden-text marks on newsletters. A message that stalls the filter twice within an hour is refused for a
+  day with a temporary error (Rspamd's new protection).
+- AttachmentPolicy `Gmail` and `Strict`: mail with an archive whose list of files can't be read, crafted to hide it or
+  damaged, now goes to Junk, as mail with an encrypted archive does. Before, that only added a point.
+- Limits on outgoing mail: mail to colleagues (the sender's own mail domain) is counted apart, 200 messages an hour
+  and 1000 a day, so an invitation to a large meeting no longer stops at the 30th participant. Mail to the outside
+  keeps its 30 an hour and 300 a day. If you have limits of your own in `override.d/ratelimit.conf`, they stay as they
+  are, for all mail together; docs/INSTALL.md says how to get the separate ones.
+- amazon-efs-utils 4.0.2 (mounts the mail storage): the current release of the EFS client. Its fixes are for ways of
+  mounting that Flashlight doesn't use.
+- Macro check in attachments: two libraries of oletools are updated (pyparsing 3.3.4, msoffcrypto-tool 6.1.2). A crafted
+  PowerPoint file with false record sizes is rejected, and a fault of pyparsing 3.3.3 in reading macro code is gone.
+- libphonenumber 9.0.46 (the rules for phone numbers in the webmail's settings): new number ranges in Austria,
+  Brazil, Germany, Iran, Norway, Pakistan, Taiwan, Turkey and some smaller countries.
+- **Upgrades from 1.0 go through 1.4.** The new server refuses the data of 1.0, before it takes the running server's place:
+  update to 1.4 first, then to 1.5. From 1.1 and later, upgrade straight to 1.5.
+
+### Fixed
+
+- Postfix: files of your own in `/mnt/mailserver/etc/postfix/`, tables for `header_checks` or `transport_maps` for example,
+  were deleted at every install; only `main.local.cf` stayed. They stay now. Which table types to use: docs/INSTALL.md,
+  "Customizing the server".
+- Your own cron jobs that call one of Flashlight's scripts (`db-backup` at another time, for example) were deleted from the
+  crontab at every install.
+- Calendar: an answer to a meeting given on an Android phone (DAVx⁵) was lost without a word when another
+  attendee had answered since the phone's last sync: the phone showed the answer, then took it back. The server
+  now takes such an answer, and keeps the other attendees' answers.
+- Calendar: a meeting moved in the webmail (or with a new place, repetition or status) kept the number of its
+  first version (`SEQUENCE`), and so did the letters to people outside about the change; a cancellation letter
+  went with the number of the last update. Mail programs use the number to tell an update from an old letter. The
+  webmail now counts it up for both.
+- Calendar with Outlook (CalDav Synchronizer): an answer to a colleague's meeting was sometimes lost, and Outlook
+  could drop the other attendees from the user's copy of a meeting or undo its cancellation (seen then on the
+  user's phone or in the webmail). The server now takes only the attendee's own part from a program: the answer,
+  alarms, free/busy; the meeting itself stays as the organizer made it.
+- Calendar with Outlook (CalDav Synchronizer): a meeting Outlook kept twice (a second copy made from the
+  invitation letter) made the add-in fail at every sync with an error, until the copy was deleted by hand. The
+  server now takes the answer given in the second copy into the meeting, and the add-in removes the copy from
+  Outlook at the next sync. Events whose file name or UID is longer than 200 characters are taken too.
+- Calendar: deleting one occurrence of a repeating meeting set every attendee's answer for the whole series back
+  to "waiting". Now only a new time or repetition does.
+- Calendar: an answer for one occurrence of a repeating meeting, given on an Android phone (DAVx⁵) after another
+  attendee had answered for another occurrence, was refused and lost. The server now takes it.
+- Calendar with Outlook (CalDav Synchronizer): what the server kept of a meeting when Outlook saved it (the
+  organizer's part, such as a deleted occurrence) reached Outlook only with the next change on the server. It now
+  comes at the next sync. The setup in docs/CALENDAR.md adds "Conflict resolution: Outlook wins", so that an
+  answer given in Outlook while the meeting changed on the server isn't overwritten.
+- Calendar with Outlook (CalDav Synchronizer): an answer given in Outlook right after the invitation came, before
+  the add-in's next sync, never reached the organizer's meeting (Outlook's letter to a colleague wasn't taken). The
+  server now takes a colleague's answer letter into the meeting and into the attendees' copies.
+- Calendar with Outlook (CalDav Synchronizer): a meeting its organizer had deleted could come back from Outlook
+  when the user's copy was deleted on another device while Outlook changed it. The server no longer keeps it, and
+  the add-in removes it from Outlook at the next sync.
+- Calendar with Outlook (CalDav Synchronizer): answering one occurrence of a repeating meeting in Outlook showed
+  the organizer "tentative" for the whole series, which Outlook sets by itself. The series now stays waiting for
+  an answer until one is given for it.
+- Calendar with Outlook (CalDav Synchronizer): in a meeting organized in Outlook, Outlook never showed the answers
+  given on phones (iPhone, Android): it shows only the answers that come by letter, and phones answer through the
+  server. The server now also sends the organizer a phone's answer as a letter.
+- Calendar with Outlook (CalDav Synchronizer): when Outlook took an answer letter for a meeting it organized, it
+  saved the meeting with the phones' answers as "waiting", and the server set them back in every copy, on the
+  phones too; a phone that answered at that moment lost its answer. The server now keeps the answers it has, and
+  such a save changes the attendees' copies only in the answers.
+- Calendar: an event written without a time zone (some programs and imported files do that) showed at the wrong
+  time in the webmail, by the user's distance from UTC (9:00 as 4:00 in New York), and saving it there moved it on
+  every device. The webmail now shows it at its own time, as phones and Outlook do.
+- Calendar: an all-day event made its owner busy for colleagues at the wrong hours, by the distance from UTC (in
+  New York from 7 PM the evening before to 7 PM), and so did an event written without a time zone. The busy times
+  now follow the server's time zone (TimeZone), in the webmail and in the availability phones and mail programs ask
+  for.
+- Calendar: in a calendar shared with the right to change it, the webmail offered **Edit** and **Delete** for the
+  owner's private events (shown as "Busy"), then failed to save. Such an event can only be looked at now.
+- Calendar with Outlook (CalDav Synchronizer): when an assistant moved a manager's meeting in Outlook, the manager
+  appeared among the participants of their own meeting, waiting for an answer.
+- Calendar: moving or deleting "this and all later" occurrences of a repeating meeting, or ending it earlier, set the
+  answers for the unchanged ones back to "waiting" too. Now they stay.
+- Calendar: a deleted occurrence of a repeating event came back when the whole series was moved to another time in the
+  webmail or on an Android phone, on most devices. It stays deleted now. (An iPhone and Outlook drop such exceptions
+  themselves when they move a series.)
+- Calendar: when "this and all later" occurrences were changed in the webmail, in a series with deleted or moved ones,
+  deleted ones came back, moved ones could show twice, and the series got one more at its end.
+- Calendar: a group of the company ("Colleagues") the user had once written to was suggested as a person in
+  **Participants**, before the group itself. Chosen so, it wasn't turned into its members, and the meeting didn't come
+  into their calendars. Now the group is suggested.
+- Calendar: the letter to someone outside about a meeting made on an iPhone came from a bare address. It now carries
+  the person's name from PostfixAdmin.
+- Calendar with Outlook (CalDav Synchronizer): when a meeting saved by Outlook was moved, cancelled or answered on a
+  phone, people outside didn't learn of it. The server now sends them the letter.
+- Calendar with Outlook (CalDav Synchronizer): when a meeting made in the webmail, or changed on an Android phone, was
+  then changed in Outlook, people outside got Outlook's letter and then a false cancellation from the server. And a
+  reminder added on an Android phone sent them the invitation once more. Neither happens now.
+- Calendar with Outlook (CalDav Synchronizer): when someone outside moved a meeting whose invitation Outlook had saved
+  from the letter, it showed twice in the webmail and on phones, at the old time and at the new one, and its
+  cancellation wasn't taken. The change now goes into the same meeting.
+- Calendar with Outlook (CalDav Synchronizer): an invitation from someone outside, answered in Outlook right after it
+  came, before the add-in's next sync, stayed unanswered on the user's phone and in the webmail (the organizer got the
+  answer). The mail server now hands a user's own answer to the calendar too. If you set `transport_maps` in your
+  `main.local.cf`, see docs/INSTALL.md, "Customizing the server".
+- Calendar guide (docs/CALENDAR.md): what an assistant can do in each program, how to add a shared calendar on
+  Android and in Outlook, and what to do when someone outside doesn't see a meeting (their spam folder).
+- Upgrade backups: the nightly cleaning of database dumps deleted the dumps in them after 28 days, not 90 (since 1.3).
+- Failed upgrades: the backup is checked before the data are brought back from it. If a file of it is missing or
+  damaged, nothing is changed, and the event log says which one. Before, the databases whose dumps were missing were
+  dropped from the server (their copies stayed in `failed/`). What to do then: docs/UPGRADING.md, "If the upgrade
+  backup isn't whole".
+- Failed upgrades: while a release was changing the data, and when bringing them back failed, the data still counted
+  as the old release's, so the previous server could start working on half-changed data. They now count as the new
+  release's from the start of the upgrade. If that can't be recorded, the install stops before it changes anything.
+- An upgrade cut off halfway (a Spot interruption, for example) and followed by an install of the next release was
+  forgotten, and the new release was built on half-upgraded data. The data now go back to the backup first, whatever
+  release was being installed. If the data were used by an older server since, the install stops and asks: see
+  docs/UPGRADING.md, "If an old upgrade was left open".
+- Upgrades: if the end of an upgrade couldn't be written to the EFS, nobody learned of it, and the next install brought
+  back the data from before the upgrade. The server now tries for half a minute, then writes a `FAILED` line and sends
+  an email with the command that closes the upgrade; the nightly backup tries it too.
+- Failed upgrades: when bringing the data back failed twice (a dump that MariaDB refused, for example), every further
+  try failed too, even with the cause gone, also `upgrade-data rollback` by hand. And after the second try the
+  webmail had no `temp` and `logs` folders, so the next install stopped.
+- Failed upgrades: the spam filter's own data (its web interface settings, statistics and the whitelist of partner
+  domains) are in the upgrade backup too, and go back with the rest.
+- Failed upgrades: the databases as the failed install left them are kept in the backup's `failed/` before the old
+  ones are restored. How long bringing the data back took is in the event log and in `HISTORY`.
+- Failed upgrades: an install that failed early, on data another install had left half-upgraded, restored the
+  databases to its own disk instead of the EFS and reported success. It now leaves the upgrade open for the next
+  install. The same goes for an instance that doesn't have the EFS. The event log says why and what to do.
+- Web application updates: when an update failed and the old database couldn't be loaded back, the event log still said
+  that the old version was restored. It now says what is missing and where it is.
+- Backups: if the server went in the middle of writing one (a Spot interruption, for example), the cut-off file looked
+  like a good one: a nightly database dump, or the archive of a web application's old version, whose unpacked folder was
+  then deleted. Files are now written aside and get their name only when they are whole.
+- Upgrade backups older than 90 days were deleted only at the next upgrade. The nightly backup now does it, except for
+  the backup of an upgrade that isn't finished.
+- New server: if the instance metadata of AWS didn't answer in the first moments after the reboot, a good install was
+  not reported to CloudFormation, which then rolled the stack update back. The server now waits for it.
+- New server: a good install counted as failed when a service needed more than 2 minutes to start after the reboot
+  (the antivirus and the spam filter on a small instance, for example), and an update was rolled back. The server now
+  waits up to 6 minutes.
+- Stack updates: when the signal that the new server works got lost on its way to CloudFormation, the stack rolled back
+  and deleted the good server, with no trace in the event log. The signal is now repeated, and if it doesn't get
+  through, there is a `WARN` line and an email.
+- After a failed stack update the previous server wrote `RESUME`, "the Elastic IP is back", even when the address or a
+  service wasn't. It now goes on trying until everything is back, also after a restart, starts the missing services
+  again every minute, and sends an email after 6 minutes.
+- After a failed stack update the previous server went back into service without looking whether an upgrade of the data
+  was still open: on data changed in part, or in a way that let the next install bring back old data over the new. It
+  now closes its own upgrade, and if the data need a new install, it asks for one and sends an email. If the data
+  belong to a newer release, you get an email too.
+- After a failed stack update that changed settings, the previous server came back without some of its own: answers to
+  meetings from people outside no longer reached the calendar, Flashlight's cron jobs were those of the failed server
+  (no weekly price check after a failed change from Spot to On-Demand), and the virus scanner's signatures were gone
+  after a failed switching-off of the antivirus.
+- Stack updates: when the previous server didn't stop its services in time, because it had lost its connection to the mail
+  storage for example, the new one could start on the databases while the old one still used them. It now ends the update
+  before it touches the databases, and says which server it is and what to do: docs/UPGRADING.md, "If the previous server
+  didn't stop".
+- After a long break of the connection to the mail storage (EFS), MariaDB's log could fill the server's disk. When MariaDB
+  starts, a log over 500 MB is now cut to its last megabyte. MariaDB itself can hang after such a break: docs/INSTALL.md,
+  "Troubleshooting", has the command that helps.
+- Mail programs got no answer from the server for up to a minute and a half at random moments, a few times a day at most: when
+  the connection to the mail storage (EFS) broke for a moment, Postfix waited for a lock there. Its locks are on the
+  server itself now.
+- After a new server took the public address, it sometimes waited a minute for a lost connection to AWS, and mail was down
+  that much longer.
+- New server: when Amazon Route 53 didn't answer or refused while a replacement checked the DNS records of your domains, its
+  install failed, and mail stayed down until another one worked. The install now goes on, as the records are there from
+  before; you get an email with the command that checks them later. One domain with a problem no longer keeps the others
+  from their records.
+- Stack updates: a previous server that was just coming back could take the public address from the new one, or stop its
+  install. The new server now takes the address again before `READY`.
+- New server: `READY` is no longer written, and a stack update no longer ends well, when another instance has just
+  taken the mail storage over.
+- Stack updates: when the install of the new server hung, CloudFormation deleted it after 30 minutes, before the
+  install's own limit (60 minutes) could stop it, and an upgrade of the data stayed half done. The install is now
+  stopped after 30 minutes, brings the data back and reports the failure. CloudFormation waits up to 100 minutes, only
+  for a server that is gone without a word: a good or a failed install ends the wait at once, as before. An update also
+  has the time now when AWS takes the new Spot instance back in the middle of it.
+- New server: the first steps of the install (the update of the operating system, the AWS CLI, the downloads) had no
+  time limit. When one of them hung after a replacement, mail was down with no further try and no email. They have limits
+  now, and slow package mirrors are left for faster ones. If the update of the operating system fails, the event log
+  has a `WARN` line.
+- New server: a server that lost the mail storage to another one at the very end of its install, while your
+  `user-script.sh` ran, went on with it, rebooted and started its services on the other server's data for a moment. It
+  now stops at once and stays idle. A server that stays up for diagnosis after three failed installs also lets go of
+  the mail storage: its database kept running there, so the install of the next server could fail.
+- Your own install script (`user-script.sh`) ran also after a failed install, on a half-made server, before the data
+  went back, and even when another server had taken the mail storage over. And if it hung, the install never ended: no
+  email, no further try. It now runs only after a good install and is stopped after 10 minutes. If yours takes
+  longer, move the long part to a cron job.
+- New server: when the installer couldn't be downloaded from the config bucket, a stack update waited for its whole
+  timeout. It now fails at once, also without AlertEmail, and the server in service isn't touched. The email says why. The
+  same goes for a stage 2 that is updated to 1.5 before stage 1.
+- New server: the EC2 console's system log ("Get system log") shows each step of the install and, if it fails, the reason,
+  without SSH.
+- Stack updates while the server is in service (a change of settings): mail is down for one and a half to two minutes
+  instead of 4 to 5 minutes. The new server installs all packages and gets all files while the old one still works. If
+  one of them fails or hangs, the update fails and mail wasn't down at all. Before it uses the databases, the new server
+  makes sure that the old one has closed them.
+- Antivirus: an install failed when the servers of the virus signatures didn't answer, although the mail storage had the
+  signatures of the last hours. The server now starts with those and updates them once it runs. When the antivirus is
+  switched on for the first time, the signatures are downloaded before the new server takes over.
+- New server: MariaDB gets several tries to start, for example while the mail storage still keeps the locks of a
+  server that was gone without a shutdown. If it doesn't start, the event log says why.
+- New server: the installer's files come from the config bucket in one download instead of about 60, which saves most of a
+  minute.
+- New server: a file of the installer that is missing in the config bucket, or can't be read, is named in the event log or
+  the email (before: `base.sh exit 127 at command ''`), in the first minute of the install.
+- Your own install script: when it couldn't be downloaded, the server was installed without it and nobody learned of it.
+  The event log has a `USER` line now. A file with a longer name (`user-script.sh.old`) no longer counts as the script.
+- New server: if the install script itself broke off (killed because the memory was full, for example), nobody reported it,
+  and an upgrade of the data stayed half done. The data now go back and the failure is reported like any other.
+- New server: when AWS replaced the server while a stack update was running or rolling back (a Spot interruption, for
+  example) and the install failed, there was no second try and no alert email. Now there are both, and the server
+  reports nothing to the stack update, which waits for another one.
+- New server: when an install failed and the Auto Scaling group didn't take the request for another try, no try
+  followed, and the server stayed down. The instance now shuts down, and the group starts a new one.
+- Upgrades: a database of your own with a space in its name stopped every upgrade, and a MariaDB user with one kept a
+  failed upgrade from being undone.
+
 ## [1.4] - 2026-12-17
 
 Calendars and contacts (BETA) in the webmail and for phones and computers, mail programs that set themselves up

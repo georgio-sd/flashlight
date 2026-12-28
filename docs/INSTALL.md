@@ -67,8 +67,8 @@ mail to other domains will be relayed only for our own users after they log in; 
 mail it receives from one outside server to another.
 
 Sending will be limited and protected: users will have to log in (ports 587 and 465, TLS only) and will be
-able to send only as their own addresses, at most 30 messages an hour, 300 a day and 20 recipients per
-message; a mailbox over the limits will be reported to the administrator as possibly compromised. All
+able to send only as their own addresses, at most 30 messages an hour and 300 a day to other domains, and 20
+recipients per message; a mailbox over the limits will be reported to the administrator as possibly compromised. All
 outgoing mail will be signed with DKIM, our domains will publish SPF (-all) and DMARC (p=reject) records, and
 a spam filter (Rspamd) will check incoming and outgoing mail. We will set the reverse DNS of the server's
 Elastic IP ourselves, to mail.[MAIN DOMAIN], the name the server uses in SMTP and which resolves back to the
@@ -134,8 +134,8 @@ resources and costs are easy to tell apart:
 |---|---|---|
 | DnsPreset | | The name of your stage 1 stack (`example-com` in the example above) |
 | AdminEmail | | Your e-mail address. It becomes the PostfixAdmin login and receives the mail to `postmaster@` and `abuse@` of your domains, and, with Antispam, a warning about a mailbox that may have been taken over (one that hits the sending limits or sends spam). It is also the contact address of the Let's Encrypt certificate, though Let's Encrypt rarely writes any more. Use an address outside the new server, so this mail reaches you when the server has problems |
-| AlertEmail | empty | Optional, but recommended if you want to react quickly when the server breaks. Up to 3 addresses, separated by commas without spaces (`me@example.org,team@example.net`). They get an email when the server is down and can't recover by itself: the install on a new instance failed, or AWS can't start an instance at all. Each address is confirmed once, with the link in an email from AWS Notifications. Use addresses on another mail service, never on this server. See [Alert emails](#alert-emails) |
-| TimeZone | America/Chicago | The server's time zone ([list](https://www.php.net/manual/en/timezones.php)). Choose the one where most of your users live: the server does its maintenance at night by this clock, and its planned restarts, which leave mail down for 5 to 10 minutes, happen early on Sunday morning (the weekly Spot price check and the scheduled rebuild). Its logs show times in this zone too |
+| AlertEmail | empty | Optional, but recommended if you want to react quickly when the server breaks. Up to 3 addresses, separated by commas without spaces (`me@example.org,team@example.net`). They get an email when a new server can't take over: its install failed, or AWS can't start an instance at all. A service that hangs on a running server sends no email. Each address is confirmed once, with the link in an email from AWS Notifications. Use addresses on another mail service, never on this server. See [Alert emails](#alert-emails) |
+| TimeZone | America/Chicago | The server's time zone ([list](https://www.php.net/manual/en/timezones.php)). Choose the one where most of your users live: the server does its maintenance at night by this clock, and its planned restarts, which leave mail down for 6 to 10 minutes, happen early on Sunday morning (the weekly Spot price check and the scheduled rebuild). Its logs show times in this zone too, and an all-day event makes a person busy for colleagues by this clock |
 | CertificateMode | production | `production`: a trusted Let's Encrypt certificate. `staging`: an untrusted test certificate, for test installs; Let's Encrypt allows only a few production certificates for the same names per week. A test install can be switched to production later with a stack update |
 | KeyName | | Your EC2 key pair |
 
@@ -146,7 +146,7 @@ resources and costs are easy to tell apart:
 | Fail2ban | ENABLED | Bans IP addresses for a while after repeated failed logins (SSH, mail, webmail). If several people connect from one internet address (an office behind one router), one wrong password can get the whole office banned: add that address to fail2ban's exceptions, see [fail2ban](#fail2ban). With DISABLED, Dovecot's own slow-down after failed logins stays on instead |
 | Antispam | ENABLED | The spam filter (Rspamd). Spam goes to the Junk folder, obvious spam is refused. Also turns on the limits for outgoing mail and the warnings about compromised mailboxes |
 | SpamhausDQSKey | empty | Your Spamhaus DQS key (hidden in the console). With it, the spam filter checks each message's sending server, domains and links against the Spamhaus blocklists, the most widely used lists of known spam sources. Spamhaus answers servers in AWS only with a key; without one these checks are skipped. Needs Antispam |
-| AttachmentPolicy | Score | Attachments of risky file types. `Score`: they only add to the spam score. `Gmail`: mail with a file type Gmail blocks (exe, js, bat, iso, lnk...) is refused, also inside archives; encrypted archives go to Junk. `Strict`: Gmail plus more Windows file types from Outlook's blocked list (reg, url, inf, vhdx, PowerShell...) |
+| AttachmentPolicy | Score | Attachments of risky file types. `Score`: they only add to the spam score. `Gmail`: mail with a file type Gmail blocks (exe, js, bat, iso, lnk...) is refused, also inside archives; archives that can't be checked, as they are encrypted or damaged, go to Junk. `Strict`: Gmail plus more Windows file types from Outlook's blocked list (reg, url, inf, vhdx, PowerShell...) |
 | Antivirus | DISABLED | Virus scanning (ClamAV): mail with a virus is refused. Needs Antispam and a medium or larger instance type (4 GB of memory or more): the virus scanner needs about 1 GB of memory on top of what the other services use |
 
 ### Network
@@ -166,8 +166,8 @@ Don't change the network settings after the install.
 |---|---|---|
 | InstanceType | t3.small | Main instance type: t3.small, t3.medium, t3.xlarge, c7i.large, c7i.xlarge, m7i.large or m7i.xlarge. t3.small (2 GB) is enough for a small company with the spam filter; t3.medium (4 GB) or larger for the antivirus. See [Choosing the instance type](#choosing-the-instance-type) |
 | InstanceType2 | t3a.small | The pair of InstanceType, of the same size and memory: t3a for t3, c6a for c7i, m6a for m7i (t3.medium with t3a.medium; the template checks it). With Spot it gives the Auto Scaling group more capacity pools to choose from: a single type is sometimes unavailable on Spot for a while. With On-Demand the server runs on InstanceType, and on this one only when AWS has no capacity of the first. `None`: only InstanceType; when AWS has no capacity of it, the server waits without an instance until capacity returns |
-| InstanceLifecycle | On-Demand | `On-Demand`: the regular price, and the instance is never taken back. `Spot` costs much less, if you accept a short break in mail now and then: AWS may take the instance back when it needs the capacity, with a two-minute notice. The server watches for that notice: it stops its services cleanly and asks for a new instance, which installs itself and continues with the same mail storage (EFS). Mail is down for about 5 to 10 minutes; other mail servers deliver what they couldn't meanwhile, and no mail or data are lost. A weekly price check also moves the server to a cheaper Spot pool when its own has become expensive |
-| RebuildAfterDays | 30 | The server is rebuilt from scratch on current packages once it is this old, on the next Saturday-to-Sunday night at 03:15 (about 4 minutes without mail). This is how it gets security fixes and updates: the operating system, and the programs installed from its repositories (Postfix, Dovecot, Rspamd, ClamAV and others). The web applications (Roundcube, PostfixAdmin, phpMyAdmin) come with the Flashlight release and are updated by [upgrades](UPGRADING.md). Every new server starts from Flashlight's base image (its AlmaLinux version is in the [CHANGELOG](../CHANGELOG.md) of each release) and updates it to the current packages at the install. 0 turns it off |
+| InstanceLifecycle | On-Demand | `On-Demand`: the regular price, and the instance is never taken back. `Spot` costs much less, if you accept a short break in mail now and then: AWS may take the instance back when it needs the capacity, with a two-minute notice. The server watches for that notice: it stops its services cleanly and asks for a new instance, which installs itself and continues with the same mail storage (EFS). Mail is down for about 6 to 10 minutes; other mail servers deliver what they couldn't meanwhile, and no mail or data are lost. A weekly price check also moves the server to a cheaper Spot pool when its own has become expensive |
+| RebuildAfterDays | 30 | The server is rebuilt from scratch on current packages once it is this old, on the next Saturday-to-Sunday night at 03:15 (6 to 10 minutes without mail). This is how it gets security fixes and updates: the operating system, and the programs installed from its repositories (Postfix, Dovecot, Rspamd, ClamAV and others). The web applications (Roundcube, PostfixAdmin, phpMyAdmin) come with the Flashlight release and are updated by [upgrades](UPGRADING.md). Every new server starts from Flashlight's base image (its AlmaLinux version is in the [CHANGELOG](../CHANGELOG.md) of each release) and updates it to the current packages at the install. 0 turns it off |
 | DiskVolumeSize | 10 | The server's disk in GiB: the system plus a swap file for short memory peaks, sized automatically (half the memory, at most 4 GB). 10 for types with 2-4 GB of memory, at least 12 for 8 GB and more |
 
 **Lower prices without Spot.** A 1- or 3-year Reserved Instance or Savings Plan, bought in the AWS console,
@@ -193,8 +193,9 @@ CloudFormation creates the network and the storage, then the server. The server 
 installs and configures everything, gets its certificate, and reboots. When its services are up, it reports
 to CloudFormation and the stack becomes **CREATE_COMPLETE**, usually 10 to 15 minutes after you started.
 
-If the installation fails, the stack rolls back within a few minutes. The install log is then in the config
-bucket, in `install-logs/` (see [Troubleshooting](#troubleshooting)).
+If the installation fails, the stack rolls back, usually within a quarter of an hour of its start. Each
+step of the install has a time limit, 30 minutes for the longest one, so if one hangs, it can take up to an hour. The
+install log is then in the config bucket, in `install-logs/` (see [Troubleshooting](#troubleshooting)).
 
 With AlertEmail, each address gets an email from **AWS Notifications** ("Subscription Confirmation") a minute
 after the stack starts. Click its link within 48 hours; look in the spam folder if it isn't there.
@@ -212,14 +213,31 @@ after a failure, and the new instance installs itself. With AlertEmail you get a
 
 | Email | When |
 |---|---|
-| server install failed on a new instance, retrying | The install on a new instance failed; another one tries in 5 minutes |
-| server is DOWN, install failed 3 times | Three installs in a row failed; no more attempts. The last instance stays up so you can look at it |
+| server install failed on a new instance, retrying | The install on a new instance failed; another one tries in 5 minutes (while a stack update runs, 5 minutes after its end) |
+| server is DOWN, install failed 3 times | Three installs in a row failed; no more attempts. The last instance stays up so you can look at it. Once the cause is fixed, terminate it (its Auto Scaling group starts a new one) or update the stack |
+| server install failed, no retry | The install on a new instance failed, and the stack's status can't be read or its last operation broke off, so no other attempt is made. The server may be down: terminate the instance (its Auto Scaling group starts a new one), or repair the stack first |
 | server is up again | An install worked after failed ones |
-| the install can't start on a new instance | The new instance can't even begin the install (the AWS CLI or the config bucket isn't available). It repeats about every 35 minutes until an install works. No "up again" email follows here: the instance can't record the failure anywhere, so when these emails stop, check that mail works |
+| the stack update didn't learn that the new server works | The new server is ready, but AWS CloudFormation didn't take its signal, and rolls the update back. Run the same update again |
+| one command is needed on the server | The new server works, but the end of the data's upgrade couldn't be recorded. Run the command in the email soon: otherwise the next install brings back the data from before the upgrade |
+| check the server's public address | The new server works, but taking the public address once more, to be sure, failed. The email says how to check it |
+| server is DOWN, its data belong to a newer release | A stack update to a newer release failed, and the data couldn't be brought back, so the previous server can't use them. See [UPGRADING](UPGRADING.md#if-the-upgrade-fails) |
+| server is down, installing it on a new instance | A newer server was gone before it was finished, and left the data in a state only a new install can put right. The previous server asked for one; nothing to do unless its install fails |
+| server is down, the state of its data can't be read | After a failed stack update the previous server would take over again, but can't read which release the data belong to. It looks again every minute; "server is up again" follows when it worked |
+| the previous server can't take over again | After a failed stack update the previous server is taking over again, but its services or the public address aren't back after 6 minutes. It goes on trying; "server is up again" follows when it worked |
+| the DNS records weren't checked | The install of the new server went on, but Amazon Route 53 didn't answer when it checked the SPF, DKIM and DMARC records of your domains, or refused. Records that were there stay as they are. Run the command in the email, soon if you have just added a domain: other servers may refuse its mail until its records are there |
+| the new server couldn't be checked | The instance metadata of AWS didn't answer for 3 minutes after the reboot. The email has the command that makes the check later |
+| the install can't start on a new instance | The new instance can't even begin the install; the email says why (the AWS CLI or the config bucket isn't available, or stage 2 was updated to a new release before stage 1). It repeats about every 35 minutes until an install works; a stack create or update fails at once instead. No "up again" email follows here: the instance can't record the failure anywhere, so when these emails stop, check that mail works |
 | ALARM: "...-no-mail-server-instance" | For 15 minutes AWS couldn't start any instance: no free capacity of the instance types. AWS keeps trying; for a server sooner, update the stack with On-Demand or a second instance type |
 | OK: "...-no-mail-server-instance" | An instance runs again (the install itself is reported by the emails above). One OK email also comes right after the alarm is made: when you first set AlertEmail on a running server and when you switch maintenance off. It only shows the emails arrive |
 
-A failed stack create or update sends no email: the stack rolls back, and you see it in the console.
+A failed stack create or update sends no email: the stack rolls back, and you see it in the console. Only the
+emails about a server that works but needs your help, or a previous server that can't take over again, come during a
+stack operation too.
+
+**What sends no email:** a server that runs, but whose mail doesn't work. AWS checks only that the instance runs. Let a
+monitoring service outside check it every few minutes: ports 25 and 587 (the answer starts with `220`) and 993. A check
+that also signs in to a mailbox sees more: a port can answer while the database behind it doesn't work. What to do
+then: [Troubleshooting](#troubleshooting).
 
 - **Use outside addresses.** When the server is down, it can't receive mail, so an address on one of its own
   domains would never get the alert. AdminEmail stays as it is; AlertEmail can be the same outside address or
@@ -481,7 +499,7 @@ Also worth knowing:
 - **Junk** in the toolbar above a message (**Not junk** in the Junk folder) moves it and teaches the spam
   filter, when it is on; see [The spam filter](#the-spam-filter);
 - **Larry**, an older and more compact look: Settings → **Preferences** → **User Interface** → **Interface skin**;
-- **Calendar** and **Contacts** (BETA): meetings with colleagues and people outside, calendars shown to
+- **Calendar** and **Contacts**: meetings with colleagues and people outside, calendars shown to
   colleagues, colleagues' busy times, and the "Colleagues" address book of everyone in the domain, with the phone
   numbers people add themselves, also on phones and computers. The guide for users:
   [Calendars and contacts](CALENDAR.md).
@@ -573,8 +591,27 @@ and spam folders of both kinds after 30 days and learns from both, but a program
 
 Most stage 2 parameters can be changed with a stack update (**Use current template**): the instance type,
 Spot or On-Demand, the spam filter, the antivirus and the others. The update replaces the server with a new
-one that has the same data; mail is down for a few minutes. If the new server fails to install, the stack rolls
-back and the old one goes on working.
+one that has the same data; mail is down for one and a half to two minutes, a little longer with the antivirus. The old
+server works until the new one has all its packages and files. If the new one fails to install, the stack rolls back and
+the old one goes on working, without any break if the new one hadn't taken over yet. In one case it needs your help:
+[If the previous server didn't stop](UPGRADING.md#if-the-previous-server-didnt-stop).
+
+### Replacing the server now
+
+The server is rebuilt on schedule (RebuildAfterDays). To do it at once, for an urgent security fix for example, run on
+the server:
+
+```
+sudo /mnt/mailserver/automation/replace-instance "security fix"
+```
+
+The text goes to the event log. Mail is down for 6 to 10 minutes, the data stay.
+
+If the command hangs for more than 5 minutes, a service doesn't stop. Log in a second time and run
+`sudo pkill -9 mariadbd`: the command then goes on, and no data are lost. If that doesn't help, or you can't log in,
+terminate the instance in the EC2 console: its Auto Scaling group starts a new one.
+
+A stack update that changes nothing doesn't replace the server.
 
 ### What can't be changed after the install
 
@@ -642,6 +679,11 @@ the state of that morning; a new server shows it from its first night on.
 - **File overhead**: EFS stores every file in 4 KB blocks and adds metadata for each file and folder. Each
   message is a file, so a message of 1 KB takes over 4 KB. With ordinary mail (tens of KB per message) this adds
   about 5 to 10% to the mail; with many small messages (notifications, short replies) far more.
+- **Infrequent Access minimum**: AWS counts every file in Infrequent Access as at least 128 KB. When mail nobody
+  opened moves there (MailStorageLifecyclePolicy, 30 days by default), the storage grows by up to 128 KB per
+  message in the statistics, at once: a mailbox of 5,000 small messages can count over 600 MB instead of 100 MB.
+  It still costs less than in Standard: Infrequent Access is about a twelfth of the Standard price per GB, small
+  file rounding included.
 
 The first two stay the same as the mail grows, so their share shrinks: on a server with tens of GB of mail they
 are a few percent.
@@ -672,6 +714,14 @@ upgrades and replacements keep it as it is.
 | Rspamd (spam filter) | files in `/mnt/mailserver/etc/rspamd/override.d/` (see the README there) |
 | Refusing Junk to addresses that forward outside | `/mnt/mailserver/etc/rspamd/forwarding.conf` (see [The spam filter](#the-spam-filter)) |
 | Webmail's network access | `/mnt/mailserver/etc/nftables/webmail.nft` (see the example below) |
+
+Your own lookup tables for Postfix (for `header_checks`, for example) go next to `main.local.cf`, into
+`/mnt/mailserver/etc/postfix/`, and stay there. Use the types `regexp:` or `texthash:`, which are plain text files: the
+databases of `lmdb:` may not be on a network file system. After changing one, run `sudo systemctl reload postfix`.
+
+In Postfix, a setting of yours replaces Flashlight's as a whole. If you set `transport_maps`, for a mail relay for
+example, keep Flashlight's part in it: `inline:{answers@calendar.invalid=flashlight-calendar:}`. It marks the answers
+to invitations that users give in Outlook in their own calendar. Without it only that stops working; mail doesn't.
 
 OpenDKIM has no settings file of its own. In Rspamd, a file of yours replaces the whole section of that name,
 Flashlight's settings included, so start from a copy of Flashlight's in `/etc/rspamd/local.d/`.
@@ -822,8 +872,10 @@ The function returns an empty string for a good password, or the message the for
    ```
 
 **Your own install script.** For changes that aren't settings (extra packages, for example), upload your own
-`user-script.sh` to the config bucket: every new server runs it once after the install. The template with
-instructions is `s3bucket/system/user-script.sh` in the repository.
+`user-script.sh` to the config bucket: every new server runs it once after a good install. It has 10 minutes, then it
+is stopped and the server goes on without the rest of it; put longer work in a cron job. If it fails or is stopped,
+the event log has a `USER` line. The template with instructions is `s3bucket/system/user-script.sh` in the
+repository.
 
 ### fail2ban
 
@@ -926,13 +978,21 @@ spam in bulk before you notice:
 
 | Limit | Default | Over the limit |
 |---|---|---|
-| Messages per user, hourly | 30 in a row, then 30 an hour | The message is refused for now ("try again later") |
-| Messages per user, daily | 300 in a row, then 300 a day | The same |
+| Messages per user to the outside, hourly | 30 in a row, then 30 an hour | The message is refused for now ("try again later") |
+| Messages per user to the outside, daily | 300 in a row, then 300 a day | The same |
+| Messages per user to colleagues, hourly | 200 in a row, then 200 an hour | The same |
+| Messages per user to colleagues, daily | 1000 in a row, then 1000 a day | The same |
 | Recipients of one message | 20 | The extra recipients are refused |
 
 Each limit is an allowance that refills at a steady pace: a user who hasn't sent anything for a while can send
-30 messages in a row, and after that one more every two minutes (30 an hour). So the most a mailbox can send is
-about 60 messages in its first hour and 600 in its first day, then 30 an hour and 300 a day.
+30 messages in a row, and after that one more every two minutes (30 an hour). So the most a mailbox can send to the
+outside is about 60 messages in its first hour and 600 in its first day, then 30 an hour and 300 a day.
+
+**Mail to colleagues is counted apart,** with larger limits: a message whose recipients are all in the sender's own
+mail domain. It doesn't use up the allowance for the outside, nor the other way round. A message with even one
+recipient elsewhere counts as mail to the outside, also when that is another domain of the same server. The webmail
+sends the invitations to a meeting as a letter to each participant, so a meeting with 40 colleagues is 40 messages to
+colleagues.
 
 A user also can send only as their own address or as an alias that delivers to their mailbox.
 
@@ -951,21 +1011,37 @@ sudo cp /etc/rspamd/local.d/ratelimit.conf /mnt/mailserver/etc/rspamd/override.d
 sudo nano /mnt/mailserver/etc/rspamd/override.d/ratelimit.conf
 ```
 
-Change the numbers in both places of a line: `burst` is how many messages can go at once, `rate` how fast
-the allowance comes back. For 60 an hour and 600 a day:
+The file has four limits: `user_hour` and `user_day` for mail to the outside, `inside_hour` and `inside_day` for mail
+to colleagues. Change the numbers in both places of a line: `burst` is how many messages can go at once, `rate` how
+fast the allowance comes back. For 60 an hour and 600 a day to the outside, and 500 an hour and 2000 a day to
+colleagues:
 
 ```
 rates {
+  # to people outside the user's mail domain
   user_hour {
-    selector = "user.lower";
+    selector = "user_outside";
     bucket = { burst = 60; rate = "60 / 1h"; skip_recipients = true; }
   }
   user_day {
-    selector = "user.lower";
+    selector = "user_outside";
     bucket = { burst = 600; rate = "600 / 1d"; skip_recipients = true; }
+  }
+  # to colleagues only (the user's own mail domain)
+  inside_hour {
+    selector = "user_inside";
+    bucket = { burst = 500; rate = "500 / 1h"; skip_recipients = true; }
+  }
+  inside_day {
+    selector = "user_inside";
+    bucket = { burst = 2000; rate = "2000 / 1d"; skip_recipients = true; }
   }
 }
 ```
+
+Keep all four: the file replaces Flashlight's, so a limit you leave out is no limit at all. A file of your own from
+before Flashlight 1.5, with `selector = "user.lower"`, keeps working: it counts all mail together. For the separate
+limits, start again from a copy.
 
 Then check and apply it:
 
@@ -1004,6 +1080,14 @@ sudo aws s3 cp s3://<config bucket>/upload/some-file /root/                     
 `/root/` is on the server's own disk, lost when the server is replaced; a file that must stay goes to the mail
 storage, for example `/mnt/mailserver/root/`.
 
+### Restoring from a backup
+
+This guide describes how to restore a deleted mailbox ([above](#mailboxes)), and
+[UPGRADING](UPGRADING.md#if-the-upgrade-fails) what becomes of the data of a failed upgrade. Not described yet: single
+messages or the whole mail storage from AWS Backup, and a database from a nightly dump. AWS Backup restores to the same
+EFS or to a new one, but the stack can't be pointed to another EFS: the files have to be copied into its own. Try it on
+a test server before you need it.
+
 ### Your own SPF, DKIM and DMARC records
 
 Flashlight writes `v=spf1 ip4:<server address> -all`, a DKIM key and a DMARC record with `p=reject` for every
@@ -1016,11 +1100,12 @@ records in Route 53:
   add it to the same record as its instructions say, for example
   `v=spf1 ip4:203.0.113.10 include:_spf.example.net -all`. Without that, its mail fails SPF and, with
   Flashlight's DMARC `p=reject`, is refused or goes to spam.
-  - Edit Flashlight's record, don't create a second one: a domain with two SPF records fails every SPF check,
-    this server's mail included. If there are two, the server keeps the one with its address at its next start
-    and deletes the other, with a WARN line in `/mnt/mailserver/log/instance.log` that shows it: add what it
-    allowed to the remaining record. In Route 53 the SPF record is one of the values of the domain's TXT
-    record; leave the other values (site verifications and the like) as they are.
+  - Edit Flashlight's record, don't create a second one: a domain with two SPF records fails every SPF check, this
+    server's mail included. If there are two, the next new server (a replacement, a rebuild or a stack update; a reboot
+    isn't enough) keeps the one with its address and deletes the other, with a WARN line in
+    `/mnt/mailserver/log/instance.log` that shows it: add what it allowed to the remaining record. In Route 53 the SPF
+    record is one of the values of the domain's TXT record; leave the other values (site verifications and the like) as
+    they are.
   - Keep `ip4:<server address>` exactly so. The server checks the record on every new instance: it leaves a record
     that has it and replaces any other with its own, dropping your additions (`mx` or `a` in its place don't
     count).
@@ -1103,8 +1188,9 @@ Two more things to keep in mind:
    the mail storage stays (below).
 2. **Empty the config bucket** of stage 1: S3 console, the bucket from stage 1's output `S3Bucket`, **Empty**.
    CloudFormation can't delete a bucket that has files in it, so without this the deletion of stage 1 fails.
-   Empty it only after step 1: the server writes its logs and backups there while it runs. (If the first
-   creation of stage 1 fails, its rollback empties and deletes the bucket by itself.)
+   Empty it only after step 1: a server that is being installed writes there (the log of a failed install, an empty
+   marker file in `upload/`). (If the first creation of stage 1 fails, its rollback empties and deletes the bucket by
+   itself.)
 3. **Delete the stage 1 stack.** It removes Flashlight's DNS records, resets the reverse DNS and releases the
    Elastic IP address. (Stage 1 can't be deleted while stage 2 exists: stage 2 uses its outputs.)
    If AWS Support once lifted the email sending limit or set the reverse DNS for this address, AWS may keep the
@@ -1132,6 +1218,7 @@ first creation of the stack fails, its empty file system is cleaned up automatic
 | `/var/log/flashlight-install.log` | The install log of the running server |
 | `/var/log/maillog` | Postfix and Dovecot |
 | `/var/log/rspamd/rspamd.log` | The spam filter |
+| EC2 console: the instance, **Actions**, **Monitor and troubleshoot**, **Get system log** | The steps of the install and, if it failed, the reason, without SSH |
 | The stage 1 Outputs | Links to the logs of its Lambda functions (DNS records, file copy) |
 
 **The stack failed.** Open the install log from `install-logs/`; the last commands before the end show where
@@ -1139,6 +1226,39 @@ it stopped. The `FAILED` line in `instance.log` also names the command.
 
 **Mail doesn't go out.** Check that AWS lifted the port 25 block for the account. Then
 `sudo tail -50 /var/log/maillog` shows what the receiving servers answered.
+
+**The server runs, but mail doesn't work.** After a failed stack update, see
+[If the previous server didn't stop](UPGRADING.md#if-the-previous-server-didnt-stop) first. Otherwise log in to the
+server and look at its last lines in the event log (without those of other servers):
+
+```
+sudo awk -v id="$(sudo /usr/local/sbin/imds instance-id)" '$3 == id' /mnt/mailserver/log/instance.log | tail
+```
+
+- The command hangs: the mail storage (EFS) doesn't answer. Wait, and look at Amazon EFS in the AWS Health Dashboard.
+  When it answers again and mail still doesn't work, go on below.
+- The last `STOP` line has no `RESUME` after it: the services are stopped on purpose, as another server has the data or
+  a new one is on its way. **Don't start them:** two servers on the same data would destroy them. If a `FAILED` or
+  `WARN` line follows, it says what to do. More: [Only one instance](ARCHITECTURE.md#only-one-instance).
+
+In all other cases:
+
+```
+sudo grep "InnoDB: IO Error" /var/log/mariadb/mariadb.log | tail -3
+systemctl is-active mariadb postfix dovecot httpd php-fpm
+df -h /
+```
+
+- The first command shows lines of the last minutes: the server had no connection to its mail storage for a long time,
+  and MariaDB hangs since then, although it is shown as `active`; its log can fill the disk. Run
+  `sudo pkill -9 mariadbd`: it starts again by itself after 30 seconds, with all of its data. Don't use
+  `systemctl restart` for MariaDB here: it would hang.
+- A service isn't `active`: `sudo systemctl status <service>` says why, `sudo systemctl restart <service>` starts it.
+- Nothing helps: [replace the server](#replacing-the-server-now).
+
+**The kernel's log says `NFS: ... lost N locks`.** While mail works, there is nothing to do: the connection to the mail
+storage broke for a moment, and usually no lock was lost. Why the kernel says so:
+[What "NFS: lost N locks" means](ARCHITECTURE.md#what-nfs-lost-n-locks-means).
 
 **The server was replaced unexpectedly.** `instance.log` says why: a Spot interruption, the weekly Spot price
 check, the scheduled rebuild, or a failed health check.

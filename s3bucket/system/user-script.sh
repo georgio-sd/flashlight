@@ -10,6 +10,9 @@
 #   It is not in the stage 1 Files list on purpose, so a stage 1 update never overwrites your script.
 # - Every new instance runs it once, as root, right after base.sh (before the final reboot): after each
 #   install, spot replacement, scheduled rebuild and stack update. Write it so it can run again safely.
+#   Not after an install that failed.
+# - It has 10 minutes: then it is stopped, wherever it is, and the server goes on without the rest. Work that takes
+#   longer belongs in a cron job (/mnt/mailserver/etc/crontab), which runs once the server is in service.
 # - The stack's variables are available ($MAIL_DOMAIN, $ADMIN_DOMAIN, $DOMAIN_NAMES, $ADMIN_EMAIL,
 #   $BUCKET_CONFIG, $TIMEZONE ...); /mnt/mailserver (EFS) is mounted.
 # - Its output goes to the install log: /mnt/mailserver/log/install/<date>-<instance id>.log

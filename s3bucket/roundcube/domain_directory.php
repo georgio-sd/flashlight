@@ -5,7 +5,7 @@
 // active mailboxes, groups are its aliases (PostfixAdmin), read through two views in Roundcube's database
 // (directory_mailbox, directory_alias) that show only addresses, names, phones and alias recipients. Users give
 // their own work and mobile numbers for it in Settings > Preferences > Phone numbers (table directory_phone).
-// DON'T EDIT THIS FILE: base.sh rewrites it at every boot from the Flashlight release.
+// DON'T EDIT THIS FILE: base.sh rewrites it at every install from the Flashlight release.
 class domain_directory extends rcube_plugin
 {
     public $task = 'mail|addressbook|calendar|settings';
@@ -23,6 +23,7 @@ class domain_directory extends rcube_plugin
             $sources[] = self::ID;
             $rcmail->config->set('autocomplete_addressbooks', $sources);
         }
+        $this->add_hook('contacts_autocomplete_after', [$this, 'suggestions']);
         // the user's own phone numbers (needs the phone library, which comes with the calendar's libraries)
         if ($rcmail->task === 'settings' && domain_directory_phone::available()) {
             $this->add_hook('preferences_sections_list', [$this, 'phone_section']);
@@ -51,6 +52,38 @@ class domain_directory extends rcube_plugin
         if ($p['id'] === self::ID) {
             $p['instance'] = $this->book();
         }
+        return $p;
+    }
+
+    // The webmail remembers every address the user writes to ("Collected Recipients"), a group's too, and then
+    // suggests it as a person, before the group itself: chosen for a meeting, it isn't turned into the group's
+    // members, so the meeting doesn't come into their calendars. The group is suggested in its place.
+    public function suggestions($p)
+    {
+        $book = $this->book();
+        if (!$book->ready) {
+            return $p;
+        }
+        $listed = $contacts = [];
+        foreach ($p['contacts'] as $contact) {
+            $group = null;
+            if (($contact['type'] ?? '') !== 'group' && preg_match('/([^\s<>"]+@[^\s<>"]+)>?$/', (string) $contact['name'], $m)) {
+                $group = $book->get_group(bin2hex(mb_strtolower($m[1])));
+            }
+            if ($group) {
+                $count = $book->group_size($group['ID']);
+                $name = $group['name'] . ' (' . $count . ')';
+                $contact = ['name' => $name, 'fields' => ['name' => $name], 'type' => 'group', 'id' => $group['ID'],
+                    'source' => self::ID];
+            }
+            // each group once
+            $key = ($contact['type'] ?? '') === 'group' ? $contact['source'] . ':' . $contact['id'] : null;
+            if ($key === null || !isset($listed[$key])) {
+                $contacts[] = $contact;
+                $listed[$key ?? ''] = true;
+            }
+        }
+        $p['contacts'] = $contacts;
         return $p;
     }
 
@@ -98,13 +131,13 @@ class domain_directory extends rcube_plugin
             [$mobile] = domain_directory_phone::parse(
                 (string) rcube_utils::get_input_string('_phone_mobile', rcube_utils::INPUT_POST), $region, false);
         } catch (InvalidArgumentException $e) {
-            return ['abort' => true, 'message' => 'Mobile phone: ' . $e->getMessage()] + $p;
+            return ['abort' => true, 'result' => false, 'message' => 'Mobile phone: ' . $e->getMessage()] + $p;
         }
         try {
             [$work, $work_ext] = domain_directory_phone::parse(
                 (string) rcube_utils::get_input_string('_phone_work', rcube_utils::INPUT_POST), $region, true);
         } catch (InvalidArgumentException $e) {
-            return ['abort' => true, 'message' => 'Work phone: ' . $e->getMessage()] + $p;
+            return ['abort' => true, 'result' => false, 'message' => 'Work phone: ' . $e->getMessage()] + $p;
         }
         $rcmail = rcmail::get_instance();
         $user_id = $rcmail->user->ID;
@@ -116,7 +149,7 @@ class domain_directory extends rcube_plugin
                 $user_id, $work, $work_ext, $mobile);
         }
         if ($rcmail->db->is_error()) {
-            return ['abort' => true] + $p;
+            return ['abort' => true, 'result' => false] + $p;
         }
         $p['prefs'] = [];
         return $p;

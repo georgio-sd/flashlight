@@ -47,7 +47,7 @@ failures and upgrades. Running a mail server still takes some technical skill, t
   limits or sends spam
 - Virus scanning of incoming mail (ClamAV) on medium or larger servers
 - Protection against password guessing (fail2ban)
-- Alert emails when the server is down and can't recover by itself
+- Alert emails when a new server can't be installed, or AWS has no capacity for one
 - Daily database backups, and backups of all data with AWS Backup
 - Room for your own settings beyond the install form: every program (Postfix, Dovecot, Apache, the spam filter,
   the web applications) has a settings file of yours that upgrades and server replacements never touch, and a
@@ -114,9 +114,9 @@ for adding domains.
   away.
 - **Only one server at a time.** A safeguard makes sure that two servers never write to the same data.
 - **Upgrades are all or nothing.** Before an upgrade, the new server backs up everything the upgrade may change.
-  If anything goes wrong before it is up and running, it puts the data back exactly as they were, and the
-  previous version runs on them as before. You never end up with a half-upgraded server; fix the cause and
-  upgrade again when it suits you.
+  If anything goes wrong before it is up and running, it puts the data back exactly as they were. You never end
+  up with a half-upgraded server, but mail stays down until you act: run the last step again, or go back to your
+  previous version ([how](docs/UPGRADING.md#if-the-upgrade-fails)).
 - **Fresh servers.** The server is rebuilt on schedule (every 30 days by default) with the current operating
   system updates.
 - **Backups.** The databases are dumped every day and the dumps are kept for four weeks. AWS Backup can

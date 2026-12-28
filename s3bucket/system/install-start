@@ -1,0 +1,129 @@
+#!/bin/bash
+# Copyright 2020-2026 Samson (https://github.com/georgio-sd)
+# SPDX-License-Identifier: LicenseRef-PolyForm-Shield-1.0.0 (see LICENSE)
+#
+# The course of an install, from UserData to the reboot: the update of the operating system, base.sh, user-script.sh, and
+# install-finish, which decides what follows. UserData (2-deployment.yaml) sets the stack's variables, installs the
+# AWS CLI, downloads this file to /root, runs it and deletes it: run on a server in service it would install it again.
+# What the steps print goes to the install log, only the lines of "say" and of the event log also to the system log.
+#
+# Exit code, for UserData:
+#   0       a good install, the reboot is on its way
+#   10      the install failed, and install-finish has reported it
+#   3       stopped, the last line of "say" tells why, and nobody has reported it yet
+#   others  broke off: bash's own codes (1 and 2 for errors in the script, 127), 137 when killed
+# After 3 and all others UserData takes over: it stops what still runs and has install-finish report the failure, or, if
+# that can't, does it itself.
+#
+log=/var/log/flashlight-install.log
+cd /root
+
+# say TEXT: a line in the system log (seen without SSH), in the install log and, for UserData, in a file of its own. So
+# never a password or a key
+say() {
+  echo "flashlight $(date +%T) $*" | tee -a $log
+  echo "$*" >> /run/flashlight-install
+}
+# stop TEXT: ends here, UserData reports TEXT
+stop() { say "$1"; exit 3; }
+
+# limited MINUTES STEP COMMAND...: a step that may hang (a download that never ends, for example). At the limit it gets
+# TERM, and KILL a minute later. Sets result: the exit code, or over-MINUTES if the limit stopped it. The time tells that,
+# not the code: timeout ends with 124, or 137 after KILL, but a command in the step can do that too (137: killed by the
+# system when the memory is full).
+# All limits together, those of UserData included, must fit into the stack's timeout: the table in docs/ARCHITECTURE.md
+limited() {
+  local max=$1 step=$2 took began=$(cut -d. -f1 /proc/uptime)
+  shift 2
+  say "$step: started, at most $max minutes"
+  timeout -k 1m "${max}m" "$@" >> $log 2>&1
+  result=$?
+  took=$(($(cut -d. -f1 /proc/uptime) - began))
+  if [ $result -ne 0 ] && [ $took -ge $((max * 60)) ]; then
+    result=over-$max
+    say "$step: stopped, still running after $max minutes"
+  else
+    say "$step: ended with code $result after $took seconds"
+  fi
+}
+
+# fetch FILE FOLDER MODE: a file from the config bucket, within a minute. If it fails, problem says why
+fetch() {
+  local answer
+  answer=$(timeout 1m aws s3 cp "s3://$BUCKET_CONFIG/$1" "$2/" 2>&1 > /dev/null) && chmod "$3" "$2/$1" && return
+  answer=${answer//$'\n'/ }
+  problem="$1 can't be downloaded from the config bucket $BUCKET_CONFIG (${answer:-no answer within a minute})"
+  false
+}
+
+# finish BASE_RC [USER_RC]: install-finish decides. It ends with 0 after a good install, but up to 1.4 also after a failed
+# one, so base.sh's code counts too. Its lines for the event log go to the system log too: the command that failed, and
+# where the install log is
+finish() {
+  say "install-finish: started (base.sh: $1${2:+, user-script.sh: $2})"
+  /usr/local/sbin/install-finish result "$1" "$2" 2>&1 | tee -a $log |
+    grep --line-buffered -E '^[0-9]{4}-[0-9-]+ [0-9:]+ .* (FAILED|UPGRADE|USER|REPLACE|WARN|STOP) '
+  result=${PIPESTATUS[0]}
+  [ $result -le 1 ] || stop "install-finish couldn't finish (exit $result)"
+  [ "$1" = 0 ] && [ $result = 0 ] || exit 10
+}
+
+# SELinux off, first: nothing after this has been tried with it. The config alone only unloads the policy on EL10,
+# selinux=0 turns it off completely (from the reboot on)
+{
+  setenforce 0
+  sed -i 's/=enforcing/=disabled/' /etc/selinux/config
+  grubby --update-kernel ALL --args selinux=0
+} >> $log 2>&1
+
+# Both now: a missing one is known in the first minute, before anything changes
+say "downloading install-finish and base.sh"
+fetch install-finish /usr/local/sbin 700 || stop "$problem"
+fetch base.sh /root 744 || stop "$problem"
+
+# The OS first, so everything is installed and configured on the current packages (a new kernel starts with the reboot).
+# The image is that of the last stage 1 update, so this takes longer the older the server's release is
+export IMAGE_OS="$(. /etc/os-release && echo "$PRETTY_NAME")"
+limited 20 "dnf upgrade" dnf upgrade -y
+# base.sh writes a WARN line if it failed: the install goes on with the packages there are
+export OS_UPDATE=$result
+# Cut off, it may have left packages installed in part, a kernel that doesn't boot for example: no base.sh, a new instance
+# starts afresh. (The AWS CLI may be among them: UserData looks whether it still works)
+part="packages may be installed in part, so base.sh wasn't run"
+if [[ $result == over-* ]]; then
+  stop "the update of the operating system (dnf upgrade) was cut off after ${result#over-} minutes: $part"
+elif [ "$result" -gt 128 ]; then
+  stop "the update of the operating system (dnf upgrade) was cut off, killed (exit $result; by the system when the memory is full): $part"
+fi
+
+limited 30 base.sh /root/base.sh
+base_rc=$result
+rm -f /root/base.sh
+
+# The admin's own script, if there is one. Not after a failed base.sh: the server is half made, the data are about to go
+# back, or another instance has the EFS. Its failure is reported, but doesn't fail the install
+user_rc=""
+if [ "$base_rc" != 0 ]; then
+  say "user-script.sh isn't run, if there is one: the install failed"
+elif fetch user-script.sh /root 744; then
+  # (a unit of its own, by whose name the install guard stops it: base.sh)
+  limited 10 user-script.sh systemd-run --scope --quiet --collect --unit=flashlight-user-script /root/user-script.sh
+  user_rc=$result
+  rm -f /root/user-script.sh
+elif [[ $problem == *"(404)"* ]]; then
+  # (no such file. No such bucket has the same code, but two files have just come from it)
+  say "no user-script.sh in the config bucket"
+else
+  say "$problem"
+  user_rc=no-download
+fi
+
+finish "$base_rc" "$user_rc"
+
+# After a good install only: after a failed one the services configured so far would start on a half-made server, and if
+# another instance has taken the EFS over, on its data. The reboot waits for cloud-init to finish (its log would show a
+# failed stage otherwise), so it runs in a unit of its own
+say "the install is good, rebooting; READY follows"
+systemd-run --no-block --unit=flashlight-reboot \
+  sh -c 'timeout 300 cloud-init status --wait > /dev/null; systemctl reboot' >> $log 2>&1 || systemctl reboot
+exit 0

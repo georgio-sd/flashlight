@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: LicenseRef-PolyForm-Shield-1.0.0 (see LICENSE)
 /**
  * Flashlight overrides for PostfixAdmin 4.
- * DON'T EDIT THIS FILE: base.sh rewrites it at every boot from the Flashlight release, so upgrades can
+ * DON'T EDIT THIS FILE: base.sh rewrites it at every install from the Flashlight release, so upgrades can
  * change it. Your own settings go to /mnt/mailserver/etc/postfixadmin/custom.php, included at the end.
  * Only settings that differ from PostfixAdmin's own config.inc.php are listed here;
  * everything else keeps the upstream default. For example, encrypt = php_crypt stores

@@ -3,7 +3,7 @@
 -- What Roundcube may read of PostfixAdmin's database, for the domain_directory plugin (the "Colleagues" address
 -- book): active mailboxes with their address, name, domain and phones, and active aliases with their recipients.
 -- Nothing else (no passwords, quotas or settings). The views live in Roundcube's database and run with the rights of
--- their creator (root, at every boot from base.sh): Roundcube's database user gets no access to PostfixAdmin's.
+-- their creator (root, at every install from base.sh): Roundcube's database user gets no access to PostfixAdmin's.
 -- The CalDAV server's database user reads directory_mailbox too (calendars are named after their owners).
 -- An alias that is a mailbox's own address (its forwarding) and the catch-all (@domain) aren't groups.
 -- calendar_known_address lets the CalDAV server tell whether a user knows the organizer of an invitation from
