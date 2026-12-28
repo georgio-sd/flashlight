@@ -86,6 +86,12 @@ installed from scratch. Up to 1.3 the package users had the packages' numbers; t
 owners of `valkey/`, `rspamd/` and `clamav/` (`owners`), and a rollback gives them back, so a 1.3 instance can
 resume after a failed upgrade to 1.4 or later.
 
+### Time limits of the install
+
+The `CreationPolicy` of the group in `2-deployment.yaml` and `STACK_TIMEOUT` in its UserData are the same number: change
+them together. A new step that may hang gets its own limit, and all limits must fit into it (the table in
+[ARCHITECTURE](ARCHITECTURE.md#when-an-install-fails)).
+
 ### Secrets
 
 `/mnt/mailserver/root/secrets` holds the generated values our configs need (database passwords, keys). `base.sh`
@@ -176,8 +182,10 @@ A migration runs once per release step and can rely on the data being exactly at
 `BUCKET_CONFIG` and the other stack variables from UserData, and the helpers in `/usr/local/sbin` (`secrets`,
 `instance-log`, `upgrade-data`).
 
-Migrations live in `s3bucket/migrations/` and go into the stage 1 `Files` list. All migrations of all releases
-stay in the list for good: a server several releases behind needs every step in between.
+Migrations live in `s3bucket/migrations/` and go into the stage 1 `Files` list. A migration stays in the list as long as its
+`<from>` is in `releases` of `system/upgrade-data`: a server several releases behind needs every step in between. When old
+releases are dropped (`releases`, `bridge`), their migrations go too: the script, its step in `migrations` and its line in
+`Files`.
 
 To add a migration: put `upgrade-<from>-<to>.sh` into `s3bucket/migrations/`, name the step `<from>-<to>` in
 `migrations` in `system/upgrade-data` (a step that isn't listed runs no script), and add the file to the stage 1
@@ -188,26 +196,27 @@ storage statistics from `storage-stats.sql`, for example). It may only rely on w
 change to the `flashlight` database goes into `storage-stats.sql` itself, which keeps its schema version in the
 `meta` table.
 
-The backup is `backup/upgrade-<from>-<to>-<date>/` (compressed dumps `db-*.sql.gz` and `users.sql.gz`,
-`files.tar.gz`, `versions`, and `databases`, the list of the dumps), kept 90 days. A restore first checks that all of it is
-there and readable (`whole` in `upgrade-data`), and changes nothing if not: whatever a release adds to the backup
-is added to that check too, for the backups that have it. The folders with temporary files and logs go into the
-backup empty (`--exclude='.../*'` in `backup`), since a restored server needs them; a new one is excluded the same way
-and added to the list in `restore`. After a failure the failed state is kept in its `failed/` folder (the folders and
-a dump of each database; of a repeated restore in `failed/attempt-2/` and so on) and the install log in `install.log`. Its `HISTORY` file gets a line for each event (`note` in `upgrade-data`): a new
-event that changes a backup writes one too. When an upgrade to a release finishes (`commit`), the failed attempts
-at it or an older release are closed, and the nightly `db-backup` packs their `failed/` into `failed.tar.gz`
-(`pack-closed`); a successful application update closes its earlier failed updates the same way. The event log
-shows each step (`UPGRADE`) or the failure (`FAILED`). What the folders hold, for the admin: UPGRADING.md, "What's
-in backup/". How to test a migration: checklist, step 12.
+The backup is `backup/upgrade-<from>-<to>-<date>/` (compressed dumps `db-*.sql.gz` and `users.sql.gz`, `files.tar.gz`,
+`versions`, and `databases`, the list of the dumps), kept 90 days. A restore first checks that all of it is there and
+readable (`whole` in `upgrade-data`), and changes nothing if not: whatever a release adds to the backup is added to that
+check too, for the backups that have it. The folders with temporary files and logs go into the backup empty
+(`--exclude='.../*'` in `backup`), since a restored server needs them; a new one is excluded the same way and added to
+the list in `restore`. After a failure the failed state is kept in its `failed/` folder (the folders and a dump of each
+database; of a repeated restore in `failed/attempt-2/` and so on) and the install log in `install.log`. Its `HISTORY`
+file gets a line for each event (`note` in `upgrade-data`): a new event that changes a backup writes one too. When an
+upgrade to a release finishes (`commit`), the failed attempts at it or an older release are closed, and the nightly
+`db-backup` packs their `failed/` into `failed.tar.gz` (`pack-closed`); a successful application update closes its
+earlier failed updates the same way. The event log shows each step (`UPGRADE`) or the failure (`FAILED`). What the
+folders hold, for the admin: UPGRADING.md, "What's in backup/". How to test a migration: checklist, step 12.
 
 ## Starting a version
 
 Released versions are on `main`; the next version is worked on in the `develop` branch. As soon as work on `X.Y`
 starts, the code names `X.Y` everywhere, so a stand installed from `develop` is an `X.Y` server:
 
-1. In `s3bucket/system/upgrade-data`, set `this_release=X.Y` and append `X.Y` to `releases` (oldest first,
-   from the oldest one whose data can still be upgraded; older data are refused, with the advice to go through `bridge`). The flag file on EFS and the `versions` file take the number from there.
+1. In `s3bucket/system/upgrade-data`, set `this_release=X.Y` and append `X.Y` to `releases` (oldest first, from the
+   oldest one whose data can still be upgraded; older data are refused, with the advice to go through `bridge`). The
+   flag file on EFS and the `versions` file take the number from there.
 2. In `1-dns-preset.yaml`, point `BaseUrl` under `Mappings` to `.../vX.Y` (the one place it is set; DnsPreset
    gets it too, so an upgrade also takes the newest server image). In `2-deployment.yaml`, set
    `FLASHLIGHT_TEMPLATE=X.Y` in UserData: it makes a stage 2 update to `X.Y` replace the instance even when nothing
@@ -427,6 +436,8 @@ The release fixes what was done on `develop` and builds the bridge from the prev
 
 ## Testing tips
 
+- The install, the takeover and the upgrade of the data have local scenarios with stubs for AWS, MariaDB and systemd. They
+  are the developer's own and not in this repository yet. Run all of them on the last commit before a release.
 - Use `CertificateMode=staging` on test stands: Let's Encrypt limits production certificates to a few per week
   for the same names.
 - Keep `MailStorageBackupPolicy=DISABLED` on test stands: AWS Backup's recovery points cost money and stay

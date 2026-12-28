@@ -575,11 +575,11 @@ second when that happens again. We [sent it to AWS](https://github.com/aws/efs-u
 
 ## Configuration: Flashlight's and the admin's
 
-Flashlight's configuration files are rewritten from the release at every install, that is on every new instance
-(a reboot of the same instance doesn't rewrite them), so they always match the installed programs and the release. Most live on the instance (in `/etc`); the configs of
-the web applications, OpenDKIM's config and Flashlight's block of the crontab live on EFS next to what they
-configure, and are rewritten all the same. They carry a "DON'T EDIT" header. A handful of values in them come
-from the stack's parameters and from `root/secrets`.
+Flashlight's configuration files are rewritten from the release at every install, that is on every new instance (a
+reboot of the same instance doesn't rewrite them), so they always match the installed programs and the release. Most
+live on the instance (in `/etc`); the configs of the web applications, OpenDKIM's config and Flashlight's block of the
+crontab live on EFS next to what they configure, and are rewritten all the same. They carry a "DON'T EDIT" header. A
+handful of values in them come from the stack's parameters and from `root/secrets`.
 
 The admin's settings live in separate files on EFS, created once with an explanation and never changed by
 Flashlight. Each program reads them after Flashlight's, so they win:

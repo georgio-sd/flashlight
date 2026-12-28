@@ -49,9 +49,9 @@ unit_env() {
   systemctl daemon-reload
 }
 #
-# A crashed service starts again by itself after 30 seconds, with no limit on the attempts: a short EFS outage, for
-# example, stops the services, and they come back once EFS is there again (systemd's default gives up after 5
-# quick attempts). "systemctl stop" (services-shutdown, replace-instance) and a clean exit never restart it.
+# A crashed service starts again by itself after 30 seconds, with no limit on the attempts, so it comes back whenever what
+# stopped it is over (systemd's default gives up after 5 quick attempts). A short EFS outage usually stops nothing: the
+# programs wait for it. "systemctl stop" (services-shutdown, replace-instance) and a clean exit never restart it.
 # usage: restart_unit UNIT [MODE] (MODE: on-failure, the default, or the package's own, e.g. always)
 restart_unit() {
   mkdir -p /etc/systemd/system/$1.service.d
@@ -683,8 +683,8 @@ unit_env mariadb "MYSQLD_OPTS= _WSREP_NEW_CLUSTER="
 # if memory runs out anyway, the kernel stops other processes first (Rspamd and the PHP workers come back by
 # themselves; without the database, logins and mail lookups fail)
 printf '[Service]\nOOMScoreAdjust=-500\n' > /etc/systemd/system/mariadb.service.d/oom.conf
-# the package restarts it only after a crash signal (on-abort); an exit on an error (a short EFS outage, a lost
-# NFS lock) left it stopped and the server without logins
+# the package restarts it only after a crash signal (on-abort); an exit on an error (the locks of its files still taken
+# after a forced restart of the server, for example) left it stopped and the server without logins
 restart_unit mariadb
 # Its log can fill the disk within minutes: a MariaDB that has lost the locks of its files writes hundreds of MB a minute
 # (docs/ARCHITECTURE.md, "Data on EFS"), and logrotate looks once a day. So before each start of MariaDB a log over 500 MB
