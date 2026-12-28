@@ -404,7 +404,9 @@ The release fixes what was done on `develop` and builds the bridge from the prev
     - the old server rebooted while it is coming back and doesn't have the address yet: it goes on by itself, the address
       is back, `RESUME` is in the event log, and `versions` has no `upgrade_pending=`;
     - the Elastic IP taken away from the new instance before its `READY` (associate it with the old one by hand): it
-      is back on the new one at `READY`.
+      is back on the new one at `READY`;
+    - an update while `double-inst-prot` is stopped on the old server: the new one gives up after 3 minutes, and mail on the
+      old one goes on all the time, with the address.
 13. **Publish the files.** Make sure `vX.Y/packages/` holds exactly the release's packages: the ones it updates
     (steps 6 to 8) replaced, the old ones removed. Upload `s3bucket/` to
     `s3://flashlight-mail-server/vX.Y/` once more, keeping the layout, so the folder matches the release, and check

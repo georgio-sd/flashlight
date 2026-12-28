@@ -487,23 +487,26 @@ chmod 744 /usr/bin/cron-boot-runner
 # Up to here the server in service hasn't noticed anything: the only traces on the EFS are lines in its event log. If a
 # package or a file couldn't be had, or a step hung, this install has ended and mail goes on. From the flag on mail stands
 # still until this server is READY, so everything that comes from outside is already here: nothing below downloads or
-# installs anything. What still needs an answer from outside has a time limit, and on data that exist its failure
-# doesn't end the install: EC2 (the address once more, whether the previous server is gone), the certificate (a first
-# install; CertificateMode changed from staging to production) and the DNS records.
+# installs anything. What still needs an answer from outside has a time limit: EC2 (whether the previous server is gone, and
+# the address), the certificate (a first install; CertificateMode changed from staging to production) and the DNS records.
+# On data that exist the install goes on without the last two.
 #
 # The data again: minutes have passed, and another install may have taken them to a newer release
 /usr/local/sbin/upgrade-data check
 #
-# Setting up ElasticIP
+# May this instance take the Elastic IP? Only a question (--dry-run changes nothing), while the server in service still
+# works. It takes the address later, once the previous server has stopped and MariaDB runs here: an install that ends
+# before that leaves the address where it is. Every 10 seconds for up to 3 minutes, as EC2 may not answer at the first try
 instid=$(imds instance-id)
-# right after boot the instance's network interface may not be visible to the Elastic IP service yet
-# (InvalidNetworkInterfaceID.NotFound, which the AWS CLI doesn't retry): try every 10 seconds for up to 3 minutes
 for try in $(seq 18); do
-  aws ec2 associate-address --instance-id $instid --allocation-id $EIP_ID --region $AWS_REGION && break
-  [ $try -lt 18 ] || stop_install "the Elastic IP can't be associated with this instance"
+  answer=$(timeout 30 aws ec2 associate-address --dry-run --instance-id $instid --allocation-id $EIP_ID \
+    --region $AWS_REGION 2>&1) || true
+  if [[ "$answer" = *DryRunOperation* ]]; then break; fi
+  answer=${answer//$'\n'/ }
+  [ $try -lt 18 ] || stop_install "the Elastic IP can't be associated with this instance (${answer:-no answer})"
   sleep 10
 done
-# kept for services-shutdown, which takes the address back if a newer instance fails and is terminated
+# kept for READY, and for services-shutdown, which takes the address back if a newer instance fails and is terminated
 echo "$EIP_ID" > /usr/local/etc/eip-allocation-id
 #
 # Who has the EFS now: their flags. One server as a rule; two if one is just coming back after a failed stack update
@@ -516,9 +519,6 @@ printf "Do not delete this file" > /mnt/mailserver/flag-ec2id-$instid
 # (install-finish and upgrade-data rollback: this instance wrote its flag, so a missing one means another instance
 # took the EFS over)
 touch /usr/local/etc/efs-flag-written
-# The Elastic IP again: an instance that was just coming back (services-shutdown) may have taken it after us, before it
-# could see the flag. (install-finish: a failure is only reported)
-timeout 2m /usr/local/sbin/install-finish address || true
 # (on a first install the folder of the event log isn't there yet)
 mkdir -p /mnt/mailserver/log
 #
@@ -583,7 +583,8 @@ has_stopped() {
 }
 # refuse "reason": the install ends, and the databases stay untouched. The servers that may still work on them get their
 # flags back: the next install asks only about those whose flags it finds. This one's flag stays: when a previous server
-# sees it, it stops, and takes over again once this one is gone (services-shutdown)
+# sees it, it stops, and takes over again once this one is gone (services-shutdown). The address is still with the server
+# that has it: one that never stopped goes on receiving mail
 refuse() {
   local id
   for id in $previous; do printf "Do not delete this file" > /mnt/mailserver/flag-ec2id-$id; done
@@ -604,7 +605,7 @@ while [ -n "$previous" ]; do
   waited=$(( $(cut -d. -f1 /proc/uptime) - began ))
   if [ -n "$previous" ] && [ $waited -ge 180 ]; then
     if [ -n "$running" ]; then
-      refuse "the previous server (${running# }) still runs, and didn't say within 3 minutes that it has stopped its services: the databases weren't touched. If it lost its connection to the EFS, it comes back by itself once it has one again. If not, run on it: sudo pkill -9 mariadbd; sudo systemctl start double-inst-prot; or terminate it in the EC2 console. Then update again: docs/UPGRADING.md, \"If the previous server didn't stop\""
+      refuse "the previous server (${running# }) still runs, and didn't say within 3 minutes that it has stopped its services: the databases weren't touched, and it still has the server's address. If it lost its connection to the EFS, it comes back by itself once it has one again. If not, run on it: sudo pkill -9 mariadbd; sudo systemctl start double-inst-prot; or terminate it in the EC2 console. Then update again: docs/UPGRADING.md, \"If the previous server didn't stop\""
     elif [ -z "$closing" ]; then
       /usr/local/sbin/instance-log WARN "the previous server ($previous) didn't say within 3 minutes that it has stopped its services, and EC2 doesn't say whether it runs; the install goes on if nobody uses the databases"
       break
@@ -779,6 +780,21 @@ for try in 1 2 3 4 5; do
     refuse "MariaDB doesn't start on the databases of the EFS (${error:-see its log}); their upgrade, if there is one, hasn't begun"
   fi
   sleep 25
+done
+#
+# The Elastic IP moves here now: the previous server has stopped, and this one can work with the databases. If an install
+# ends before this, there is nothing to give back. Every connection of this instance to the outside breaks at this moment,
+# as its public address changes, and a new one may get lost, so AWS isn't waited for long. Without an answer for 3 minutes
+# the install ends: the previous server comes back once this one is gone, and still has the address.
+# (READY takes the address once more: install-finish)
+began=$(cut -d. -f1 /proc/uptime)
+until answer=$(timeout 30 aws ec2 associate-address --instance-id $instid --allocation-id $EIP_ID --allow-reassociation \
+    --region $AWS_REGION --cli-connect-timeout 5 --cli-read-timeout 10 2>&1); do
+  if [ $(( $(cut -d. -f1 /proc/uptime) - began )) -ge 180 ]; then
+    answer=${answer//$'\n'/ }
+    refuse "the Elastic IP can't be associated with this instance (${answer:-no answer}); the upgrade of the data, if there is one, hasn't begun"
+  fi
+  sleep 10
 done
 #
 # Data from an older Flashlight release: back up, run the migrations up to this release, restore all on a failure

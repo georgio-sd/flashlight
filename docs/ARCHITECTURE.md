@@ -122,10 +122,10 @@ associations, SNS subscriptions), short-lived Spot requests, and the network obj
    - with the antivirus, downloads the virus signatures if the EFS has none yet (it has just been switched on).
 
    *Taking the EFS over.* From here on mail stands still until `READY`:
-   - looks at the release of the data once more, and associates the Elastic IP;
+   - looks at the release of the data once more, and asks EC2 whether it may take the Elastic IP (a dry run, the address
+     stays where it is);
    - writes its own flag `flag-ec2id-<instance id>` on EFS, which makes any other running instance stop its
-     services, takes the Elastic IP once more (an instance that was just coming back may have taken it before it could
-     see the flag), and starts the install guard, which stops this install if another instance takes the EFS over
+     services, and starts the install guard, which stops this install if another instance takes the EFS over
      (see [Only one instance](#only-one-instance));
    - writes the `BOOT` line, and the `WARN` lines from before the takeover; warns (`WARN`) if the stage 2 template is of
      another release than the installer files (`FLASHLIGHT_TEMPLATE` in UserData; a new release changes it, so
@@ -134,9 +134,9 @@ associations, SNS subscriptions), short-lived Spot requests, and the network obj
      minutes, or is still shutting down after 10, the install ends here (see [Only one instance](#only-one-instance)).
 
    *The data and the settings.* Nothing is downloaded or installed any more. Three things still need an answer from
-   outside. Each has a time limit, and on data that exist a missing answer doesn't end the install:
-   - EC2: the Elastic IP once more (2 minutes), and whether the previous server is gone (15 seconds each time, within the 3
-     minutes above);
+   outside, each with a time limit. On data that exist the install goes on without the last two:
+   - EC2: whether the previous server is gone (15 seconds each time, within the 3 minutes above), and the Elastic IP (3
+     minutes, then the install ends);
    - Let's Encrypt: a trusted certificate in place of the test one when CertificateMode is switched to production (5
      minutes; if it fails, the test one stays, with a `CERT` line). The certificate of a first install has only the
      limit of `base.sh` itself, and the install ends without it;
@@ -146,9 +146,10 @@ associations, SNS subscriptions), short-lived Spot requests, and the network obj
    The rest is done on the instance and the EFS:
    - makes the services that keep data on EFS start only after it is mounted, and start again by themselves
      30 seconds after a crash;
-   - makes sure that no other MariaDB has the databases open, starts MariaDB and, if the data are from an older release,
-     backs them up and upgrades them (see [UPGRADING](UPGRADING.md)); the upgrade stays open until READY. From its
-     start the data are recorded as this release's, so an older instance doesn't take them back in the middle of it.
+   - makes sure that no other MariaDB has the databases open and starts MariaDB;
+   - takes the Elastic IP. Whatever ends the install before this leaves the address with the previous server;
+   - if the data are from an older release, backs them up and upgrades them (see [UPGRADING](UPGRADING.md)); the upgrade
+     stays open until READY. From its start the data are recorded as this release's, so an older instance doesn't take them back in the middle of it.
      An upgrade that another install
      left open (its instance was gone before READY: a Spot interruption, or another instance took the EFS over), to
      this release or an older one, may have stopped halfway, so the data first go back to its backup, then are
@@ -177,9 +178,9 @@ associations, SNS subscriptions), short-lived Spot requests, and the network obj
    this instance's, it writes `READY` to the event log and signals SUCCESS to CloudFormation. It waits up to 6
    minutes for the services (they start one after another, see [Services](#services)), during a stack operation
    not beyond the 88th minute of the group's 100, which leaves time to bring the data back. Before `READY` it takes the
-   Elastic IP once more, for the same reason as above; if that fails, there is a `WARN` line and an email, and the
-   install goes on. If CloudFormation doesn't
-   take the signal, it is repeated as long as the operation runs; if the operation then fails all the same, there
+   Elastic IP once more, as an older instance that was just coming back may have taken it, if the install didn't learn
+   from EC2 whether that one had stopped. If this fails, there is a `WARN` line and an email, and the install goes on. If
+   CloudFormation doesn't take the signal, it is repeated as long as the operation runs; if the operation then fails all the same, there
    is a `WARN` line and an alert email. It needs the instance's ID from the instance metadata and waits up to 3 minutes for it; without
    it there is no check, only a `FAILED` line with the command that makes the check later.
 
@@ -272,7 +273,7 @@ with it subscribes it again. The server never subscribes anyone itself.
 | An install after a replacement failed | `install-finish` | The first failure ("retrying"; a new instance tries 5 minutes later), the last of 3 failures within 3 hours ("server is DOWN"; that instance stays up for diagnosis), and the first working install after failures ("up again"; the newest failure log it reported is kept in `log/alert-last-failure` on EFS, so each run of failures gets one). If the stack's status can't be read, one email ("no retry") and no further attempt. Stack creates and updates send none: the person running them watches |
 | CloudFormation didn't take the SUCCESS signal of a server that works | `install-finish` | One, also during a stack create or update: the stack rolls back and deletes this server, so the update must be run again |
 | The server is READY, but its upgrade of the data couldn't be closed, or its ID couldn't be read for the check | `install-finish` | One, also during a stack create or update, with the command to run |
-| The Elastic IP couldn't be taken once more during an install | `install-finish` | One |
+| The Elastic IP couldn't be taken once more before `READY` | `install-finish` | One |
 | The DNS records of the mail domains couldn't all be checked during an install on existing data | `base.sh` | One, also during a stack create or update, with the command to run |
 | The newer instance is gone, but the older one can't read which release the data belong to for 6 minutes | `services-shutdown` | One, and one more ("up again") when it is back |
 | The newer instance is gone, but the older one can't use the data | `services-shutdown` | One, when no stack operation runs any more: "its data belong to a newer release" (the admin acts), or "installing it on a new instance" (it asked for one) |
@@ -349,11 +350,12 @@ its own ID, from each server whose flag it found, and asks EC2 about those that 
 | nothing (no answer in all that time) | After 3 minutes a `WARN` line, and the lock of the databases decides |
 | an instance of another stack (its tag `aws:cloudformation:stack-name`) | Goes on: its flag came with data restored from a copy of that server's EFS |
 
-An install that ends there hasn't touched the databases, and writes the flags of the servers it asked about again: the
-next attempt finds them and asks once more. Its own flag stays too, so a previous server that had no connection to the
+An install that ends there hasn't touched the databases, nor the public address, so a previous server that never stopped
+goes on receiving mail. It writes the flags of the servers it asked about again: the next attempt finds them and asks once
+more. Its own flag stays too, so a previous server that had no connection to the
 EFS sees it when the connection is back, stops, and takes over again once the new one is gone (after a long break with the
-help of `efs-recover`, see [After a long break](#after-a-long-break)). One whose `services-shutdown` doesn't run can't do
-that and needs the admin. Mail is down then, as the new one had taken the public address. What to do:
+help of `efs-recover`, see [After a long break](#after-a-long-break)). One whose `services-shutdown` doesn't run doesn't see
+any flag: its mail works on, but every update ends the same way until the admin starts the service. What to do:
 [UPGRADING](UPGRADING.md#if-the-previous-server-didnt-stop).
 
 Before it starts MariaDB, `base.sh` also tries the lock that a running one holds on `mysql/aria_log_control` (it holds

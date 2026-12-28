@@ -15,7 +15,6 @@
 #   install-finish alert "subject" "text"     sends an alert email (for the other scripts)
 #   install-finish guard ID                   stops this instance's install and services when another one takes the EFS
 #                                             over; runs from base.sh's flag to the reboot (base.sh, "Install guard")
-#   install-finish address                    takes the Elastic IP (base.sh)
 #   install-finish close                      the server works on the data: closes its upgrade (services-shutdown)
 #   install-finish busy                       does a stack operation run? Exit code: 0 yes, 1 no, 2 not known
 #   install-finish replace                    asks for a new instance in place of this one (services-shutdown)
@@ -232,10 +231,9 @@ Next: look at the stack in the CloudFormation console. If it was rolled back, ru
   done
 }
 
-# The Elastic IP to this instance. base.sh takes it before it writes its flag, and again (address) right after it; ready
-# takes it once more, before READY. An older instance that is just coming back (services-shutdown) may have taken it in
-# between: it sees the new flag only at its next look, one of 1.4 after its services have started, a minute later.
-# Without the address the install goes on: the server works, and what is missing is said.
+# The Elastic IP to this instance, once more before READY: base.sh took it when the previous server had stopped. If it
+# didn't know that (EC2 gave no answer), an older instance that was just coming back (services-shutdown) may have taken it
+# after that, before it saw the new flag. A failure doesn't stop READY: the server works, and what is missing is said.
 take_address() {
   local try err
   [ -f /usr/local/etc/eip-allocation-id ] || return
@@ -250,7 +248,7 @@ take_address() {
   done
   event WARN "the Elastic IP couldn't be taken again, it may be on another instance (${err//$'\n'/ })"
   alert "check the server's public address" \
-    "The new instance took the server's Elastic IP at the start of its install. Taking it again, to be sure, failed, so it may be on another instance now. If mail doesn't work, associate the address with this instance in the EC2 console (Elastic IPs, Actions, Associate).
+    "The new instance took the server's Elastic IP during its install. Taking it again, to be sure, failed, so it may be on another instance now. If mail doesn't work, associate the address with this instance in the EC2 console (Elastic IPs, Actions, Associate).
 
 Error: $err"
 }
@@ -514,8 +512,6 @@ Last failure log: s3://$BUCKET_CONFIG/$last"
     fi ;;
   alert)
     alert "$2" "$3" ;;
-  address)
-    take_address ;;
   close)
     close_upgrade ;;
   busy)
@@ -523,5 +519,5 @@ Last failure log: s3://$BUCKET_CONFIG/$last"
   replace)
     ask_new_instance ;;
   *)
-    echo "usage: install-finish result BASE_RC [USER_RC [REASON]] | ready | guard ID | alert SUBJECT TEXT | address | close | busy | replace"; exit 2 ;;
+    echo "usage: install-finish result BASE_RC [USER_RC [REASON]] | ready | guard ID | alert SUBJECT TEXT | close | busy | replace"; exit 2 ;;
 esac

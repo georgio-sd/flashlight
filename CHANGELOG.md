@@ -40,6 +40,10 @@ folder is frozen.
 - A database that hung couldn't be stopped, and a replacement of the server, or the takeover by a new one, waited for it with
   mail down, for more than an hour in a test. It now gets a minute, then it is ended by force, with a `WARN` line in the event
   log. No data are lost by that.
+- A new server took the public address at once, before it knew that the previous one had stopped. When it then gave up, the
+  address was gone with it, and mail stood still although the previous server worked. It now takes the address only once the
+  previous server has stopped and its own database runs. That also makes the time without mail a few seconds shorter when
+  settings change.
 
 ## [1.5] - 2026-12-27
 
