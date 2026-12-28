@@ -92,8 +92,8 @@ pfa_tar=postfixadmin-v4.0.7-php74.tar.gz
 pma_tar=phpMyAdmin-5.2.3-all-languages.tar.gz
 rc_tar=roundcubemail-1.7.7-complete.tar.gz
 larry_tar=roundcube-larry-03ccd35.tar.gz
-cal_tar=roundcube-kolab-calendar-3.6.1-fl21.tar.gz
-dav_tar=sabredav-4.7.1-fl21.tar.gz
+cal_tar=roundcube-kolab-calendar-3.6.1-fl22.tar.gz
+dav_tar=sabredav-4.7.1-fl22.tar.gz
 postfix_maps="virtual_mailbox_domains virtual_mailbox_maps virtual_alias_domain_mailbox_maps virtual_alias_maps
   virtual_alias_domain_maps virtual_alias_domain_catchall_maps relay_domains sender_login_maps"
 automation="replace-instance rebuild-check mailbox-cleanup calendar-cleanup db-backup outbound-alert valkey-check

@@ -32,6 +32,11 @@ folder is frozen.
   trying, and mail works once it is there. How it works, and how to switch it off: docs/ARCHITECTURE.md, "After a long
   break".
 
+### Changed
+
+- Newer libraries in the calendar server and the webmail's calendar: sabre/uri 2.3.7 and 3.1.3, sabre/event 5.1.10,
+  sabre/xml 4.1.3. They read some addresses of calendars and events more correctly.
+
 ### Fixed
 
 - When Amazon EFS closed several connections in a row, most likely in the first minutes after a server had started, mail
