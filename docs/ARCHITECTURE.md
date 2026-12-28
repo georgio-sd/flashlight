@@ -497,7 +497,7 @@ of the server. After that `mariadb-stop`, which systemd runs for every stop of a
 `WARN` line. Nothing is lost by that: MariaDB recovers at its next start as after a power failure. An ordinary stop takes
 less than a second. The limit that comes with MariaDB's package doesn't work here: in a test such a MariaDB was still
 "stopping" after 65 minutes. While the EFS doesn't answer, not even force ends MariaDB: the stop then takes until the
-connection is back, about 6 minutes at most.
+connection is back, about 7 minutes at most.
 
 ### After a long break
 
