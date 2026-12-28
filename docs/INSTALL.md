@@ -600,19 +600,29 @@ the old one goes on working, without any break if the new one hadn't taken over 
 
 ### Replacing the server now
 
-The server is rebuilt on schedule (RebuildAfterDays). To do it at once, for an urgent security fix for example, run on
-the server:
+The server is rebuilt on schedule (RebuildAfterDays). You can have a new one at once too, for an urgent security fix or a new
+`user-script.sh`, for example. The data stay in both ways below.
+
+**The server works: with a stack update.** Update the stage 2 stack in the CloudFormation console (**Use current template**)
+and change only RebuildAfterDays by one day, from 30 to 31 for example. Every change of a parameter makes a new server, and
+this one changes nothing else. If the value is 0 (no rebuild on schedule), don't take 1, which means a rebuild every week,
+but a number that is never reached, 3650 for example.
+
+Mail is down for one and a half to two minutes, and if the new server fails to install, the old one goes on working (see
+[Changing the install settings](#changing-the-install-settings)). An update that changes no parameter doesn't replace the
+server.
+
+**The server is broken, or you can't update the stack: with a command.** Run on the server:
 
 ```
-sudo /mnt/mailserver/automation/replace-instance "security fix"
+sudo /mnt/mailserver/automation/replace-instance "the server is broken"
 ```
 
-The text goes to the event log. Mail is down for 6 to 10 minutes, the data stay.
+The text goes to the event log. Mail is down for 6 to 10 minutes: this server is deleted first, then the new one is
+installed. So there is no way back to it if that install fails.
 
 The command first stops the services, usually within seconds. If it hangs for more than 5 minutes, or you can't log in,
 terminate the instance in the EC2 console: its Auto Scaling group starts a new one.
-
-A stack update that changes nothing doesn't replace the server.
 
 ### What can't be changed after the install
 
@@ -875,8 +885,8 @@ The function returns an empty string for a good password, or the message the for
 **Your own install script.** For changes that aren't settings (extra packages, for example), upload your own
 `user-script.sh` to the config bucket: every new server runs it once after a good install. It has 10 minutes, then it
 is stopped and the server goes on without the rest of it; put longer work in a cron job. If it fails or is stopped,
-the event log has a `USER` line. The template with instructions is `s3bucket/system/user-script.sh` in the
-repository.
+the event log has a `USER` line. To run a new one now, [replace the server](#replacing-the-server-now). The template with
+instructions is `s3bucket/system/user-script.sh` in the repository.
 
 ### fail2ban
 
