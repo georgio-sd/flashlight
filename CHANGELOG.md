@@ -4,10 +4,10 @@
 All notable changes of Flashlight Mail Server. Each release has a tag (`v1.0`, ...) and a page under GitHub
 Releases with its templates. How to move a server to a newer release: [docs/UPGRADING.md](docs/UPGRADING.md).
 
-## [Unreleased]
+## [1.5] - 2026-12-27
 
-Changes for the next release (1.5). Its installer files are in the public bucket folder `v1.5/`; the `v1.4/`
-folder is frozen.
+Important security fixes of the spam filter, calendars and contacts out of beta, much less time without mail when
+settings change, and upgrades and server replacements that survive far more. The data on EFS need no migration.
 
 | Program | 1.4 | 1.5 |
 |---|---|---|
