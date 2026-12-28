@@ -47,6 +47,8 @@ folder is frozen.
   waited for it for up to 100 minutes. It now tries again every minute and starts once the storage is there. After 10 minutes
   a stack update fails, and the previous server comes back if the release hasn't changed; after an update to a newer release
   run the update again. After a replacement by AWS you get an email (AlertEmail).
+- The email "server install failed, no retry" didn't say what to do, and took a stack whose last operation had broken off for
+  one that couldn't be read. It now names the case and the steps.
 
 ## [1.5] - 2026-12-27
 

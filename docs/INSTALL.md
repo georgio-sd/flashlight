@@ -215,7 +215,7 @@ after a failure, and the new instance installs itself. With AlertEmail you get a
 |---|---|
 | server install failed on a new instance, retrying | The install on a new instance failed; another one tries in 5 minutes (while a stack update runs, 5 minutes after its end) |
 | server is DOWN, install failed 3 times | Three installs in a row failed; no more attempts. The last instance stays up so you can look at it. Once the cause is fixed, terminate it (its Auto Scaling group starts a new one) or update the stack |
-| server install failed, no retry | The install on a new instance failed, and the stack's status can't be read or its last operation broke off, so no other attempt is made. The server may be down: terminate the instance (its Auto Scaling group starts a new one), or repair the stack first |
+| server install failed, no retry | The install on a new instance failed, and AWS CloudFormation didn't answer or the stack's last operation broke off, so no other attempt is made. The email says which of the two it is and what to do. If mail is down and no stack update runs, terminate the instance: its Auto Scaling group starts a new one |
 | server is up again | An install worked after failed ones |
 | the stack update didn't learn that the new server works | The new server is ready, but AWS CloudFormation didn't take its signal, and rolls the update back. Run the same update again |
 | one command is needed on the server | The new server works, but the end of the data's upgrade couldn't be recorded. Run the command in the email soon: otherwise the next install brings back the data from before the upgrade |

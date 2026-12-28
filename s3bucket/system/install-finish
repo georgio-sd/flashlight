@@ -163,7 +163,7 @@ stack_status() {
 # whose: who started this instance?
 #   kind=stack     the stack operation that runs now, with the group it made
 #   kind=replace   its Auto Scaling group (Spot, price check, rebuild, health check)
-#   kind=unknown   the stack's status can't be read
+#   kind=unknown   the stack's status can't be read, or its last operation broke off (*_FAILED), with the group it made
 # A group can replace its instance also while a stack operation runs: the old group during an update, before it is
 # deleted or after a rollback. Such a group is older than the operation (foreign=1): its instance sends no signal, as
 # the operation waits for the new group's instance; a SUCCESS taken for that one would end the update without a new
@@ -389,12 +389,36 @@ Install log: $where (the logs of the earlier attempts are in the same folder)
 The last instance stays up for diagnosis. Once the cause is fixed, start a new install: terminate this instance (the Auto Scaling group starts a new one) or update the stack."
       fi ;;
     *)
-      event FAILED "stack status unknown ('$status'), no retry"
-      alert "server install failed, no retry" \
-        "The mail server didn't install on a new instance, and the stack's status can't be read ('$status'), so no further attempt is made. The server may be down.
+      # Without a status CloudFormation didn't answer. With one, the last operation of the stack broke off (*_FAILED, whose)
+      if [ -z "$status" ]; then
+        event FAILED "no retry: CloudFormation didn't answer, so it isn't known whether a stack operation runs. If mail is down and none runs, terminate this instance: its Auto Scaling group starts a new one"
+        alert "server install failed, no retry" \
+          "The mail server didn't install on a new instance, and it doesn't try again by itself: AWS CloudFormation didn't answer, so it isn't known whether a stack update is running, and another new server could get in its way. Mail may be down.
 
 Reason: $reason
-Install log: $where" ;;
+
+What to do:
+1. Check whether mail works. If it does, another server is in service: leave everything as it is.
+2. Open the stack in the CloudFormation console. If an update is running, wait until it has ended, then check mail again.
+3. If mail is still down, terminate this instance in the EC2 console. Its Auto Scaling group starts a new one, which installs itself with your data in 6 to 10 minutes.
+
+If the new one fails too, the install log says why.
+Install log: $where"
+      else
+        event FAILED "no retry: the last operation of the stack broke off ($status). If mail is down, terminate this instance: its Auto Scaling group starts a new one. Then repair the stack (CloudFormation console)"
+        alert "server install failed, no retry" \
+          "The mail server didn't install on a new instance, and it doesn't try again by itself, as the last operation of the stack broke off ($status). Mail may be down.
+
+Reason: $reason
+
+What to do:
+1. Check whether mail works. If it does, another server is in service: go on with step 3.
+2. If mail is down, terminate this instance in the EC2 console. Its Auto Scaling group starts a new one, which installs itself with your data in 6 to 10 minutes.
+3. Repair the stack, as it can't be updated in this state: CloudFormation console, the stack, Events tab for the cause. After UPDATE_ROLLBACK_FAILED use Stack actions > Continue update rollback.
+
+If the new server fails too, the install log says why.
+Install log: $where"
+      fi ;;
   esac
 }
 
