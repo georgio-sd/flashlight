@@ -488,9 +488,10 @@ hand, `sudo systemctl restart mariadb` does it on that server, within about a mi
 start a `mariadb.log` over 500 MB is cut to its last megabyte (`mariadb-log-trim`), so the disk has room again.
 
 Whatever stops MariaDB waits a minute at most: a replacement, `services-shutdown`, the end of a failed install, a restart
-of the server. After that `mariadb-stop`, which systemd runs for every stop, ends it by force, with a `WARN` line. Nothing
-is lost by that: MariaDB recovers at its next start as after a power failure. An ordinary stop takes a few seconds. The
-limit that comes with MariaDB's package doesn't work here: in a test such a MariaDB was still "stopping" after 65 minutes.
+of the server. After that `mariadb-stop`, which systemd runs for every stop of a MariaDB that is up, ends it by force, with a
+`WARN` line. Nothing is lost by that: MariaDB recovers at its next start as after a power failure. An ordinary stop takes a
+few seconds. The limit that comes with MariaDB's package doesn't work here: in a test such a MariaDB was still "stopping"
+after 65 minutes.
 
 ### After a long break
 

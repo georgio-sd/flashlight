@@ -46,7 +46,8 @@ folder is frozen.
   settings change.
 - A new server that couldn't reach the mail storage (EFS) after its restart stayed down without a word, and a stack update
   waited for it for up to 100 minutes. It now tries again every minute and starts once the storage is there. After 10 minutes
-  a stack update fails and the previous server comes back; after a replacement by AWS you get an email (AlertEmail).
+  a stack update fails, and the previous server comes back if the release hasn't changed; after an update to a newer release
+  run the update again. After a replacement by AWS you get an email (AlertEmail).
 
 ## [1.5] - 2026-12-27
 

@@ -339,7 +339,12 @@ failed() {
   case $kind in
     stack)
       signal FAILURE
-      if [[ "$status" == UPDATE* ]]; then
+      # Without the EFS an upgrade of the data stays open (rollback_upgrade). Whether there is one says the list of the backups
+      # that this install made, which is on the instance: upgrade-1.5-1.6-... (upgrade-roundcube-... is one of an application,
+      # whose update doesn't change the release). The data are at this release then, and the previous instance can't use them
+      if [[ "$status" == UPDATE* ]] && ! mountpoint -q $efs && grep -qs '/upgrade-[0-9]' /usr/local/etc/upgrade-backups; then
+        event FAILED "stack update failed, no retry. The data belong to Flashlight $(/usr/local/sbin/upgrade-data release) already and couldn't be brought back without the EFS, so the previous instance can't use them. Run the same stack update again: the new install brings the data back first and upgrades them afresh (docs/UPGRADING.md, \"If the upgrade fails\")"
+      elif [[ "$status" == UPDATE* ]]; then
         event FAILED "stack update failed, no retry. If the previous instance had stopped its services for this one, it takes the EFS, its services and the Elastic IP back by itself once the rollback terminates this instance (RESUME line)"
       else
         event FAILED "stack $status failed, no retry"

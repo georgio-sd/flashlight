@@ -488,14 +488,17 @@ if [ "$ANTISPAM" = 'ENABLED' ] && [ "$ANTIVIRUS" = 'ENABLED' ] && ! signatures /
 #
 # May this instance take the Elastic IP? Only a question (--dry-run changes nothing), while the server in service still
 # works. It takes the address later, once the previous server has stopped and MariaDB runs here: an install that ends
-# before that leaves the address where it is. Every 10 seconds for up to 3 minutes, as EC2 may not answer at the first try
+# before that leaves the address where it is. EC2 may not answer at the first try: it is asked again for 3 minutes
 instid=$(imds instance-id)
-for try in $(seq 18); do
+began=$(cut -d. -f1 /proc/uptime)
+while true; do
   answer=$(timeout 30 aws ec2 associate-address --dry-run --instance-id $instid --allocation-id $EIP_ID \
     --region $AWS_REGION 2>&1) || true
   if [[ "$answer" = *DryRunOperation* ]]; then break; fi
-  answer=${answer//$'\n'/ }
-  [ $try -lt 18 ] || stop_install "the Elastic IP can't be associated with this instance (${answer:-no answer})"
+  if [ $(( $(cut -d. -f1 /proc/uptime) - began )) -ge 180 ]; then
+    answer=${answer//$'\n'/ }
+    stop_install "the Elastic IP can't be associated with this instance (${answer:-no answer})"
+  fi
   sleep 10
 done
 # kept for READY, and for services-shutdown, which takes the address back if a newer instance fails and is terminated
@@ -704,7 +707,8 @@ printf '[Service]\nExecStartPre=-+/usr/bin/timeout -k 5 60 /usr/local/sbin/maria
 # for 65 minutes more, until it was killed), and mail stands still as long as something waits for that: a replacement, the
 # takeover by a new instance, a restart of the server. The package's own limit, 5 minutes, doesn't help: MariaDB may ask
 # systemd for more time while it ends (EXTEND_TIMEOUT_USEC), and SendSIGKILL=no forbids systemd to use force. So a script of
-# ours stops it. systemd's limit is there for the rest: a stop while MariaDB is still starting, when ExecStop isn't run.
+# ours stops it. systemd's limit is there for the rest: a stop while MariaDB is still starting, when ExecStop isn't run. That
+# one isn't firm: MariaDB's requests for more time put it off too.
 # (The notice of a Spot interruption comes 2 minutes before the end: all of this has to fit)
 cat > /usr/local/sbin/mariadb-stop <<'EOF'
 #!/bin/bash
