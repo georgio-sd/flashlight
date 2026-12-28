@@ -24,6 +24,14 @@ folder is frozen.
 | SabreDAV (CalDAV/CardDAV server) | 4.7.1 | 4.7.1 |
 | libphonenumber (phone numbers) | 9.0.46 | 9.0.46 |
 
+### Added
+
+- After a long break of the connection to the mail storage (EFS), 5 minutes or more, the server restarts itself as soon as
+  the storage answers again. Before, its database could hang until somebody ended it by hand. The event log has a
+  `REBOOT` line, and with AlertEmail you get an email. If the storage can't be reached when the server starts, it keeps
+  trying, and mail works once it is there. How it works, and how to switch it off: docs/ARCHITECTURE.md, "After a long
+  break".
+
 ## [1.5] - 2026-12-27
 
 Important security fixes of the spam filter, calendars and contacts out of beta, much less time without mail when

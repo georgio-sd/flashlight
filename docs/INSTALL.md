@@ -1251,8 +1251,9 @@ df -h /
 ```
 
 - The first command shows lines of the last minutes: the server had no connection to its mail storage for a long time,
-  and MariaDB hangs since then, although it is shown as `active`; its log can fill the disk. Run
-  `sudo pkill -9 mariadbd`: it starts again by itself after 30 seconds, with all of its data. Don't use
+  and MariaDB hangs since then, although it is shown as `active`; its log can fill the disk. The server restarts itself
+  as soon as the storage answers again ([After a long break](ARCHITECTURE.md#after-a-long-break)). If it didn't, run
+  `sudo pkill -9 mariadbd`: MariaDB starts again by itself after 30 seconds, with all of its data. Don't use
   `systemctl restart` for MariaDB here: it would hang.
 - A service isn't `active`: `sudo systemctl status <service>` says why, `sudo systemctl restart <service>` starts it.
 - Nothing helps: [replace the server](#replacing-the-server-now).

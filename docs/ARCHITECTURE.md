@@ -530,7 +530,8 @@ the breaks that came by themselves count here.
   7.4. We sent [a patch](https://lore.kernel.org/linux-nfs/?q=s%3A%22count+only+lost+locks%22) to the Linux NFS
   developers on 2026-12-27. Until such a fix is in the server's kernel, the line will keep appearing.
 - **Locks are really lost after a long break**, one of many minutes (see above). MariaDB then writes its lines with
-  `InnoDB: IO Error`, and that is the sign to look for.
+  `InnoDB: IO Error`, and that is the sign to look for. `efs-recover` doesn't go by the kernel's line either: it only looks
+  at how long the EFS didn't answer.
 
 If EFS closes several connections in a row, the programs may have to wait. `efs-proxy`, the part of amazon-efs-utils
 that encrypts the connection, counts a connection closed within 10 seconds as a failure and waits longer before every
