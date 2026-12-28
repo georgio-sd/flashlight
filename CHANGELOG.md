@@ -31,6 +31,8 @@ folder is frozen.
   `REBOOT` line, and with AlertEmail you get an email. If the storage can't be reached when the server starts, it keeps
   trying, and mail works once it is there. How it works, and how to switch it off: docs/ARCHITECTURE.md, "After a long
   break".
+- docs/INSTALL.md, "Restoring from a backup": messages of a mailbox, a database, or the whole mail storage on a new server,
+  step by step. "Replacing the server now" has a way with one and a half to two minutes without mail instead of 6 to 10.
 
 ### Changed
 
