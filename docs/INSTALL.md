@@ -1093,11 +1093,140 @@ storage, for example `/mnt/mailserver/root/`.
 
 ### Restoring from a backup
 
-This guide describes how to restore a deleted mailbox ([above](#mailboxes)), and
-[UPGRADING](UPGRADING.md#if-the-upgrade-fails) what becomes of the data of a failed upgrade. Not described yet: single
-messages or the whole mail storage from AWS Backup, and a database from a nightly dump. AWS Backup restores to the same
-EFS or to a new one, but the stack can't be pointed to another EFS: the files have to be copied into its own. Try it on
-a test server before you need it.
+| Lost | Where it still is |
+|---|---|
+| A mailbox deleted in the last 30 days | The trash folder on the server: [Mailboxes](#mailboxes) |
+| Messages or folders of a mailbox | A copy of the mail storage (AWS Backup) |
+| Mailboxes and aliases, contacts and webmail settings, calendars: deleted or changed by mistake | The nightly dumps of the databases in `/mnt/mailserver/backup/`, of the last 28 days |
+| The whole mail storage | A copy of it (AWS Backup), and a new server |
+
+Copies of the mail storage exist only with MailStorageBackupPolicy = ENABLED: one a day, kept for 35 days. You can also make
+one by hand, before a risky change for example (AWS Backup console, **Create on-demand backup**, resource type EFS).
+
+The daily copies are in the vault `aws/efs/automatic-backup-vault`, whose access policy forbids restores, so allow them once:
+AWS Backup console, **Backup vaults**, this vault, **Access policy**, **Edit**, remove the line `backup:StartRestoreJob`, **Save
+policy**. The other lines protect the copies from being deleted: leave them.
+
+The commands below are run on the server as root (`sudo -i`).
+
+#### Messages of a mailbox
+
+1. In the AWS Backup console open **Protected resources**, the file system of the server, choose the copy and **Restore**:
+   **Item-level restore**, item path `/mail/example.com/user@example.com`, **Restore to directory in source file system**. The
+   job takes some minutes. It changes nothing that is there: the files come into a new folder
+   `/mnt/mailserver/aws-backup-restore_<date>`.
+2. Put them into a folder `Restored` of the mailbox, with all folders the mailbox had on that day, and show these folders in
+   the mail programs:
+
+   ```
+   u=user@example.com
+   cd /mnt/mailserver; r=$(ls -d aws-backup-restore_* | tail -1); echo $r
+   doveadm import -u $u maildir:/mnt/mailserver/$r/mail/${u#*@}/$u Restored all
+   doveadm mailbox list -u $u 'Restored*' | xargs -d '\n' doveadm mailbox subscribe -u $u
+   ```
+
+   The user moves what is missing back to its place and deletes the rest. For a mailbox that is gone altogether, create it
+   in PostfixAdmin first and write `""` instead of `Restored`: everything goes to its old place.
+3. Delete the restored files: `rm -rf /mnt/mailserver/$r`
+
+#### A database
+
+| Database | What is in it |
+|---|---|
+| `postfix` | Domains, mailboxes with their passwords, aliases, admins (PostfixAdmin) |
+| `roundcube` | Contacts, identities and settings of the webmail |
+| `caldav` | Calendars and events |
+| `phpmyadmin`, `flashlight` | phpMyAdmin's settings, the mail storage statistics |
+
+To look something up or copy a few things over, load the dump next to the present database, and drop it afterwards:
+
+```
+cd /mnt/mailserver/backup; ls *.sql.gz
+db=roundcube night=2027-02-28
+mariadb -e "CREATE DATABASE old_$db"; gunzip -c $db.$night.sql.gz | mariadb old_$db
+mariadb -e "DROP DATABASE old_$db"          # when you have what you need
+```
+
+To go back to that night with the whole database (everything changed in it since is lost), without mail for the moment:
+
+```
+umask 077; cd /mnt/mailserver/backup
+db=roundcube night=2027-02-28
+systemctl stop crond postfix dovecot httpd php-fpm
+mariadb-dump --single-transaction $db | gzip > before-$db.sql.gz      # the present state, to be safe
+gunzip -c $db.$night.sql.gz | mariadb $db
+```
+
+After `postfix`, before you go on: mailboxes made since that night aren't in it any more, and 10 minutes after the start of
+`crond` their mail would go to the trash. This lists them; create each one again
+(`/mnt/mailserver/www/admin/padmin/scripts/postfixadmin-cli mailbox add`, or start only `httpd` and `php-fpm` and use
+PostfixAdmin):
+
+```
+comm -13 <(mariadb -N postfix -e 'SELECT username FROM mailbox' | sort) \
+  <(cd /mnt/mailserver/mail; ls -d *.*/*@* | sed 's|.*/||' | sort)
+```
+
+Then start the services again: `systemctl start php-fpm httpd dovecot postfix crond`
+
+After `caldav`, calendar programs and phones may go on showing what was made since: set up the account there again.
+
+#### The whole mail storage
+
+For the case that the file system is gone or its content is destroyed. You need a copy of it in AWS Backup (copies outlive the
+file system) and the stage 1 stack, which keeps the public address, the DNS records and the config bucket. The new server
+must have the release the data had: use the templates of that release.
+
+1. Delete the stage 2 stack, if it is still there, and create it again with the same parameters
+   ([Stage 2](#stage-2-the-server)). It makes a new, empty file system.
+2. As soon as the server is ready, log in and stop Postfix: `systemctl stop postfix`. The server doesn't know your mailboxes
+   yet and would refuse mail for them for good. Without an answer other servers keep it and try again for some days.
+3. Restore the copy into the new file system. The AWS Backup console offers only the old one, so use AWS CloudShell (the
+   terminal icon in the bar of the AWS console) in the region of the server. The first two commands make a role that may
+   restore. The ARN of the copy is in the vault, the ID of the new file system in the EFS console:
+
+   ```
+   aws iam create-role --role-name mail-storage-restore --query Role.Arn --assume-role-policy-document \
+     '{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Service":"backup.amazonaws.com"},"Action":"sts:AssumeRole"}]}'
+   aws iam attach-role-policy --role-name mail-storage-restore \
+     --policy-arn arn:aws:iam::aws:policy/service-role/AWSBackupServiceRolePolicyForRestores
+   aws backup start-restore-job --recovery-point-arn <ARN of the copy> --iam-role-arn <ARN of the role> \
+     --metadata '{"file-system-id":"<ID of the new file system>","Encrypted":"true","newFileSystem":"false"}'
+   ```
+
+   The job is under **Jobs**, **Restore jobs**, in the AWS Backup console. Half a gigabyte took two minutes in a test.
+4. On the server, when the job is completed: do both lines name the same release?
+
+   ```
+   cd /mnt/mailserver; r=$(ls -d aws-backup-restore_* | tail -1); grep flashlight= versions $r/versions
+   ```
+
+   If so, put the data in place. The databases come from the last nightly dump in the copy, as the files of a running
+   database aren't a reliable copy. The last command replaces the server once more, so that it is set up for these data:
+
+   ```
+   . /usr/local/etc/flashlight-services; systemctl stop double-inst-prot $services_efs
+   mkdir before-restore
+   for d in mail etc rspamd valkey; do
+     [ -d $r/$d ] || continue
+     [ ! -d $d ] || mv $d before-restore/
+     mv $r/$d .
+   done
+   mv $r/backup/*.sql.gz backup/
+   systemctl start mariadb; cd backup; night=$(ls postfix.*.sql.gz | tail -1 | cut -d. -f2); echo $night
+   for db in postfix roundcube phpmyadmin flashlight caldav; do gunzip -c $db.$night.sql.gz | mariadb $db; done
+   /mnt/mailserver/automation/replace-instance "restored from a copy"
+   ```
+5. After 6 to 10 minutes the server is ready with your domains, mailboxes and their passwords, aliases, mail, filters,
+   contacts, calendars, DKIM keys and your own settings files. PostfixAdmin's admins have their old passwords again (the one
+   from the first install is in `root/credentials` of the restored folder); the other passwords in `/root/credentials` are
+   those of the new server.
+6. Check the mail, then delete what is left over, and the role in the IAM console:
+   `cd /mnt/mailserver && rm -rf before-restore aws-backup-restore_* aws-backup-lost+found_*`
+
+What doesn't come back: mail that arrived after the copy was made, changes in the databases after its last nightly dump
+(22:55 in the server's time zone), and databases of your own, which aren't in the dumps. The mail queue is left out on
+purpose: its messages have been delivered since.
 
 ### Your own SPF, DKIM and DMARC records
 
