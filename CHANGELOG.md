@@ -53,12 +53,14 @@ From 1.0, upgrade to 1.4 first: a new server of 1.5 refuses the data of 1.0.
 - Webmail: its scripts, styles and images come straight from the web server, not through PHP. A page opens
   faster the first time, and several users logging in at once no longer keep each other waiting.
 - Rspamd 4.3.5 (spam filter, with the fixes of 4.3.3 and 4.3.4): a small crafted 7z attachment can no longer stall
-  it, and a 7z archive can no longer hide the names of its files from the attachment check; a crafted From address
+  it, and a 7z archive can no longer hide a blocked file from the attachment check; a crafted From address
   can no longer make the DMARC check look at another domain; attachments hidden by unusual MIME markup or encodings
   are found and checked; other crafted messages can no longer crash or stall it, or run a script in its web interface
   when they are learned there; SPF checks no longer fail for a while on some short DNS answers; fewer false
   hidden-text marks on newsletters. A message that stalls the filter twice within an hour is refused for a
   day with a temporary error (Rspamd's new protection).
+- AttachmentPolicy `Gmail` and `Strict`: mail with an archive whose list of files can't be read, crafted to hide it or
+  damaged, now goes to Junk, as mail with an encrypted archive does. Before, that only added a point.
 - Limits on outgoing mail: mail to colleagues (the sender's own mail domain) is counted apart, 200 messages an hour
   and 1000 a day, so an invitation to a large meeting no longer stops at the 30th participant. Mail to the outside
   keeps its 30 an hour and 300 a day. If you have limits of your own in `override.d/ratelimit.conf`, they stay as they

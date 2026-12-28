@@ -1608,8 +1608,9 @@ if [ "$ANTISPAM" = 'ENABLED' ]; then
     '    message = "Looks like spam, and this address forwards mail elsewhere, so it is not accepted";' "  }")
   # Attachments of risky file types (stack parameter AttachmentPolicy). Score: Rspamd's own rules only add points
   # (mime_types). Gmail: mail with an attachment of a type Gmail blocks is rejected, also when the file is inside an
-  # archive (multimap finds it, force_actions rejects with a message to the sender), and encrypted archives or
-  # archives inside archives go at least to Junk. Strict: Gmail plus more Windows code types from Outlook's list.
+  # archive (multimap finds it, force_actions rejects with a message to the sender), and encrypted archives, archives
+  # inside archives and those whose list of files can't be read (crafted to hide it, or damaged) go at least to Junk.
+  # Strict: Gmail plus more Windows code types from Outlook's list.
   # The lists come with the release (attachments-*.map, sources in their headers).
   rm -f /etc/rspamd/local.d/maps.d/attachments-*.map
   if [ -n "$attachment_lists" ]; then
@@ -1626,7 +1627,8 @@ if [ "$ANTISPAM" = 'ENABLED' ]; then
       '    expression = "BLOCKED_ATTACHMENT";' \
       '    message = "Attachments of this file type are not accepted here; share the file as a link instead";' \
       "  }" "  RISKY_ARCHIVE_JUNK {" '    action = "add header";' \
-      '    expression = "MIME_ENCRYPTED_ARCHIVE | MIME_ARCHIVE_IN_ARCHIVE";' "    least = true;" "  }")
+      '    expression = "MIME_ENCRYPTED_ARCHIVE | MIME_ARCHIVE_IN_ARCHIVE | MIME_UNREADABLE_ARCHIVE";' "    least = true;" \
+      "  }")
   fi
   rspamd_conf multimap.conf "${multimap[@]}"
   rspamd_conf force_actions.conf "rules {" "${force_actions[@]}" "}"

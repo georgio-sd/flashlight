@@ -102,8 +102,8 @@ Parameters:
     Description: >-
       Attachments of risky file types (with Antispam = ENABLED). Score: they only add points to the spam score
       (Rspamd's default). Gmail: mail with an attachment of a type Gmail blocks (exe, js, bat, iso, lnk...), also
-      inside archives, is rejected, and encrypted archives go to Junk. Strict: Gmail plus more Windows code types
-      from Outlook's blocked list (reg, url, inf, vhdx, PowerShell files...)
+      inside archives, is rejected; archives that can't be checked (encrypted, damaged) go to Junk. Strict: Gmail
+      plus more Windows code types from Outlook's blocked list (reg, url, inf, vhdx, PowerShell files...)
     Default: Score
     AllowedValues: [ Score, Gmail, Strict ]
   Antivirus:
