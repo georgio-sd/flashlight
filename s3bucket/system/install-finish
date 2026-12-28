@@ -316,6 +316,9 @@ ask_new_instance() {
 
 failed() {
   local reason=$1 status kind foreign where attempts next
+  # into the install log first: its copy in the config bucket may be all that is left (without the EFS there is no event log,
+  # and EC2 doesn't always keep the last lines of the system log)
+  echo "$(date '+%F %T') the install failed: $reason" >> $log
   if efs_lost; then
     # no rollback (the backups and the data are the other install's now) and no retry (a new instance would take
     # the EFS from the one that has it); a stack operation fails as always. The services first: they run on its data
@@ -431,6 +434,7 @@ wait_for_efs() {
           return 1 ;;
         replace)
           told=1
+          echo "$(date '+%F %T') the mail storage (EFS) couldn't be mounted for $((waited / 60)) minutes after the reboot, the server goes on trying" >> $log
           where="s3://$BUCKET_CONFIG/install-logs/waiting-$(date +%Y%m%d-%H%M%S)-$id.log"
           aws s3 cp $log "$where" --quiet || where="(upload failed) $log on the instance"
           again="It tries again every minute, and starts by itself once the storage answers"
