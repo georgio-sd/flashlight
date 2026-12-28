@@ -274,7 +274,12 @@ ready` reports it:
   would try any more. When the EFS is back, the server restarts, and the email of `efs-recover` follows.
 
 The `FAILED` line goes to the system log (EC2 console, Actions > Monitor and troubleshoot > Get system log), and the install
-log to the config bucket (`install-logs/`). In the event log a `REBOOT` line follows once the EFS is there.
+log, whose last lines say why, to the config bucket (`install-logs/`). In the event log a `REBOOT` line follows once the EFS
+is there.
+
+The connection can also break between the reboot and `READY`. After 5 minutes or more `efs-recover` restarts the server, and
+the check is made again; if `READY` had just been written, it is in the event log twice. An EFS that is mounted but
+doesn't answer isn't reported before it answers again: whoever looks at it waits with it.
 
 ### Alert emails
 
@@ -489,9 +494,10 @@ start a `mariadb.log` over 500 MB is cut to its last megabyte (`mariadb-log-trim
 
 Whatever stops MariaDB waits a minute at most: a replacement, `services-shutdown`, the end of a failed install, a restart
 of the server. After that `mariadb-stop`, which systemd runs for every stop of a MariaDB that is up, ends it by force, with a
-`WARN` line. Nothing is lost by that: MariaDB recovers at its next start as after a power failure. An ordinary stop takes a
-few seconds. The limit that comes with MariaDB's package doesn't work here: in a test such a MariaDB was still "stopping"
-after 65 minutes.
+`WARN` line. Nothing is lost by that: MariaDB recovers at its next start as after a power failure. An ordinary stop takes
+less than a second. The limit that comes with MariaDB's package doesn't work here: in a test such a MariaDB was still
+"stopping" after 65 minutes. While the EFS doesn't answer, not even force ends MariaDB: the stop then takes until the
+connection is back, about 6 minutes at most.
 
 ### After a long break
 

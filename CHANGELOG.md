@@ -42,8 +42,7 @@ folder is frozen.
   log. No data are lost by that.
 - A new server took the public address at once, before it knew that the previous one had stopped. When it then gave up, the
   address was gone with it, and mail stood still although the previous server worked. It now takes the address only once the
-  previous server has stopped and its own database runs. That also makes the time without mail a few seconds shorter when
-  settings change.
+  previous server has stopped and its own database runs.
 - A new server that couldn't reach the mail storage (EFS) after its restart stayed down without a word, and a stack update
   waited for it for up to 100 minutes. It now tries again every minute and starts once the storage is there. After 10 minutes
   a stack update fails, and the previous server comes back if the release hasn't changed; after an update to a newer release
