@@ -100,7 +100,7 @@ automation="replace-instance rebuild-check mailbox-cleanup calendar-cleanup db-b
   storage-stats forwarding-list"
 need="$efs_rpm imds instance-log instance-shutdown-log upgrade-data secrets shutdown-log.service
   $pfa_tar $pma_tar config.local.php config.inc.php storage-stats.sql
-  $automation double-inst-prot.service services-shutdown
+  $automation double-inst-prot.service services-shutdown efs-recover.service efs-recover
   main.cf master.cf $(printf '%s.cf ' $postfix_maps) dovecot.conf dovecot-mysql.conf
   $rc_tar $larry_tar config.inc.php.rc
   $cal_tar $dav_tar domain_directory.php domain_directory_book.php client_address.php calendar-config.inc.php
@@ -604,7 +604,7 @@ while [ -n "$previous" ]; do
   waited=$(( $(cut -d. -f1 /proc/uptime) - began ))
   if [ -n "$previous" ] && [ $waited -ge 180 ]; then
     if [ -n "$running" ]; then
-      refuse "the previous server (${running# }) still runs, and didn't say within 3 minutes that it has stopped its services: the databases weren't touched. If it lost its connection to the EFS for a few minutes, it comes back by itself; after a long break it may not. Then run on it: sudo pkill -9 mariadbd; sudo systemctl start double-inst-prot; or terminate it in the EC2 console. Then update again: docs/UPGRADING.md, \"If the previous server didn't stop\""
+      refuse "the previous server (${running# }) still runs, and didn't say within 3 minutes that it has stopped its services: the databases weren't touched. If it lost its connection to the EFS, it comes back by itself once it has one again. If not, run on it: sudo pkill -9 mariadbd; sudo systemctl start double-inst-prot; or terminate it in the EC2 console. Then update again: docs/UPGRADING.md, \"If the previous server didn't stop\""
     elif [ -z "$closing" ]; then
       /usr/local/sbin/instance-log WARN "the previous server ($previous) didn't say within 3 minutes that it has stopped its services, and EC2 doesn't say whether it runs; the install goes on if nobody uses the databases"
       break
@@ -959,6 +959,13 @@ put double-inst-prot.service /etc/systemd/system
 put services-shutdown /usr/bin
 chmod 700 /usr/bin/services-shutdown
 systemctl enable double-inst-prot
+#
+# After a long break of the connection to the EFS the server restarts by itself (efs-recover). install-finish enables the
+# service at READY. It acts only with "restart" in the file; with "watch" it only writes to the event log what it would do
+put efs-recover.service /etc/systemd/system
+put efs-recover /usr/local/sbin/
+chmod 755 /usr/local/sbin/efs-recover
+echo restart > /usr/local/etc/efs-recover-mode
 #
 # Configuring postfix. The package's own files stay in /etc/postfix on the instance (dynamicmaps.cf, for one,
 # registers the lmdb and mysql table types); our main.cf, master.cf and database lookups come from the release at

@@ -255,11 +255,11 @@ This can happen in an update without maintenance mode. The new server had asked 
 answer. Two servers on the same databases would destroy them, so the new one gave up. Nothing was changed. Another try ends
 the same way as long as the previous server runs and doesn't stop.
 
-First wait a few minutes. If the previous server had no connection to the mail storage for a short time, it comes back by
-itself: the event log gets its `STOP` and `RESUME` lines, and mail works. Then run the update again.
+First wait a few minutes. If the previous server had no connection to the mail storage, it comes back by itself once it has
+one again: the event log gets its `STOP` and `RESUME` lines, and mail works. Then run the update again.
 
-It doesn't always come back. After a break of more than about 10 minutes its MariaDB may hang, as it has lost the locks of
-its files. Mail is down then, as the public address went to the new server. Take one of the two ways:
+If it doesn't come back, mail is down, as the public address went to the new server. Take one of the two ways (a previous
+server of 1.5 or earlier needs them after a break of more than about 10 minutes):
 
 - **Let it take over again.** Log in to the previous server, the instance named in the message. It has another public
   address for now, see the EC2 console. Then run:
