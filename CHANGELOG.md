@@ -37,6 +37,9 @@ folder is frozen.
 - When Amazon EFS closed several connections in a row, most likely in the first minutes after a server had started, mail
   could stand still for half a minute: the EFS client waited longer before every new try. The server now has the client
   with a patch of ours and connects again at once. The patch was sent to AWS.
+- A database that hung couldn't be stopped, and a replacement of the server, or the takeover by a new one, waited for it with
+  mail down, for more than an hour in a test. It now gets a minute, then it is ended by force, with a `WARN` line in the event
+  log. No data are lost by that.
 
 ## [1.5] - 2026-12-27
 

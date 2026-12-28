@@ -707,6 +707,45 @@ EOF
 chmod 755 /usr/local/sbin/mariadb-log-trim
 printf '[Service]\nExecStartPre=-+/usr/bin/timeout -k 5 60 /usr/local/sbin/mariadb-log-trim\n' \
   > /etc/systemd/system/mariadb.service.d/log.conf
+# Stopping it takes a minute at most. A MariaDB that has lost the locks of its files doesn't end by itself (measured: it ran
+# for 65 minutes more, until it was killed), and mail stands still as long as something waits for that: a replacement, the
+# takeover by a new instance, a restart of the server. The package's own limit, 5 minutes, doesn't help: MariaDB may ask
+# systemd for more time while it ends (EXTEND_TIMEOUT_USEC), and SendSIGKILL=no forbids systemd to use force. So a script of
+# ours stops it. systemd's limit is there for the rest: a stop while MariaDB is still starting, when ExecStop isn't run.
+# (The notice of a Spot interruption comes 2 minutes before the end: all of this has to fit)
+cat > /usr/local/sbin/mariadb-stop <<'EOF'
+#!/bin/bash
+# Flashlight (base.sh; rewritten on every new instance), run by systemd to stop MariaDB: asks it to end, which takes
+# seconds, and after a minute ends it by force. No data are lost by that: MariaDB recovers at its next start, as after a
+# power failure.
+# usage: mariadb-stop PID (without a PID it has ended already)
+pid=$1
+[ -n "$pid" ] || exit 0
+# ended SECONDS: does it end within this time?
+ended() {
+  local try
+  for ((try = 0; try < $1 * 5; try++)); do
+    kill -0 $pid 2> /dev/null || return 0
+    sleep 0.2
+  done
+  return 1
+}
+kill -TERM $pid 2> /dev/null
+ended 60 && exit 0
+kill -KILL $pid 2> /dev/null
+if ended 5; then
+  text="MariaDB didn't stop within a minute and was ended by force. No data are lost: it recovers at its next start"
+else
+  text="MariaDB didn't stop within a minute, and force doesn't end it either, as long as the EFS doesn't answer"
+fi
+echo "$text"
+# (the event log is on the EFS, which may not answer)
+timeout -s KILL 5 /usr/local/sbin/instance-log WARN "$text" > /dev/null
+exit 0
+EOF
+chmod 755 /usr/local/sbin/mariadb-stop
+printf '%s\n' '[Service]' 'ExecStop=-+/usr/local/sbin/mariadb-stop $MAINPID' 'TimeoutStopSec=90' 'SendSIGKILL=yes' \
+  > /etc/systemd/system/mariadb.service.d/stop.conf
 systemctl daemon-reload
 systemctl enable mariadb
 #

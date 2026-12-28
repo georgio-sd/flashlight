@@ -608,8 +608,7 @@ sudo /mnt/mailserver/automation/replace-instance "security fix"
 
 The text goes to the event log. Mail is down for 6 to 10 minutes, the data stay.
 
-If the command hangs for more than 5 minutes, a service doesn't stop. Log in a second time and run
-`sudo pkill -9 mariadbd`: the command then goes on, and no data are lost. If that doesn't help, or you can't log in,
+The command first stops the services, usually within seconds. If it hangs for more than 5 minutes, or you can't log in,
 terminate the instance in the EC2 console: its Auto Scaling group starts a new one.
 
 A stack update that changes nothing doesn't replace the server.
@@ -1253,8 +1252,7 @@ df -h /
 - The first command shows lines of the last minutes: the server had no connection to its mail storage for a long time,
   and MariaDB hangs since then, although it is shown as `active`; its log can fill the disk. The server restarts itself
   as soon as the storage answers again ([After a long break](ARCHITECTURE.md#after-a-long-break)). If it didn't, run
-  `sudo pkill -9 mariadbd`: MariaDB starts again by itself after 30 seconds, with all of its data. Don't use
-  `systemctl restart` for MariaDB here: it would hang.
+  `sudo systemctl restart mariadb`: after about a minute MariaDB runs again, with all of its data.
 - A service isn't `active`: `sudo systemctl status <service>` says why, `sudo systemctl restart <service>` starts it.
 - Nothing helps: [replace the server](#replacing-the-server-now).
 

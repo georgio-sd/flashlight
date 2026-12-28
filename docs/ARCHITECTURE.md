@@ -459,13 +459,18 @@ A short break takes no lock away from the server that holds it. After more than 
 gives its locks up as soon as **another client asks for them**, so nothing may ask while the server may be alive. After a
 long break they are gone without anyone asking: measured, a server still had them after 8 minutes, but not after 20.
 
-The programs aren't told that their locks are gone. MariaDB looks alive, but every write to `ibdata1` fails, it can't be
-stopped any more (`systemctl stop` doesn't end), and its log grows by hundreds of MB a minute until the disk is full. You
+The programs aren't told that their locks are gone. MariaDB looks alive, but every write to `ibdata1` fails, it doesn't end
+any more when it is asked to, and its log grows by hundreds of MB a minute until the disk is full. You
 recognize this by the lines `InnoDB: IO Error: 5 during write` in `/var/log/mariadb/mariadb.log`, not by the kernel's
 `NFS: ... lost N locks` (see [below](#what-nfs-lost-n-locks-means)). The server gets out of it by itself, as the next section
-says. By hand, `sudo pkill -9 mariadbd` does it on that server: systemd starts MariaDB again after 30 seconds, with all of
-its data. Before each start a `mariadb.log` over 500 MB is cut to its last megabyte (`mariadb-log-trim`), so the disk has
+says. By hand, `sudo systemctl restart mariadb` does it on that server, within about a minute, with all of the data.
+Before each start a `mariadb.log` over 500 MB is cut to its last megabyte (`mariadb-log-trim`), so the disk has
 room again.
+
+Whatever stops MariaDB waits a minute at most: a replacement, `services-shutdown`, the end of a failed install, a restart of
+the server. After that `mariadb-stop`, which systemd runs for every stop, ends it by force, with a `WARN` line. Nothing is lost
+by that: MariaDB recovers at its next start as after a power failure. An ordinary stop takes a few seconds. The limit that
+comes with MariaDB's package doesn't work here: in a test such a MariaDB was still "stopping" after 65 minutes.
 
 ### After a long break
 
