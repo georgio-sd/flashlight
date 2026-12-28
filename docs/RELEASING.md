@@ -270,8 +270,10 @@ The release fixes what was done on `develop` and builds the bridge from the prev
    in a Python 3.12 environment, `pip download --only-binary=:all: oletools colorclass python-magic`, then one line
    `name==version --hash=sha256:...` per downloaded file.
 8. **efs-utils package.** Look at the efs-utils releases (https://github.com/aws/efs-utils/releases) newer than
-   ours (`efs_rpm` in `base.sh`) and read what they change. Rebuild only for a security fix or a fix that matters
-   to Flashlight (mounting, TLS, efs-proxy, the watchdog), as in [build/efs-utils.md](../build/efs-utils.md):
+   ours (`efs_rpm` in `base.sh`) and read what they change. Ours has a patch: if a newer release fixes the same
+   (https://github.com/aws/efs-utils/issues/396), take that release without the patch. Rebuild otherwise only for a
+   security fix or a fix that matters to Flashlight (mounting, TLS, efs-proxy, the watchdog), as in
+   [build/efs-utils.md](../build/efs-utils.md):
    upload the package to `packages/`, update its name in `base.sh` (`efs_rpm`) and in the stage 1 `Files` list,
    update the version, date and SHA-256 in build/efs-utils.md, and test a fresh install and an instance
    replacement with it.

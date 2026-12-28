@@ -1,0 +1,263 @@
+diff --git a/src/proxy/src/controller.rs b/src/proxy/src/controller.rs
+index c7b2cda..7cae842 100644
+--- a/src/proxy/src/controller.rs
++++ b/src/proxy/src/controller.rs
+@@ -51,6 +51,11 @@ pub const DEFAULT_RECONNECT_BACKOFF_CAP: Duration = Duration::from_secs(60);
+ // accepted and then immediately fails still backs off.
+ pub const MIN_HEALTHY_INCARNATION: Duration = Duration::from_secs(10);
+ 
++// EFS ends young connections in an orderly way now and then, a few in a row, seconds apart, after it
++// has answered on them. It is reachable all the time, so the wait doesn't grow; it only keeps the
++// loop from spinning.
++pub const ORDERLY_CLOSE_DELAY: Duration = Duration::from_millis(250);
++
+ /// `base * 2^failures`, capped. `failures` is the count before the current attempt.
+ fn reconnect_backoff_ceiling(failures: u32) -> Duration {
+     let base = DEFAULT_RECONNECT_BACKOFF_BASE;
+@@ -572,7 +577,7 @@ impl<S: ProxyStream> Controller<S> {
+                 }
+                 StatusLoopResult::Break => false,
+             };
+-            let backoff = self.on_incarnation_end(incarnation_start.elapsed(), handed_over);
++            let lived = incarnation_start.elapsed();
+ 
+             if let Some(count) = self.restart_count.checked_add(1) {
+                 self.restart_count = count;
+@@ -598,13 +603,18 @@ impl<S: ProxyStream> Controller<S> {
+                 Some(ShutdownReason::NeedsRestart) => {
+                     debug!("Proxy restarting with ShutdownReason::NeedsRestart")
+                 }
++                Some(ShutdownReason::ClosedByServer) => {
++                    debug!("Proxy restarting with ShutdownReason::ClosedByServer")
++                }
+                 Some(ShutdownReason::Unmount) => {
+                     debug!("Proxy restarting with ShutdownReason::Unmount")
+                 }
+                 reason => return reason,
+             }
+ 
+-            if backoff.is_some() && self.reconnect_attempts_exhausted() {
++            let closed_by_server = shutdown_reason == Some(ShutdownReason::ClosedByServer);
++            let backoff = self.on_incarnation_end(lived, handed_over, closed_by_server);
++            if backoff.is_some() && !closed_by_server && self.reconnect_attempts_exhausted() {
+                 return Some(self.exit_reconnect_attempts_exhausted().await);
+             }
+ 
+@@ -617,6 +627,15 @@ impl<S: ProxyStream> Controller<S> {
+                         "conn={conn} event=incarnation_short_lived fsId={fs_id} Incarnation ended within {MIN_HEALTHY_INCARNATION:?}. \
+                          Reconnecting immediately (consecutive failures: {failures})"
+                     );
++                } else if closed_by_server {
++                    info!(
++                        "conn={conn} event=closed_by_server fsId={fs_id} EFS closed the connection within {MIN_HEALTHY_INCARNATION:?}. \
++                         Reconnecting in {backoff:?}"
++                    );
++                    tokio::select! {
++                        _ = tokio::time::sleep(backoff) => {}
++                        _ = token.cancelled() => return None,
++                    }
+                 } else {
+                     warn!(
+                         "conn={conn} event=incarnation_short_lived fsId={fs_id} Incarnation ended within {MIN_HEALTHY_INCARNATION:?}. \
+@@ -657,8 +676,14 @@ impl<S: ProxyStream> Controller<S> {
+ 
+     /// Counts a short-lived incarnation as a failed connect and returns the backoff before the
+     /// next accept; `None` if it wasn't a failure. A single short incarnation (e.g. a one-off
+-    /// reset) gets a zero backoff; only repeated ones wait.
+-    fn on_incarnation_end(&mut self, lived: Duration, handed_over: bool) -> Option<Duration> {
++    /// reset) gets a zero backoff; only repeated ones wait. One that EFS answered on and
++    /// then closed in an orderly way had worked, so it doesn't make the backoff grow.
++    fn on_incarnation_end(
++        &mut self,
++        lived: Duration,
++        handed_over: bool,
++        closed_by_server: bool,
++    ) -> Option<Duration> {
+         if lived >= MIN_HEALTHY_INCARNATION {
+             self.consecutive_connect_failures = 0;
+             return None;
+@@ -667,6 +692,13 @@ impl<S: ProxyStream> Controller<S> {
+             return None;
+         }
+         let failures = self.consecutive_connect_failures;
++        if closed_by_server {
++            self.consecutive_connect_failures = failures.max(1);
++            return Some(match failures {
++                0 => Duration::ZERO,
++                _ => ORDERLY_CLOSE_DELAY,
++            });
++        }
+         self.consecutive_connect_failures = failures.saturating_add(1);
+         Some(match failures {
+             0 => Duration::ZERO,
+@@ -1429,18 +1461,64 @@ mod tests {
+         let short = Duration::from_secs(1);
+ 
+         assert_eq!(
+-            controller.on_incarnation_end(short, false),
++            controller.on_incarnation_end(short, false, false),
+             Some(Duration::ZERO)
+         );
+-        assert!(controller.on_incarnation_end(short, false).unwrap() > Duration::ZERO);
++        assert!(controller.on_incarnation_end(short, false, false).unwrap() > Duration::ZERO);
+         assert_eq!(controller.consecutive_connect_failures, 2);
+ 
+         assert!(controller
+-            .on_incarnation_end(MIN_HEALTHY_INCARNATION, false)
++            .on_incarnation_end(MIN_HEALTHY_INCARNATION, false, false)
++            .is_none());
++        assert_eq!(controller.consecutive_connect_failures, 0);
++    }
++
++    // A series of orderly closes by EFS: the first reconnect at once, the next ones after a short
++    // wait that doesn't grow.
++    #[tokio::test]
++    async fn orderly_closes_do_not_make_the_backoff_grow() {
++        let publisher = Arc::new(MockCloudWatchClient::new());
++        let mut controller = make_test_controller(publisher, Duration::from_secs(60)).await;
++        let short = Duration::from_secs(4);
++
++        assert_eq!(
++            controller.on_incarnation_end(short, false, true),
++            Some(Duration::ZERO)
++        );
++        for _ in 0..20 {
++            assert_eq!(
++                controller.on_incarnation_end(short, false, true),
++                Some(ORDERLY_CLOSE_DELAY)
++            );
++        }
++        assert_eq!(controller.consecutive_connect_failures, 1);
++
++        assert!(controller
++            .on_incarnation_end(MIN_HEALTHY_INCARNATION, false, true)
+             .is_none());
+         assert_eq!(controller.consecutive_connect_failures, 0);
+     }
+ 
++    // Errors on the connection back off as before, also after an orderly close; an orderly close
++    // between them doesn't clear what they have counted.
++    #[tokio::test]
++    async fn errors_still_back_off_between_orderly_closes() {
++        let publisher = Arc::new(MockCloudWatchClient::new());
++        let mut controller = make_test_controller(publisher, Duration::from_secs(60)).await;
++        let short = Duration::from_secs(1);
++
++        controller.on_incarnation_end(short, false, true);
++        let first = controller.on_incarnation_end(short, false, false).unwrap();
++        assert!(first >= Duration::from_millis(500));
++        controller.on_incarnation_end(short, false, false);
++        assert_eq!(controller.consecutive_connect_failures, 3);
++        controller.on_incarnation_end(short, false, true);
++        assert_eq!(controller.consecutive_connect_failures, 3);
++        assert!(
++            controller.on_incarnation_end(short, false, false).unwrap() >= Duration::from_secs(2)
++        );
++    }
++
+     // A scale-up handover is not a failure, but a long-lived one still clears the counter.
+     #[tokio::test]
+     async fn handover_resets_the_counter_only_if_long_lived() {
+@@ -1449,12 +1527,12 @@ mod tests {
+         controller.consecutive_connect_failures = 2;
+ 
+         assert!(controller
+-            .on_incarnation_end(Duration::from_secs(1), true)
++            .on_incarnation_end(Duration::from_secs(1), true, false)
+             .is_none());
+         assert_eq!(controller.consecutive_connect_failures, 2);
+ 
+         assert!(controller
+-            .on_incarnation_end(MIN_HEALTHY_INCARNATION, true)
++            .on_incarnation_end(MIN_HEALTHY_INCARNATION, true, false)
+             .is_none());
+         assert_eq!(controller.consecutive_connect_failures, 0);
+     }
+diff --git a/src/proxy/src/rpc/rpc_domain.rs b/src/proxy/src/rpc/rpc_domain.rs
+index 8e03eaa..070520a 100644
+--- a/src/proxy/src/rpc/rpc_domain.rs
++++ b/src/proxy/src/rpc/rpc_domain.rs
+@@ -203,12 +203,22 @@ impl<S: ProxyStream> ServerSocketReader<S> for RpcServerReader {
+     async fn run(&mut self, mut read_half: ReadHalf<S>, shutdown: ShutdownHandle) {
+         let shutdown_reason: Option<ShutdownReason>;
+         let mut reader = BufferedRpcReader::new(read_half, /*read_count*/ None);
++        let mut answered = false;
+         loop {
+             let rpc_batch = match reader.read().await {
+-                Ok(batch) => batch,
++                Ok(batch) => {
++                    answered = true;
++                    batch
++                }
+                 Err(e) => {
+                     drop(reader);
+-                    shutdown_reason = Some(Self::get_shutdown_reason(&e));
++                    // An end before the first answer stays a failure: EFS may be turning us away.
++                    shutdown_reason = Some(match e {
++                        RpcBufferedReaderError::EndOfFile if answered => {
++                            ShutdownReason::ClosedByServer
++                        }
++                        _ => Self::get_shutdown_reason(&e),
++                    });
+                     break;
+                 }
+             };
+@@ -474,6 +484,44 @@ mod tests {
+         assert_eq!(waiter.recv().await, Some(ShutdownReason::NeedsRestart));
+     }
+ 
++    // EFS answers and then ends the connection: not a failure. Without an answer it is one.
++    #[tokio::test]
++    async fn test_rpc_server_reader_end_of_file_after_an_answer_is_closed_by_server() {
++        for (answers, expected) in [
++            (1, ShutdownReason::ClosedByServer),
++            (0, ShutdownReason::NeedsRestart),
++        ] {
++            let (tx, _rx) = mpsc::channel(32);
++            let mut socket_reader = RpcServerReader {
++                dispatcher: RpcServerDispatcher { sender: tx },
++            };
++
++            let (client, mut server) = tokio::io::duplex(1024);
++            let (read_half, _write_half) = split(client);
++            for _ in 0..answers {
++                let (buffer, _) = generate_rpc_msg_fragments(RPC_MIN_SIZE, 1);
++                server.write_all(&buffer).await.unwrap();
++            }
++            drop(server);
++
++            let (shutdown, mut waiter) = ShutdownHandle::new(CancellationToken::new());
++            ServerSocketReader::run(&mut socket_reader, read_half, shutdown).await;
++
++            assert_eq!(waiter.recv().await, Some(expected));
++        }
++    }
++
++    #[test]
++    fn test_server_reader_io_error_is_needs_restart() {
++        let error = RpcBufferedReaderError::IoError(std::io::Error::from(
++            std::io::ErrorKind::ConnectionReset,
++        ));
++        assert_eq!(
++            ServerReaderErrorHandler::get_shutdown_reason(&error),
++            ShutdownReason::NeedsRestart
++        );
++    }
++
+     #[tokio::test]
+     async fn test_rpc_server_reader_process_batch_send_error_is_needs_restart() {
+         let (tx, rx) = mpsc::channel(32);
+diff --git a/src/proxy/src/shutdown.rs b/src/proxy/src/shutdown.rs
+index ab2568d..168001a 100644
+--- a/src/proxy/src/shutdown.rs
++++ b/src/proxy/src/shutdown.rs
+@@ -5,6 +5,9 @@ use tokio_util::sync::CancellationToken;
+ #[derive(Debug, Clone, Eq, PartialEq)]
+ pub enum ShutdownReason {
+     NeedsRestart,
++    // EFS answered on the connection and then ended it in an orderly way. The proxy restarts as
++    // after NeedsRestart, but this isn't a failed connect.
++    ClosedByServer,
+     UnexpectedError,
+     Unmount,
+     FrameSizeExceeded,

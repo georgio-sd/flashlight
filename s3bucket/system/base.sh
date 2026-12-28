@@ -86,7 +86,7 @@ stop_install() { echo "base.sh stopped itself: $1"; exit 1; }
 # A file that the script uses must be in this list (and in the stage 1 Files list). upgrade-data takes the migrations
 # and the applications' packages from the folder too (FLASHLIGHT_FILES). It is deleted at the end of the script.
 export FLASHLIGHT_FILES=/root/flashlight-files
-efs_rpm=amazon-efs-utils-4.0.2-1.el10.x86_64.rpm
+efs_rpm=amazon-efs-utils-4.0.2-1.fl2.el10.x86_64.rpm
 rspamd_rpm=rspamd-4.3.5-1.el10.x86_64.rpm
 pfa_tar=postfixadmin-v4.0.7-php74.tar.gz
 pma_tar=phpMyAdmin-5.2.3-all-languages.tar.gz

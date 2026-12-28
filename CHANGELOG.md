@@ -19,7 +19,7 @@ folder is frozen.
 | Rspamd (spam filter) | 4.3.5 | 4.3.5 |
 | oletools (macro check in attachments) | 0.60.2 | 0.60.2 |
 | olefy (connects oletools to Rspamd) | 9c01c57 | 9c01c57 |
-| amazon-efs-utils (EFS client) | 4.0.2 | 4.0.2 |
+| amazon-efs-utils (EFS client) | 4.0.2 | **4.0.2 with a patch** |
 | Kolab calendar plugins (webmail calendar) | 3.6.1 | 3.6.1 |
 | SabreDAV (CalDAV/CardDAV server) | 4.7.1 | 4.7.1 |
 | libphonenumber (phone numbers) | 9.0.46 | 9.0.46 |
@@ -31,6 +31,12 @@ folder is frozen.
   `REBOOT` line, and with AlertEmail you get an email. If the storage can't be reached when the server starts, it keeps
   trying, and mail works once it is there. How it works, and how to switch it off: docs/ARCHITECTURE.md, "After a long
   break".
+
+### Fixed
+
+- When Amazon EFS closed several connections in a row, most likely in the first minutes after a server had started, mail
+  could stand still for half a minute: the EFS client waited longer before every new try. The server now has the client
+  with a patch of ours and connects again at once. The patch was sent to AWS.
 
 ## [1.5] - 2026-12-27
 

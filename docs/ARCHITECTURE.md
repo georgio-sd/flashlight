@@ -533,11 +533,11 @@ the breaks that came by themselves count here.
   `InnoDB: IO Error`, and that is the sign to look for. `efs-recover` doesn't go by the kernel's line either: it only looks
   at how long the EFS didn't answer.
 
-If EFS closes several connections in a row, the programs may have to wait. `efs-proxy`, the part of amazon-efs-utils
-that encrypts the connection, counts a connection closed within 10 seconds as a failure and waits longer before every
-new try. In the longest series, right after a reboot, the waits added up to 27 seconds. Nothing is lost meanwhile: the
-programs go on when the connection is back. We [reported this to AWS](https://github.com/aws/efs-utils/issues/396),
-with a patch.
+At times EFS closes several connections in a row. `efs-proxy`, the part of amazon-efs-utils that encrypts the
+connection, counts a connection closed within 10 seconds as a failure and waits longer before every new try. In the
+longest series, right after a reboot, the waits added up to 27 seconds, and all programs waited with it. The server's
+amazon-efs-utils has a patch of ours for this (`build/efs-utils.md`): it connects again at once, and after a quarter of a
+second when that happens again. We [sent it to AWS](https://github.com/aws/efs-utils/issues/396) too.
 
 ## Configuration: Flashlight's and the admin's
 
