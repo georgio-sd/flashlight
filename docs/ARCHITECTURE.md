@@ -149,12 +149,11 @@ associations, SNS subscriptions), short-lived Spot requests, and the network obj
    - makes sure that no other MariaDB has the databases open and starts MariaDB;
    - takes the Elastic IP. Whatever ends the install before this leaves the address with the previous server;
    - if the data are from an older release, backs them up and upgrades them (see [UPGRADING](UPGRADING.md)); the upgrade
-     stays open until READY. From its start the data are recorded as this release's, so an older instance doesn't take them back in the middle of it.
-     An upgrade that another install
-     left open (its instance was gone before READY: a Spot interruption, or another instance took the EFS over), to
-     this release or an older one, may have stopped halfway, so the data first go back to its backup, then are
-     upgraded afresh;
-     creates the database of the storage statistics where it is missing;
+     stays open until READY. From its start the data are recorded as this release's, so an older instance doesn't take
+     them back in the middle of it. An upgrade that another install left open (its instance was gone before READY: a Spot
+     interruption, or another instance took the EFS over), to this release or an older one, may have stopped halfway, so
+     the data first go back to its backup, then are upgraded afresh;
+   - creates the database of the storage statistics where it is missing;
    - on existing data, updates a web application whose installed package (in `versions`) is older than the
      release's, with its own upgrade steps, a backup, and a restore on a failure;
    - on the first install only: creates the databases, the passwords, the certificates (a later install
@@ -174,15 +173,17 @@ associations, SNS subscriptions), short-lived Spot requests, and the network obj
    schedules a check for after the reboot; on failure, see below. After a good install the instance reboots, into
    the new kernel if the update brought one. A failed install doesn't reboot, so the services configured before
    the failure never start on a half-configured server. Nor does one whose EFS another instance has taken over.
-6. **`install-finish ready`** runs once after the reboot: when all services of the list are up and the EFS is still
-   this instance's, it writes `READY` to the event log and signals SUCCESS to CloudFormation. It waits up to 6
-   minutes for the services (they start one after another, see [Services](#services)), during a stack operation
-   not beyond the 88th minute of the group's 100, which leaves time to bring the data back. Before `READY` it takes the
-   Elastic IP once more, as an older instance that was just coming back may have taken it, if the install didn't learn
-   from EC2 whether that one had stopped. If this fails, there is a `WARN` line and an email, and the install goes on. If
-   CloudFormation doesn't take the signal, it is repeated as long as the operation runs; if the operation then fails all the same, there
-   is a `WARN` line and an alert email. It needs the instance's ID from the instance metadata and waits up to 3 minutes for it; without
-   it there is no check, only a `FAILED` line with the command that makes the check later.
+6. **`install-finish ready`** runs after the reboot, by a service of its own that needs neither the EFS nor cron
+   (`flashlight-ready`, until the check is done). First it waits for the EFS, see
+   [below](#when-a-new-server-cant-reach-the-efs). When all services of the list are up and the EFS is still this
+   instance's, it writes `READY` to the event log and signals SUCCESS to CloudFormation. It waits up to 6 minutes for the
+   services (they start one after another, see [Services](#services)), during a stack operation not beyond the 88th minute
+   of the group's 100, which leaves time to bring the data back. Before `READY` it takes the Elastic IP once more, as an
+   older instance that was just coming back may have taken it, if the install didn't learn from EC2 whether that one had
+   stopped. If this fails, there is a `WARN` line and an email, and the install goes on. If CloudFormation doesn't take
+   the signal, it is repeated as long as the operation runs; if the operation then fails all the same, there is a `WARN`
+   line and an alert email. It needs the instance's ID from the instance metadata and waits up to 3 minutes for it;
+   without it there is no check, only a `FAILED` line with the command that makes the check later.
 
 An install takes 6 to 10 minutes from the instance's start to READY, depending on the instance type and on
 whether the antivirus database must be downloaded.
@@ -220,7 +221,7 @@ limit stops it first, and the data go back before CloudFormation deletes the ins
 | `base.sh` | 31 | 3 to 10; 14 when it first undoes an unfinished upgrade |
 | `user-script.sh` | 11 | the admin's |
 | Reboot | 6 | under 1 |
-| `READY` and the Elastic IP | 7 | under 1, up to 4 |
+| `READY` and the Elastic IP; without the EFS 10 minutes, but never beyond the 88th | 7 | under 1, up to 4 |
 | Bringing the data back, the log, the signal | 12 | 4 to 7 |
 | All | 100 | |
 
@@ -258,6 +259,23 @@ by then, so `install-finish` doesn't take it for a failure.
 This also catches a stage 2 that was updated to a new release before stage 1: the config bucket has no `install-start` (up
 to 1.4), nothing is installed, and the email asks about stage 1.
 
+### When a new server can't reach the EFS
+
+The EFS was there during the install, but after the reboot its mount can fail: the services don't start then, and there is no
+event log to write to. `efs-recover` asks for the mount every minute, and once it works it restarts the server, whose check
+then begins anew (see [After a long break](#after-a-long-break)). If the EFS isn't there after 10 minutes, `install-finish
+ready` reports it:
+
+- **During a stack create or update** the install has failed: FAILURE, the stack is rolled back, and the previous server,
+  which has stopped its services but not lost its EFS, comes back. Only after an update to a newer release it can't use the
+  data any more: run the update again, the new install brings them back first.
+- **After a replacement by the Auto Scaling group** the previous server is gone. The new one stays and goes on trying, for as
+  long as it takes, with an alert email. Another instance would need the same EFS, and after three failed installs nobody
+  would try any more. When the EFS is back, the server restarts, and the email of `efs-recover` follows.
+
+The `FAILED` line goes to the system log (EC2 console, Actions > Monitor and troubleshoot > Get system log), and the install
+log to the config bucket (`install-logs/`). In the event log a `REBOOT` line follows once the EFS is there.
+
 ### Alert emails
 
 Only with the AlertEmail parameter (up to 3 addresses); without it, none of this is created. Stage 2 creates an
@@ -273,6 +291,7 @@ with it subscribes it again. The server never subscribes anyone itself.
 | An install after a replacement failed | `install-finish` | The first failure ("retrying"; a new instance tries 5 minutes later), the last of 3 failures within 3 hours ("server is DOWN"; that instance stays up for diagnosis), and the first working install after failures ("up again"; the newest failure log it reported is kept in `log/alert-last-failure` on EFS, so each run of failures gets one). If the stack's status can't be read, one email ("no retry") and no further attempt. Stack creates and updates send none: the person running them watches |
 | CloudFormation didn't take the SUCCESS signal of a server that works | `install-finish` | One, also during a stack create or update: the stack rolls back and deletes this server, so the update must be run again |
 | The server is READY, but its upgrade of the data couldn't be closed, or its ID couldn't be read for the check | `install-finish` | One, also during a stack create or update, with the command to run |
+| A new server can't mount the EFS for 10 minutes after its reboot, after a replacement (see [above](#when-a-new-server-cant-reach-the-efs)) | `install-finish` | One, and that of `efs-recover` once it works |
 | The Elastic IP couldn't be taken once more before `READY` | `install-finish` | One |
 | The DNS records of the mail domains couldn't all be checked during an install on existing data | `base.sh` | One, also during a stack create or update, with the command to run |
 | The newer instance is gone, but the older one can't read which release the data belong to for 6 minutes | `services-shutdown` | One, and one more ("up again") when it is back |
@@ -352,10 +371,10 @@ its own ID, from each server whose flag it found, and asks EC2 about those that 
 
 An install that ends there hasn't touched the databases, nor the public address, so a previous server that never stopped
 goes on receiving mail. It writes the flags of the servers it asked about again: the next attempt finds them and asks once
-more. Its own flag stays too, so a previous server that had no connection to the
-EFS sees it when the connection is back, stops, and takes over again once the new one is gone (after a long break with the
-help of `efs-recover`, see [After a long break](#after-a-long-break)). One whose `services-shutdown` doesn't run doesn't see
-any flag: its mail works on, but every update ends the same way until the admin starts the service. What to do:
+more. Its own flag stays too, so a previous server that had no connection to the EFS sees it when the connection is back,
+stops, and takes over again once the new one is gone (after a long break with the help of `efs-recover`, see [After a long
+break](#after-a-long-break)). One whose `services-shutdown` doesn't run doesn't see any flag: its mail works on, but every
+update ends the same way until the admin starts the service. What to do:
 [UPGRADING](UPGRADING.md#if-the-previous-server-didnt-stop).
 
 Before it starts MariaDB, `base.sh` also tries the lock that a running one holds on `mysql/aria_log_control` (it holds
@@ -461,18 +480,17 @@ A short break takes no lock away from the server that holds it. After more than 
 gives its locks up as soon as **another client asks for them**, so nothing may ask while the server may be alive. After a
 long break they are gone without anyone asking: measured, a server still had them after 8 minutes, but not after 20.
 
-The programs aren't told that their locks are gone. MariaDB looks alive, but every write to `ibdata1` fails, it doesn't end
-any more when it is asked to, and its log grows by hundreds of MB a minute until the disk is full. You
-recognize this by the lines `InnoDB: IO Error: 5 during write` in `/var/log/mariadb/mariadb.log`, not by the kernel's
-`NFS: ... lost N locks` (see [below](#what-nfs-lost-n-locks-means)). The server gets out of it by itself, as the next section
-says. By hand, `sudo systemctl restart mariadb` does it on that server, within about a minute, with all of the data.
-Before each start a `mariadb.log` over 500 MB is cut to its last megabyte (`mariadb-log-trim`), so the disk has
-room again.
+The programs aren't told that their locks are gone. MariaDB looks alive, but every write to `ibdata1` fails, it doesn't
+end any more when it is asked to, and its log grows by hundreds of MB a minute until the disk is full. You recognize this
+by the lines `InnoDB: IO Error: 5 during write` in `/var/log/mariadb/mariadb.log`, not by the kernel's `NFS: ... lost N
+locks` (see [below](#what-nfs-lost-n-locks-means)). The server gets out of it by itself, as the next section says. By
+hand, `sudo systemctl restart mariadb` does it on that server, within about a minute, with all of the data. Before each
+start a `mariadb.log` over 500 MB is cut to its last megabyte (`mariadb-log-trim`), so the disk has room again.
 
-Whatever stops MariaDB waits a minute at most: a replacement, `services-shutdown`, the end of a failed install, a restart of
-the server. After that `mariadb-stop`, which systemd runs for every stop, ends it by force, with a `WARN` line. Nothing is lost
-by that: MariaDB recovers at its next start as after a power failure. An ordinary stop takes a few seconds. The limit that
-comes with MariaDB's package doesn't work here: in a test such a MariaDB was still "stopping" after 65 minutes.
+Whatever stops MariaDB waits a minute at most: a replacement, `services-shutdown`, the end of a failed install, a restart
+of the server. After that `mariadb-stop`, which systemd runs for every stop, ends it by force, with a `WARN` line. Nothing
+is lost by that: MariaDB recovers at its next start as after a power failure. An ordinary stop takes a few seconds. The
+limit that comes with MariaDB's package doesn't work here: in a test such a MariaDB was still "stopping" after 65 minutes.
 
 ### After a long break
 
@@ -504,10 +522,12 @@ as at any boot, with a `REBOOT` line and an email after it. If another instance 
 no restart: `services-shutdown` sees its flag and waits. An EFS that was mounted since the boot and isn't any more is left
 alone, as somebody has unmounted it.
 
-`install-finish` enables the service at `READY`. If it can't see the mount any more, or its lease, for 5 minutes, there is one
-`WARN` line. It acts only if `/usr/local/etc/efs-recover-mode` says `restart`, as `base.sh` writes it. With anything else, or
-without the file, it only watches: a `WARN` line says what it would have done. The file is made anew on every new
-instance, so to keep it from acting put the line `echo watch > /usr/local/etc/efs-recover-mode` into `user-script.sh`.
+`install-finish` enables the service after a good install, so it is there from the reboot on, also for a new server whose
+EFS can't be mounted then (see [When a new server can't reach the EFS](#when-a-new-server-cant-reach-the-efs)). If it
+can't see the mount any more, or its lease, for 5 minutes, there is one `WARN` line. It acts only if
+`/usr/local/etc/efs-recover-mode` says `restart`, as `base.sh` writes it. With anything else, or without the file, it only
+watches: a `WARN` line says what it would have done. The file is made anew on every new instance, so to keep it from
+acting put the line `echo watch > /usr/local/etc/efs-recover-mode` into `user-script.sh`.
 
 ### What "NFS: lost N locks" means
 
@@ -595,6 +615,7 @@ every install; lines outside belong to the admin.
 | cron, timers | Scheduled jobs, log rotation, certificate renewal | |
 | double-inst-prot | Only one instance at a time | |
 | efs-recover | A restart after a long break of the connection to EFS | |
+| flashlight-ready | The check of a new server after its reboot, then `READY`; off once it is done | |
 | autoshutdown | Spot interruption watcher (Spot) | |
 | nftables | The instance metadata for root only; webmail's network access; fail2ban's bans | |
 | shutdown-log | `SHUTDOWN` and `REBOOT` lines in the event log | |
@@ -969,7 +990,6 @@ test CA; switching to `production` with a stack update replaces it on the next n
 
 | When | Job |
 |---|---|
-| At every boot | `cron-boot-runner`: one-time jobs after the final reboot of an install (the READY check of `install-finish`) |
 | Every 10 minutes | `mailbox-cleanup`: mail of mailboxes deleted in PostfixAdmin moves to `mail/.deleted/`, their Roundcube data are deleted; `calendar-cleanup` deletes their calendars, other people's access to them and the webmail's cache of them, keeping each calendar with events as an `.ics` file in the same trash folder; trash older than 30 days is deleted for good |
 | Every 10 minutes | `outbound-alert` (spam filter): warns the admin about mailboxes that may have been taken over (see [Outgoing mail and compromised mailboxes](#outgoing-mail-and-compromised-mailboxes)) |
 | Daily 04:15 | `storage-stats`: the night's snapshot for the Mail storage statistics page (see [Mail storage statistics](#mail-storage-statistics)) |

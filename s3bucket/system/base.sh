@@ -473,14 +473,6 @@ get_signatures() {
 }
 if [ "$ANTISPAM" = 'ENABLED' ] && [ "$ANTIVIRUS" = 'ENABLED' ] && ! signatures /mnt/mailserver/clamav; then get_signatures; fi
 #
-# One-time jobs after the final reboot: /etc/cron.once runs once from @reboot. install-finish puts the
-# READY check there (services up -> READY and the CloudFormation signal), only after a good install.
-cd ~
-mkdir -p /etc/cron.once
-printf '#!/bin/bash\n#\nfor script in `find /etc/cron.once -type f`; do $script; rm $script; done\n' \
-  > /usr/bin/cron-boot-runner
-chmod 744 /usr/bin/cron-boot-runner
-#
 # ---------------------------------------------------------------------------------------------------------------------
 # Taking the EFS over
 #
@@ -984,8 +976,6 @@ crontab=/mnt/mailserver/etc/crontab
 {
   echo '# Flashlight begin: our jobs, rewritten at every install (add your own jobs outside this block)'
   echo 'MAILTO=""'
-  # one-time jobs after the final reboot of an install (READY check)
-  echo '@reboot         root /usr/bin/cron-boot-runner'
   # database backups, kept 28 days
   echo '55  22  *  *  * root /mnt/mailserver/automation/db-backup'
   # mailboxes deleted in PostfixAdmin: their mail goes to the trash, kept 30 days
@@ -1016,7 +1006,8 @@ chmod 700 /usr/bin/services-shutdown
 systemctl enable double-inst-prot
 #
 # After a long break of the connection to the EFS the server restarts by itself (efs-recover). install-finish enables the
-# service at READY. It acts only with "restart" in the file; with "watch" it only writes to the event log what it would do
+# service after a good install, for the time from the reboot on. It acts only with "restart" in the file; with "watch" it
+# only writes to the event log what it would do
 put efs-recover.service /etc/systemd/system
 put efs-recover /usr/local/sbin/
 chmod 755 /usr/local/sbin/efs-recover

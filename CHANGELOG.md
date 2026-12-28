@@ -44,6 +44,9 @@ folder is frozen.
   address was gone with it, and mail stood still although the previous server worked. It now takes the address only once the
   previous server has stopped and its own database runs. That also makes the time without mail a few seconds shorter when
   settings change.
+- A new server that couldn't reach the mail storage (EFS) after its restart stayed down without a word, and a stack update
+  waited for it for up to 100 minutes. It now tries again every minute and starts once the storage is there. After 10 minutes
+  a stack update fails and the previous server comes back; after a replacement by AWS you get an email (AlertEmail).
 
 ## [1.5] - 2026-12-27
 

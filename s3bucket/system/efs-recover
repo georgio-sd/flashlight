@@ -28,7 +28,8 @@
 # ordinary way, and its services start. An EFS that was mounted since the boot and isn't any more is left alone: somebody
 # has unmounted it.
 #
-# install-finish starts the service when the server is READY, so it never disturbs an install.
+# install-finish enables the service at the end of a good install. So it never disturbs an install, but it is there from the
+# reboot on: the check that follows (install-finish ready) waits for the EFS and leaves the mount to it.
 #
 # It acts only with "restart" in the file $mode. With anything else, or without the file, it only watches: it writes to the
 # event log what it would do, and every day a line to its own output that it runs.
