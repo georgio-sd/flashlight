@@ -64,7 +64,7 @@ The Auto Scaling group couldn't be made to have this server only. Look at it in 
   instance-log REPLACE "the planned replacement is over without a new server: $over. This server goes on (reason of the replacement: $reason)"
   install-finish alert "a planned replacement failed, the server goes on" "The mail server was to be replaced by a new one ($reason). That didn't work: $over. The server goes on as before, and the next weekly check tries it again.
 $left
-Why it failed is in the event log, and the install log of the new server is in the config bucket, in install-logs/ (planned-...). If it fails every week, the server gets no updates of its programs: look into it then."
+Why it failed is in the event log, and the install log of the new server is in the config bucket, in install-logs/ (planned-...). Without such a log AWS may not have started a new server at all: the Activity tab of the Auto Scaling group says why (EC2 console; no capacity, for example). If it fails every week, the server gets no updates of its programs: look into it then."
   over=""
 }
 
