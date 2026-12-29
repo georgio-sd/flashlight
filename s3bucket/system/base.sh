@@ -1256,52 +1256,10 @@ while [ -n "$previous" ]; do
   if [ -n "$previous" ]; then sleep 3; fi
 done
 #
-# ---------------------------------------------------------------------------------------------------------------------
-# The data
-#
-if [ ! -f $flag ]; then
-  mkdir -p /mnt/mailserver/root /mnt/mailserver/automation /mnt/mailserver/log /mnt/mailserver/backup
-  mkdir -p /mnt/mailserver/www /mnt/mailserver/etc /mnt/mailserver/mail
-  mkdir -p /mnt/mailserver/mail/shared-folders /mnt/mailserver/mail/sieve /mnt/mailserver/spool
-  chmod 700 /mnt/mailserver/backup
-  chown -R vmail: /mnt/mailserver/mail
-fi
-# image of this instance and its OS before and after the OS update (information only)
-/usr/local/sbin/upgrade-data set image "$(imds ami-id) ${IMAGE_OS:-unknown OS}"
-/usr/local/sbin/upgrade-data set os "$(. /etc/os-release && echo "$PRETTY_NAME")"
 # SHUTDOWN / REBOOT lines when the instance goes down (started now, so the install's own reboot is logged too)
 put shutdown-log.service /etc/systemd/system
 systemctl daemon-reload
 systemctl enable --now shutdown-log
-#
-# The admin's exceptions to webmail's network rule (webmail-firewall, above)
-custom_file /mnt/mailserver/etc/nftables/webmail.nft \
-  "# Your exceptions to the network rule of webmail (Roundcube): it may connect only to IMAP (143), sending (587)," \
-  "# ManageSieve (4190) and the calendar's CalDAV server (8008) on the server itself, which is all Roundcube needs." \
-  "# A plugin that connects elsewhere needs a line here. Flashlight upgrades never change this file. After editing," \
-  "# run:" \
-  "#   sudo /usr/local/sbin/webmail-firewall" \
-  "# Examples (remove the \"#\" and put in your ports and addresses):" \
-  "#   meta skuid webmail tcp dport 443 accept                                  (HTTPS anywhere)" \
-  "#   meta skuid webmail tcp dport { 80, 443 } accept                          (HTTP and HTTPS anywhere)" \
-  "#   meta skuid webmail ip daddr 203.0.113.10 tcp dport 8080 accept           (one port of one server)" \
-  "#   meta skuid webmail ip daddr 127.0.0.1 tcp dport 9000 accept              (a service of yours on the server)"
-/usr/local/sbin/webmail-firewall ||
-  /usr/local/sbin/instance-log WARN "webmail-firewall: error in etc/nftables/webmail.nft, your exceptions are left out (details in the install log)"
-#
-# Credentials file creating (the install trace goes to the root-only flashlight-install.log; the passwords
-# themselves are untraced, see secret_step)
-if [ ! -f $flag ]; then
-  chmod 700 /mnt/mailserver/root
-  touch /mnt/mailserver/root/credentials
-  chmod 600 /mnt/mailserver/root/credentials
-fi
-ln -s /mnt/mailserver/root/credentials /root/credentials
-# root-only folders and files stay root-only (checked at every install)
-chmod 700 /mnt/mailserver/root /mnt/mailserver/backup
-chmod 600 /mnt/mailserver/root/credentials
-# secrets our config files need, so any release can rebuild them
-/usr/local/sbin/secrets init
 #
 # Starting MariaDB. The data live on EFS, and so do the admin's settings (custom.cnf), which MariaDB reads after ours (above)
 if [ ! -f $flag ]; then
@@ -1361,6 +1319,49 @@ until answer=$(timeout 30 aws ec2 associate-address --instance-id $instid --allo
   fi
   sleep 10
 done
+#
+# ---------------------------------------------------------------------------------------------------------------------
+# The data
+#
+if [ ! -f $flag ]; then
+  mkdir -p /mnt/mailserver/root /mnt/mailserver/automation /mnt/mailserver/log /mnt/mailserver/backup
+  mkdir -p /mnt/mailserver/www /mnt/mailserver/etc /mnt/mailserver/mail
+  mkdir -p /mnt/mailserver/mail/shared-folders /mnt/mailserver/mail/sieve /mnt/mailserver/spool
+  chmod 700 /mnt/mailserver/backup
+  chown -R vmail: /mnt/mailserver/mail
+fi
+# image of this instance and its OS before and after the OS update (information only)
+/usr/local/sbin/upgrade-data set image "$(imds ami-id) ${IMAGE_OS:-unknown OS}"
+/usr/local/sbin/upgrade-data set os "$(. /etc/os-release && echo "$PRETTY_NAME")"
+#
+# The admin's exceptions to webmail's network rule (webmail-firewall, above)
+custom_file /mnt/mailserver/etc/nftables/webmail.nft \
+  "# Your exceptions to the network rule of webmail (Roundcube): it may connect only to IMAP (143), sending (587)," \
+  "# ManageSieve (4190) and the calendar's CalDAV server (8008) on the server itself, which is all Roundcube needs." \
+  "# A plugin that connects elsewhere needs a line here. Flashlight upgrades never change this file. After editing," \
+  "# run:" \
+  "#   sudo /usr/local/sbin/webmail-firewall" \
+  "# Examples (remove the \"#\" and put in your ports and addresses):" \
+  "#   meta skuid webmail tcp dport 443 accept                                  (HTTPS anywhere)" \
+  "#   meta skuid webmail tcp dport { 80, 443 } accept                          (HTTP and HTTPS anywhere)" \
+  "#   meta skuid webmail ip daddr 203.0.113.10 tcp dport 8080 accept           (one port of one server)" \
+  "#   meta skuid webmail ip daddr 127.0.0.1 tcp dport 9000 accept              (a service of yours on the server)"
+/usr/local/sbin/webmail-firewall ||
+  /usr/local/sbin/instance-log WARN "webmail-firewall: error in etc/nftables/webmail.nft, your exceptions are left out (details in the install log)"
+#
+# Credentials file creating (the install trace goes to the root-only flashlight-install.log; the passwords
+# themselves are untraced, see secret_step)
+if [ ! -f $flag ]; then
+  chmod 700 /mnt/mailserver/root
+  touch /mnt/mailserver/root/credentials
+  chmod 600 /mnt/mailserver/root/credentials
+fi
+ln -s /mnt/mailserver/root/credentials /root/credentials
+# root-only folders and files stay root-only (checked at every install)
+chmod 700 /mnt/mailserver/root /mnt/mailserver/backup
+chmod 600 /mnt/mailserver/root/credentials
+# secrets our config files need, so any release can rebuild them
+/usr/local/sbin/secrets init
 #
 # Data from an older Flashlight release: back up, run the migrations up to this release, restore all on a failure
 /usr/local/sbin/upgrade-data run
@@ -1469,6 +1470,18 @@ if [ ! -f $flag ]; then
     --password $postfixadminpassword --password2 $postfixadminpassword
   set -x
 fi
+# MariaDB root password.
+# A fresh MariaDB 10.11 has no anonymous users or test database, so only root needs a password (for phpMyAdmin);
+# root on the server itself (shell, db-backup) keeps logging in through the unix socket without one.
+if [ ! -f $flag ]; then
+  secret_step set the MariaDB root password
+  db_root_password="$(pwgen 16 1)"
+  printf "MariaDB\n   Link: https://$ADMIN_DOMAIN/myadmin\n" >> /root/credentials
+  printf "   login: root\n   password: $db_root_password\n\n" >> /root/credentials
+  mysql -u root -e "ALTER USER root@localhost IDENTIFIED VIA unix_socket OR mysql_native_password USING PASSWORD('$db_root_password');"
+  set -x
+fi
+#
 rm -r /var/www
 ln -s /mnt/mailserver/www /var/www
 #
@@ -1515,6 +1528,58 @@ if [ "$CERT_MODE" = 'production' ] && \
     /usr/local/sbin/instance-log CERT "trusted certificate NOT issued, keeping the test one (details in the install log)"
   fi
 fi
+#
+# DKIM, SPF and DMARC. Run at every install, so the server follows the stack's domain list:
+# keys of removed domains are deleted, new domains get a key, and the DNS records are brought up to date.
+dkim=/mnt/mailserver/etc/postfix/dkim
+mkdir -p $dkim
+# our OpenDKIM config, rewritten at every install from the release (it stays next to the keys)
+put opendkim.conf $dkim
+# sign and verify; sign only when Rspamd verifies incoming mail (see opendkim.conf)
+dkim_mode=sv
+[ "$ANTISPAM" = 'ENABLED' ] && dkim_mode=s
+sed -i "s/{Mode}/$dkim_mode/" $dkim/opendkim.conf
+IFS=',' read -ra domains <<< "$DOMAIN_NAMES"
+# without a domain list every key would look unused: keep them all and stop
+[ ${#domains[@]} -gt 0 ] || { echo "base.sh: no mail domains, DKIM keys left as they are"; exit 1; }
+for dir in $(find $dkim -mindepth 1 -maxdepth 1 -type d -printf '%f\n'); do
+  [[ " ${domains[*]} " == *" $dir "* ]] || rm -r "$dkim/$dir"
+done
+: > $dkim/keytable
+: > $dkim/signingtable
+for domain in "${domains[@]}"; do
+  if [ ! -d $dkim/$domain ]; then
+    mkdir $dkim/$domain
+    opendkim-genkey -b 2048 -D $dkim/$domain -d $domain -s mail
+  fi
+  echo "mail._domainkey.$domain $domain:mail:$dkim/$domain/mail.private" >> $dkim/keytable
+  echo "*@$domain mail._domainkey.$domain" >> $dkim/signingtable
+done
+# the private keys are readable by OpenDKIM only
+chown -R root:opendkim $dkim
+find $dkim -type d -exec chmod 750 {} +
+find $dkim -type f -exec chmod 640 {} +
+put dnsupd.py /usr/local/sbin/dnsupd.py
+chmod 700 /usr/local/sbin/dnsupd.py
+# On data that exist the records are there from the installs before, so mail works also when Route 53 doesn't answer, and
+# the install goes on. But a domain that has just been added has none yet, so the admin must know, and gets the command.
+# A first install ends here: without its records the mail of every domain would fail the checks of other servers
+if ! timeout -k 10 2m /usr/local/sbin/dnsupd.py "$DOMAIN_NAMES" "$DOMAIN_ZONE_IDS" "$EIP" "$MAIL_DOMAIN"; then
+  if [ ! -f $flag ]; then stop_install "the DNS records can't be written to Route 53 (details in the install log)"; fi
+  dns_command="sudo /usr/local/sbin/dnsupd.py $DOMAIN_NAMES $DOMAIN_ZONE_IDS $EIP $MAIL_DOMAIN"
+  /usr/local/sbin/instance-log WARN "the DNS records of the mail domains (DKIM, SPF, DMARC) weren't all checked, Route 53 didn't answer or refused (details in the install log). Once it answers, run: $dns_command"
+  timeout 1m /usr/local/sbin/install-finish alert "the DNS records weren't checked" \
+    "The install of the new server goes on, but the DNS records of the mail domains (DKIM, SPF, DMARC) couldn't all be checked: Route 53 didn't answer or refused.
+
+Records that were there stay as they are. A domain that you have just added may have none yet: other servers may refuse its mail or take it for spam until it has.
+
+Once Route 53 answers again, run on the server: $dns_command
+Its last line names the domains that weren't done; without such a line everything is in order." || true
+fi
+# OpenDKIM reads our config on EFS (local file, rewritten at every install)
+echo "OPTIONS=\"-x $dkim/opendkim.conf\"" > /etc/sysconfig/opendkim
+efs_unit opendkim
+at_boot opendkim
 #
 # Flashlight's scripts on the EFS: those that the cron jobs below run, and replace-instance, which stops the services
 # and asks the Auto Scaling group for a new instance. Only on Spot: the watcher of AWS's interruption notice
@@ -1594,7 +1659,7 @@ awk '/^[[:space:]]*(#|$)/ {next} /^[[:space:]]/ {setting = setting " " $0; next}
   while IFS= read -r setting; do
     postconf -e "$setting" || echo "main.local.cf: postconf rejected: $setting"
   done
-# DKIM keys and OpenDKIM's config stay on EFS in /mnt/mailserver/etc/postfix/dkim (see the DKIM part below),
+# DKIM keys and OpenDKIM's config stay on EFS in /mnt/mailserver/etc/postfix/dkim (see the DKIM part above),
 # used by that path everywhere: a link to it in /etc/postfix makes Postfix warn about the link's permissions.
 # Whatever else is in /mnt/mailserver/etc/postfix is the admin's: tables that main.local.cf names (INSTALL.md)
 # the mail queue lives on EFS
@@ -1837,18 +1902,6 @@ cat > /etc/logrotate.d/flashlight-dav <<'EOF'
 }
 EOF
 #
-# MariaDB root password.
-# A fresh MariaDB 10.11 has no anonymous users or test database, so only root needs a password (for phpMyAdmin);
-# root on the server itself (shell, db-backup) keeps logging in through the unix socket without one.
-if [ ! -f $flag ]; then
-  secret_step set the MariaDB root password
-  db_root_password="$(pwgen 16 1)"
-  printf "MariaDB\n   Link: https://$ADMIN_DOMAIN/myadmin\n" >> /root/credentials
-  printf "   login: root\n   password: $db_root_password\n\n" >> /root/credentials
-  mysql -u root -e "ALTER USER root@localhost IDENTIFIED VIA unix_socket OR mysql_native_password USING PASSWORD('$db_root_password');"
-  set -x
-fi
-#
 # Apache: the pages of the admin site, and the admin's own settings: custom.conf (global, read after ours), custom-mail.conf
 # and custom-admin.conf (included inside our webmail and administration sites).
 # The start page (behind the site password): links to the admin tools, Rspamd only with Antispam.
@@ -1895,58 +1948,6 @@ custom_file /mnt/mailserver/etc/httpd/custom-admin.conf \
 ln -sf /mnt/mailserver/etc/httpd/custom.conf /etc/httpd/conf.d/zz-custom.conf
 # the package's httpd.conf needs its DocumentRoot to exist (/var/www is on EFS); nothing is served from it
 mkdir -p /var/www/html
-#
-# DKIM, SPF and DMARC. Run at every install, so the server follows the stack's domain list:
-# keys of removed domains are deleted, new domains get a key, and the DNS records are brought up to date.
-dkim=/mnt/mailserver/etc/postfix/dkim
-mkdir -p $dkim
-# our OpenDKIM config, rewritten at every install from the release (it stays next to the keys)
-put opendkim.conf $dkim
-# sign and verify; sign only when Rspamd verifies incoming mail (see opendkim.conf)
-dkim_mode=sv
-[ "$ANTISPAM" = 'ENABLED' ] && dkim_mode=s
-sed -i "s/{Mode}/$dkim_mode/" $dkim/opendkim.conf
-IFS=',' read -ra domains <<< "$DOMAIN_NAMES"
-# without a domain list every key would look unused: keep them all and stop
-[ ${#domains[@]} -gt 0 ] || { echo "base.sh: no mail domains, DKIM keys left as they are"; exit 1; }
-for dir in $(find $dkim -mindepth 1 -maxdepth 1 -type d -printf '%f\n'); do
-  [[ " ${domains[*]} " == *" $dir "* ]] || rm -r "$dkim/$dir"
-done
-: > $dkim/keytable
-: > $dkim/signingtable
-for domain in "${domains[@]}"; do
-  if [ ! -d $dkim/$domain ]; then
-    mkdir $dkim/$domain
-    opendkim-genkey -b 2048 -D $dkim/$domain -d $domain -s mail
-  fi
-  echo "mail._domainkey.$domain $domain:mail:$dkim/$domain/mail.private" >> $dkim/keytable
-  echo "*@$domain mail._domainkey.$domain" >> $dkim/signingtable
-done
-# the private keys are readable by OpenDKIM only
-chown -R root:opendkim $dkim
-find $dkim -type d -exec chmod 750 {} +
-find $dkim -type f -exec chmod 640 {} +
-put dnsupd.py /usr/local/sbin/dnsupd.py
-chmod 700 /usr/local/sbin/dnsupd.py
-# On data that exist the records are there from the installs before, so mail works also when Route 53 doesn't answer, and
-# the install goes on. But a domain that has just been added has none yet, so the admin must know, and gets the command.
-# A first install ends here: without its records the mail of every domain would fail the checks of other servers
-if ! timeout -k 10 2m /usr/local/sbin/dnsupd.py "$DOMAIN_NAMES" "$DOMAIN_ZONE_IDS" "$EIP" "$MAIL_DOMAIN"; then
-  if [ ! -f $flag ]; then stop_install "the DNS records can't be written to Route 53 (details in the install log)"; fi
-  dns_command="sudo /usr/local/sbin/dnsupd.py $DOMAIN_NAMES $DOMAIN_ZONE_IDS $EIP $MAIL_DOMAIN"
-  /usr/local/sbin/instance-log WARN "the DNS records of the mail domains (DKIM, SPF, DMARC) weren't all checked, Route 53 didn't answer or refused (details in the install log). Once it answers, run: $dns_command"
-  timeout 1m /usr/local/sbin/install-finish alert "the DNS records weren't checked" \
-    "The install of the new server goes on, but the DNS records of the mail domains (DKIM, SPF, DMARC) couldn't all be checked: Route 53 didn't answer or refused.
-
-Records that were there stay as they are. A domain that you have just added may have none yet: other servers may refuse its mail or take it for spam until it has.
-
-Once Route 53 answers again, run on the server: $dns_command
-Its last line names the domains that weren't done; without such a line everything is in order." || true
-fi
-# OpenDKIM reads our config on EFS (local file, rewritten at every install)
-echo "OPTIONS=\"-x $dkim/opendkim.conf\"" > /etc/sysconfig/opendkim
-efs_unit opendkim
-at_boot opendkim
 #
 # The spam filter: what it keeps on EFS, the password of its web interface, and the admin's own settings
 if [ "$ANTISPAM" = 'ENABLED' ]; then
@@ -2050,6 +2051,9 @@ if [ "$FAIL2BAN" = 'ENABLED' ]; then
   # the webmail jail needs its log file to exist before Roundcube's first error
   [ -f /var/www/webmail/logs/errors.log ] || install -o webmail -g webmail -m 640 /dev/null /var/www/webmail/logs/errors.log
 fi
+#
+# ---------------------------------------------------------------------------------------------------------------------
+# The end
 #
 # The packages that work with the data on EFS and whose version isn't fixed by the data (information only, like
 # image= and os=): which versions last used the data. MariaDB, Dovecot and Valkey follow AlmaLinux; Rspamd comes
