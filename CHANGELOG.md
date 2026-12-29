@@ -9,6 +9,11 @@ Releases with its templates. How to move a server to a newer release: [docs/UPGR
 Changes for the next release (1.6). Its installer files are in the public bucket folder `v1.6/`; the `v1.5/`
 folder is frozen.
 
+The server gets over trouble with the mail storage (EFS) by itself: it connects again at once after a short break, restarts
+after a long one, and keeps trying when the storage can't be reached at its start. A database that hangs no longer holds up
+a replacement or an update, and a new server takes the public address only once it can work with it. The installation guide
+now has the steps to restore from a backup. The data on EFS need no migration.
+
 | Program | 1.5 | 1.6 |
 |---|---|---|
 | AlmaLinux (server base image) | 10.3 | 10.3 |
@@ -23,6 +28,23 @@ folder is frozen.
 | Kolab calendar plugins (webmail calendar) | 3.6.1 | 3.6.1 |
 | SabreDAV (CalDAV/CardDAV server) | 4.7.1 | 4.7.1 |
 | libphonenumber (phone numbers) | 9.0.46 | 9.0.46 |
+
+### Upgrading from 1.5
+
+Follow [docs/UPGRADING.md](docs/UPGRADING.md). It has three steps, in this order, and none of them can be left out:
+
+1. maintenance mode: stage 2 with `x-maintenance.yaml`;
+2. stage 1 with `1-dns-preset.yaml`;
+3. stage 2 with `2-deployment.yaml`, back to service.
+
+No parameter needs to change: keep them all as they are. There is nothing to switch on afterwards either.
+
+The data need no migration: the event log shows `UPGRADE data 1.5 -> 1.6` and `UPGRADE data now at 1.6`. If the
+install fails before the server is ready, the data go back to 1.5 by themselves (`data back at Flashlight 1.5`).
+
+From 1.1, 1.2, 1.3 or 1.4, upgrade straight to 1.6 and keep the parameters; read the notes of the releases in between too,
+above all those of 1.5: it has important security fixes of the spam filter.
+From 1.0, upgrade to 1.4 first: a new server of 1.6 refuses the data of 1.0.
 
 ### Added
 
