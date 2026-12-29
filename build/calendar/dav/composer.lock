@@ -143,16 +143,16 @@
         },
         {
             "name": "sabre/event",
-            "version": "5.1.9",
+            "version": "5.1.10",
             "source": {
                 "type": "git",
                 "url": "https://github.com/sabre-io/event.git",
-                "reference": "743f1d04811fd5b89f67878d002f6a273ccb089f"
+                "reference": "f1f4fc9078af3d2e465cec2a0289fec4d341fc84"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/sabre-io/event/zipball/743f1d04811fd5b89f67878d002f6a273ccb089f",
-                "reference": "743f1d04811fd5b89f67878d002f6a273ccb089f",
+                "url": "https://api.github.com/repos/sabre-io/event/zipball/f1f4fc9078af3d2e465cec2a0289fec4d341fc84",
+                "reference": "f1f4fc9078af3d2e465cec2a0289fec4d341fc84",
                 "shasum": ""
             },
             "require": {
@@ -205,8 +205,8 @@
                 "issues": "https://github.com/sabre-io/event/issues",
                 "source": "https://github.com/fruux/sabre-event"
             },
-            "time": "2026-07-07T09:13:04+00:00",
-            "published-time": "2026-07-09T06:33:11+00:00"
+            "time": "2026-12-23T08:38:39+00:00",
+            "published-time": "2026-12-23T08:40:50+00:00"
         },
         {
             "name": "sabre/http",
@@ -274,27 +274,27 @@
         },
         {
             "name": "sabre/uri",
-            "version": "2.3.4",
+            "version": "2.3.7",
             "source": {
                 "type": "git",
                 "url": "https://github.com/sabre-io/uri.git",
-                "reference": "b76524c22de90d80ca73143680a8e77b1266c291"
+                "reference": "a97625a8197bf4ed83f556afc95351bf20251ed7"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/sabre-io/uri/zipball/b76524c22de90d80ca73143680a8e77b1266c291",
-                "reference": "b76524c22de90d80ca73143680a8e77b1266c291",
+                "url": "https://api.github.com/repos/sabre-io/uri/zipball/a97625a8197bf4ed83f556afc95351bf20251ed7",
+                "reference": "a97625a8197bf4ed83f556afc95351bf20251ed7",
                 "shasum": ""
             },
             "require": {
                 "php": "^7.4 || ^8.0"
             },
             "require-dev": {
-                "friendsofphp/php-cs-fixer": "^3.63",
+                "friendsofphp/php-cs-fixer": "^3.87",
                 "phpstan/extension-installer": "^1.4",
-                "phpstan/phpstan": "^1.12",
-                "phpstan/phpstan-phpunit": "^1.4",
-                "phpstan/phpstan-strict-rules": "^1.6",
+                "phpstan/phpstan": "^2.0",
+                "phpstan/phpstan-phpunit": "^2.0",
+                "phpstan/phpstan-strict-rules": "^2.0",
                 "phpunit/phpunit": "^9.6"
             },
             "type": "library",
@@ -330,8 +330,8 @@
                 "issues": "https://github.com/sabre-io/uri/issues",
                 "source": "https://github.com/fruux/sabre-uri"
             },
-            "time": "2024-08-27T12:18:16+00:00",
-            "published-time": "2024-08-27T12:21:36+00:00"
+            "time": "2026-12-28T07:09:21+00:00",
+            "published-time": "2026-12-28T07:10:58+00:00"
         },
         {
             "name": "sabre/vobject",

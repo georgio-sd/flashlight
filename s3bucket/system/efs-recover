@@ -1,0 +1,213 @@
+#!/bin/bash
+# Copyright 2020-2026 Samson (https://github.com/georgio-sd)
+# SPDX-License-Identifier: LicenseRef-PolyForm-Shield-1.0.0 (see LICENSE)
+#
+# efs-recover (service efs-recover): brings the server back after a long break of the connection to the EFS.
+# While the EFS doesn't answer, every program that uses it waits, and nothing can end it. After a short break all go on.
+# After a long one the EFS has taken the file locks of this server away, and MariaDB hangs until it is killed
+# (docs/ARCHITECTURE.md, "Data on EFS"). So nothing is touched during a break, and once the EFS answers again after 5
+# minutes or more, the server restarts at once.
+#
+# The kernel says how long the EFS hasn't answered: lease_expired in /proc/self/mountstats, the seconds since the NFS
+# client's lease ran out, which is lease_time (90 seconds) after the last answer. It is 0 as long as the EFS answers.
+# Nothing in the loop below may touch the EFS, or this script would wait with the others: it reads that file only, and
+# whatever needs the EFS runs apart from it. It lives on the instance and doesn't depend on the mount either.
+#
+# What happens after a long break:
+# - The services are stopped here (services-shutdown waits while another instance has the EFS): nothing. A restart would
+#   start them, before services-shutdown looks for the other one's flag.
+# - They run, and another instance's flag is on the EFS (a stack update during the break): no restart either. MariaDB is
+#   killed, as it may hang and couldn't stop; the rest is services-shutdown's: STOP, and RESUME once the other is gone.
+# - Else: a restart by the kernel itself. An ordinary one waits for the services, and "systemctl reboot --force --force"
+#   first writes all disks, the EFS too: it would hang if the connection broke again. MariaDB is killed just before, so
+#   that its locks go back to the EFS, which would keep them for the old boot for up to 90 seconds more. The line in the
+#   event log and the email follow after the boot.
+#
+# And when the EFS couldn't be mounted at the boot, as the connection was gone then: nobody else tries again, and the
+# services that need it have given up. The mount is tried every minute until it works, then the server restarts in the
+# ordinary way, and its services start. An EFS that was mounted since the boot and isn't any more is left alone: somebody
+# has unmounted it.
+#
+# install-finish enables the service at the end of a good install. So it never disturbs an install, but it is there from the
+# reboot on: the check that follows (install-finish ready) waits for the EFS and leaves the mount to it.
+#
+# It acts only with "restart" in the file $mode. With anything else, or without the file, it only watches: it writes to the
+# event log what it would do, and every day a line to its own output that it runs.
+#
+# imds, instance-log and install-finish live in /usr/local/sbin
+export PATH=/usr/local/sbin:$PATH
+mode=/usr/local/etc/efs-recover-mode
+# why the server restarts, a line for each time: "break SECONDS TIME" or "mount MINUTES TIME"; reported after the boot
+restarted=/usr/local/etc/efs-restarted
+# (gone at each boot) the EFS was mounted; it wasn't, and the mount is being tried
+mounted=/run/flashlight-efs-mounted
+trying=/run/flashlight-efs-trying
+long=300
+until id=$(imds instance-id) && [ -n "$id" ]; do sleep 5; done
+
+# lease: "LEASE_EXPIRED LEASE_TIME" of the EFS; "none" if it isn't mounted, "unknown" if the kernel doesn't say it
+lease() {
+  awk '/^device / {efs = ($5 == "/mnt/mailserver" && / fstype nfs/); if (efs) found = 1}
+    efs && match($0, /lease_expired=[0-9]+/) {expired = substr($0, RSTART + 14, RLENGTH - 14)}
+    efs && match($0, /lease_time=[0-9]+/) {time = substr($0, RSTART + 11, RLENGTH - 11)}
+    END {if (!found) print "none"; else if (expired == "" || time == "") print "unknown"; else print expired, time}' \
+    /proc/self/mountstats
+}
+
+# event EVENT TEXT: a line in the event log. That is on the EFS, so it is written apart from the loop
+event() {
+  echo "$1: $2"
+  instance-log "$1" "$2" > /dev/null 2>&1 < /dev/null &
+}
+
+# may it act, or only watch?
+acts() { [ "$(cat $mode 2> /dev/null)" = restart ]; }
+
+# do the services run here? (a MariaDB that hangs while it is being stopped is "deactivating": it does)
+services_run() {
+  local service
+  for service in mariadb postfix dovecot; do
+    case "$(timeout 10 systemctl is-active $service)" in inactive | failed) ;; *) return 0 ;; esac
+  done
+  return 1
+}
+
+# look_for_flag: sets "other" to the instance whose flag is on the EFS, if it isn't this one's. Fails if the EFS doesn't
+# answer within 10 seconds (the look itself then hangs on, apart from the loop)
+look_for_flag() {
+  local flag answer=1
+  other=""
+  exec 3< <(find /mnt/mailserver -maxdepth 1 -name 'flag-ec2id-*' -printf '%f\n' 2> /dev/null && echo done)
+  while read -r -t 10 -u 3 flag; do
+    case "$flag" in done) answer=0 ;; flag-ec2id-$id) ;; *) other=${flag#flag-ec2id-} ;; esac
+  done
+  exec 3<&-
+  return $answer
+}
+
+# kill_mariadb: waits for its end up to 5 seconds, whatever becomes of it (apart from this script, so that nothing can hang)
+kill_mariadb() {
+  local try
+  (pkill -KILL -x mariadbd; while pgrep -x mariadbd; do sleep 0.2; done) > /dev/null 2>&1 &
+  for try in 1 2 3 4 5 6 7 8 9 10; do
+    kill -0 $! 2> /dev/null || return
+    sleep 0.5
+  done
+}
+
+# mark WHY NUMBER: the reason of the restart that follows, for the report after it. Only this file is written to the disk:
+# all of them would include the EFS
+mark() {
+  echo "$1 $2 $(date '+%F %T')" >> $restarted
+  sync $restarted
+}
+
+# recover SECONDS: after a break of so many seconds. Fails if it isn't known yet what to do: the next round asks again
+recover() {
+  if ! services_run; then
+    echo "the EFS didn't answer for $1 seconds; the services are stopped here, so there is nothing to do"
+    return 0
+  fi
+  look_for_flag || return 1
+  if ! acts; then
+    if [ -n "$other" ]; then
+      event WARN "the EFS didn't answer for $1 seconds, and instance $other has taken it over: MariaDB would be killed here (efs-recover only watches)"
+    else
+      event WARN "the EFS didn't answer for $1 seconds: the server would restart here (efs-recover only watches)"
+    fi
+  elif [ -n "$other" ]; then
+    kill_mariadb
+    event WARN "the EFS didn't answer for $1 seconds, and instance $other has taken it over meanwhile: MariaDB is killed, as it may hang after that, and the services stop"
+  else
+    echo "the EFS didn't answer for $1 seconds: the server restarts"
+    mark break $1
+    kill_mariadb
+    echo b > /proc/sysrq-trigger
+  fi
+}
+
+# try_mount: the mount of the boot has failed. systemd runs it again, apart from this script, and ends it after 90 seconds.
+# (while a mount still goes on, it isn't asked for again; if the one of the boot works late, the services start with it)
+try_mount() {
+  case "$(timeout 10 systemctl is-active mnt-mailserver.mount)" in failed | inactive) ;; *) return ;; esac
+  if ! acts; then
+    [ -f $trying.not ] || echo "the EFS couldn't be mounted at the boot: the mount would be tried every minute here (efs-recover only watches)"
+    touch $trying.not
+  else
+    [ -f $trying ] || echo "the EFS couldn't be mounted at the boot: the mount is tried every minute"
+    touch $trying
+    timeout 10 systemctl start --no-block mnt-mailserver.mount
+  fi
+}
+
+# mounted_at_last: the services didn't start without the EFS: an ordinary restart. Not if another instance has taken the
+# EFS over meanwhile: services-shutdown sees its flag now and waits, and starts the services when that one is gone
+mounted_at_last() {
+  look_for_flag || return
+  rm -f $trying
+  if [ -n "$other" ]; then
+    echo "the EFS is mounted now, and instance $other has it: no restart"
+  elif acts; then
+    echo "the EFS is mounted now: the server restarts, so that its services start"
+    mark mount $((missing / 4))
+    systemctl reboot
+    # (the shutdown ends this)
+    sleep 300
+  fi
+}
+
+# report: after the restart, the lines in the event log and the email. It uses the EFS and AWS, so it runs apart from the
+# loop; the mark goes last, so if this is cut off, the next boot does it again
+report() {
+  local why number when text=""
+  while read -r why number when; do
+    if [ "$why" = mount ]; then
+      instance-log REBOOT "the EFS couldn't be mounted at the boot and for $number minutes more, until $when: this server restarted itself once it was there, so that its services start" < /dev/null
+      text="${text}After a restart the mail storage couldn't be reached for about $number minutes more, until $when. Then the server restarted itself once more, so that its services start.
+"
+    else
+      instance-log REBOOT "the EFS didn't answer for $number seconds, until $when: this server restarted itself by force, as its programs can't go on after that" < /dev/null
+      text="${text}The connection to the mail storage (Amazon EFS) was gone for about $(( (number + 30) / 60 )) minutes, until $when (the server's time). When it was back, the server restarted itself: after so long a break the database can't go on.
+"
+    fi
+  done < $restarted
+  install-finish alert "the server restarted itself after a long break of its storage" "${text}
+Mail was down in that time. It works again a minute or two after the restart: then there is nothing to do. If it happens again, look at Amazon EFS in the AWS Health Dashboard."
+  rm -f $restarted
+}
+
+longest=0 missing=0 reported="" rounds=0
+while sleep 15; do
+  [ $((rounds++ % 5760)) = 0 ] && ! acts && echo "watching (a line a day)"
+  read -r expired lease_time < <(lease)
+  if [ -z "$lease_time" ]; then
+    missing=$((missing + 1))
+    if [ "$expired" = none ] && [ ! -f $mounted ]; then
+      # not mounted yet: the boot, or its mount has failed
+      [ $((missing % 4)) = 0 ] && try_mount
+    elif [ $missing = 20 ]; then
+      # not mounted any more: the shutdown at first; after 5 minutes the server runs without this protection
+      event WARN "efs-recover can't see whether the EFS answers (/proc/self/mountstats: ${expired:-no answer}): the server won't restart by itself after a long break of the connection"
+    fi
+    continue
+  fi
+  touch $mounted
+  if [ -f $trying ]; then
+    mounted_at_last
+    continue
+  fi
+  missing=0
+  if [ "$expired" -gt 0 ]; then
+    echo "the EFS doesn't answer: lease_expired=$expired"
+    [ "$expired" -gt $longest ] && longest=$expired
+    continue
+  fi
+  if [ -f $restarted ] && [ -z "$reported" ]; then
+    reported=1
+    report > /dev/null 2>&1 < /dev/null &
+  fi
+  if [ $longest -gt 0 ]; then
+    seconds=$((longest + lease_time))
+    if [ $seconds -lt $long ] || recover $seconds; then longest=0; fi
+  fi
+done

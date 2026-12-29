@@ -11,17 +11,20 @@
 #                                             install failed, if base.sh's code doesn't tell it (from UserData, BASE_RC is
 #                                             "not-run" then).
 #                                             Exit code: 0 after a good install (install-start then reboots), else 1
-#   install-finish ready                      from cron after the reboot (scheduled only after a good install)
+#   install-finish ready                      after the reboot, by the service flashlight-ready (only after a good install)
 #   install-finish alert "subject" "text"     sends an alert email (for the other scripts)
 #   install-finish guard ID                   stops this instance's install and services when another one takes the EFS
 #                                             over; runs from base.sh's flag to the reboot (base.sh, "Install guard")
-#   install-finish address                    takes the Elastic IP (base.sh)
 #   install-finish close                      the server works on the data: closes its upgrade (services-shutdown)
 #   install-finish busy                       does a stack operation run? Exit code: 0 yes, 1 no, 2 not known
 #   install-finish replace                    asks for a new instance in place of this one (services-shutdown)
 #
 # Good install: the EFS flag is written; after the reboot the main services must be running, then READY goes
-#   to instance.log and SUCCESS to CloudFormation.
+#   to instance.log and SUCCESS to CloudFormation. If the EFS can't be mounted after the reboot, efs-recover asks for it
+#   every minute and restarts the server once it is there, and the check begins anew. After 10 minutes without it:
+#   - stack being created or updated: a failed install (below), so that the previous server comes back
+#   - instance replaced by the ASG: it goes on trying, however long that takes. A new instance would need the same EFS
+#     and has only 3 attempts. An email says so; the one of efs-recover follows once it works
 # Failed install: an upgrade of the data this install started goes back first (the data return to the release
 #   before it, see upgrade-data rollback). FAILED goes to instance.log, and the install log is also kept in the
 #   config bucket (install-logs/), which survives even a rolled-back stack. Then:
@@ -36,10 +39,10 @@
 #   stopped, and isn't rebooted (they would start again). The same if it is taken over after the install, before READY.
 # Alert emails (stack parameter AlertEmail, SNS topic ALERT_TOPIC), only for replacements by the ASG, not for
 #   stack operations (the person updating the stack watches them): the first failed install ("retrying"), the
-#   last one ("giving up"), and READY after failures ("recovered"). Also during stack operations: what goes wrong
-#   around the READY of a server that works and needs a hand (the signal, an upgrade that can't be closed, the
-#   missing ID). READY also checks that every AlertEmail
-#   address is subscribed and confirmed (WARN lines otherwise).
+#   last one ("giving up"), READY after failures ("recovered"), and a new server that can't reach the EFS after its
+#   reboot. Also during stack operations: what goes wrong around the READY of a server that works and needs a hand (the
+#   signal, an upgrade that can't be closed, the missing ID). READY also checks that every AlertEmail address is
+#   subscribed and confirmed (WARN lines otherwise).
 # A failed user-script.sh is only reported (USER line): it's an optional addition and doesn't fail the install.
 #
 # Needs STACK, AWS_REGION and BUCKET_CONFIG, optional ALERT_TOPIC, MAIL_DOMAIN, ANTIVIRUS and STACK_TIMEOUT (exported by
@@ -47,6 +50,7 @@
 # Testing: DRY_RUN=1 only prints the AWS actions; STACK_STATUS=... pretends a stack status; RETRY_PAUSE=seconds;
 # SERVICES=... replaces the list of services checked after the reboot
 #
+task=$1
 efs=/mnt/mailserver
 log=/var/log/flashlight-install.log
 env_file=/usr/local/etc/install-finish.env
@@ -56,6 +60,8 @@ max_attempts=3
 # failure: clamd may take 2 minutes, Rspamd after it 1 (base.sh, their ready.conf), a crashed service starts again after
 # 30 seconds, and Postfix comes last.
 services_minutes=6
+# How long it waits for the EFS before that. The mount of the boot has 90 seconds
+efs_minutes=10
 # the services that must be up after the install: base.sh lists them (they depend on the stack's parameters)
 services=${SERVICES:-"mariadb postfix dovecot httpd php-fpm opendkim"}
 if [ -z "$SERVICES" ] && [ -f /usr/local/etc/flashlight-services ]; then
@@ -87,12 +93,18 @@ for try in $(seq 20); do
 done
 pool="$(imds instance-type)/$(imds placement/availability-zone)"
 
-# the same line format as /usr/local/sbin/instance-log, written directly (that helper may not exist yet)
+# the same line format as /usr/local/sbin/instance-log, written directly (that helper may not exist yet). Without the EFS
+# there is no event log: after the reboot the line goes to the system log then (EC2 console), before it install-start does that
 event() {
   local line
   line=$(printf '%s %s %-22s %-8s %s' "$(date '+%F %T')" "$id" "$pool" "$1" "$2")
   echo "$line"
-  mountpoint -q $efs && { mkdir -p $efs/log; echo "$line" >> $efs/log/instance.log; }
+  if mountpoint -q $efs; then
+    mkdir -p $efs/log
+    echo "$line" >> $efs/log/instance.log
+  elif [ "$task" = ready ]; then
+    echo "flashlight $line" > /dev/console
+  fi
 }
 
 exec 3>&1
@@ -151,7 +163,7 @@ stack_status() {
 # whose: who started this instance?
 #   kind=stack     the stack operation that runs now, with the group it made
 #   kind=replace   its Auto Scaling group (Spot, price check, rebuild, health check)
-#   kind=unknown   the stack's status can't be read
+#   kind=unknown   the stack's status can't be read, or its last operation broke off (*_FAILED), with the group it made
 # A group can replace its instance also while a stack operation runs: the old group during an update, before it is
 # deleted or after a rollback. Such a group is older than the operation (foreign=1): its instance sends no signal, as
 # the operation waits for the new group's instance; a SUCCESS taken for that one would end the update without a new
@@ -232,10 +244,9 @@ Next: look at the stack in the CloudFormation console. If it was rolled back, ru
   done
 }
 
-# The Elastic IP to this instance. base.sh takes it before it writes its flag, and again (address) right after it; ready
-# takes it once more, before READY. An older instance that is just coming back (services-shutdown) may have taken it in
-# between: it sees the new flag only at its next look, one of 1.4 after its services have started, a minute later.
-# Without the address the install goes on: the server works, and what is missing is said.
+# The Elastic IP to this instance, once more before READY: base.sh took it when the previous server had stopped. If it
+# didn't know that (EC2 gave no answer), an older instance that was just coming back (services-shutdown) may have taken it
+# after that, before it saw the new flag. A failure doesn't stop READY: the server works, and what is missing is said.
 take_address() {
   local try err
   [ -f /usr/local/etc/eip-allocation-id ] || return
@@ -250,7 +261,7 @@ take_address() {
   done
   event WARN "the Elastic IP couldn't be taken again, it may be on another instance (${err//$'\n'/ })"
   alert "check the server's public address" \
-    "The new instance took the server's Elastic IP at the start of its install. Taking it again, to be sure, failed, so it may be on another instance now. If mail doesn't work, associate the address with this instance in the EC2 console (Elastic IPs, Actions, Associate).
+    "The new instance took the server's Elastic IP during its install. Taking it again, to be sure, failed, so it may be on another instance now. If mail doesn't work, associate the address with this instance in the EC2 console (Elastic IPs, Actions, Associate).
 
 Error: $err"
 }
@@ -277,7 +288,6 @@ efs_lost() {
 }
 
 # stop all services that write to the EFS. base.sh lists them at its very end; before that, whatever may run already.
-# (crond too: READY runs from it, but stopping it leaves its jobs running)
 stop_services() {
   services_efs="mariadb postfix dovecot httpd php-fpm opendkim crond logrotate.timer certbot-renew.timer valkey rspamd clamav-freshclam autoshutdown"
   [ -f /usr/local/etc/flashlight-services ] && . /usr/local/etc/flashlight-services
@@ -306,6 +316,9 @@ ask_new_instance() {
 
 failed() {
   local reason=$1 status kind foreign where attempts next
+  # into the install log first: its copy in the config bucket may be all that is left (without the EFS there is no event log,
+  # and EC2 doesn't always keep the last lines of the system log)
+  echo "$(date '+%F %T') the install failed: $reason" >> $log
   if efs_lost; then
     # no rollback (the backups and the data are the other install's now) and no retry (a new instance would take
     # the EFS from the one that has it); a stack operation fails as always. The services first: they run on its data
@@ -329,7 +342,12 @@ failed() {
   case $kind in
     stack)
       signal FAILURE
-      if [[ "$status" == UPDATE* ]]; then
+      # Without the EFS an upgrade of the data stays open (rollback_upgrade). Whether there is one says the list of the backups
+      # that this install made, which is on the instance: upgrade-1.5-1.6-... (upgrade-roundcube-... is one of an application,
+      # whose update doesn't change the release). The data are at this release then, and the previous instance can't use them
+      if [[ "$status" == UPDATE* ]] && ! mountpoint -q $efs && grep -qs '/upgrade-[0-9]' /usr/local/etc/upgrade-backups; then
+        event FAILED "stack update failed, no retry. The data belong to Flashlight $(/usr/local/sbin/upgrade-data release) already and couldn't be brought back without the EFS, so the previous instance can't use them. Run the same stack update again: the new install brings the data back first and upgrades them afresh (docs/UPGRADING.md, \"If the upgrade fails\")"
+      elif [[ "$status" == UPDATE* ]]; then
         event FAILED "stack update failed, no retry. If the previous instance had stopped its services for this one, it takes the EFS, its services and the Elastic IP back by itself once the rollback terminates this instance (RESUME line)"
       else
         event FAILED "stack $status failed, no retry"
@@ -371,19 +389,100 @@ Install log: $where (the logs of the earlier attempts are in the same folder)
 The last instance stays up for diagnosis. Once the cause is fixed, start a new install: terminate this instance (the Auto Scaling group starts a new one) or update the stack."
       fi ;;
     *)
-      event FAILED "stack status unknown ('$status'), no retry"
-      alert "server install failed, no retry" \
-        "The mail server didn't install on a new instance, and the stack's status can't be read ('$status'), so no further attempt is made. The server may be down.
+      # Without a status CloudFormation didn't answer. With one, the last operation of the stack broke off (*_FAILED, whose)
+      if [ -z "$status" ]; then
+        event FAILED "no retry: CloudFormation didn't answer, so it isn't known whether a stack operation runs. If mail is down and none runs, terminate this instance: its Auto Scaling group starts a new one"
+        alert "server install failed, no retry" \
+          "The mail server didn't install on a new instance, and it doesn't try again by itself: AWS CloudFormation didn't answer, so it isn't known whether a stack update is running, and another new server could get in its way. Mail may be down.
 
 Reason: $reason
-Install log: $where" ;;
+
+What to do:
+1. Check whether mail works. If it does, another server is in service: leave everything as it is.
+2. Open the stack in the CloudFormation console. If an update is running, wait until it has ended, then check mail again.
+3. If mail is still down, terminate this instance in the EC2 console. Its Auto Scaling group starts a new one, which installs itself with your data in 6 to 10 minutes.
+
+If the new one fails too, the install log says why.
+Install log: $where"
+      else
+        event FAILED "no retry: the last operation of the stack broke off ($status). If mail is down, terminate this instance: its Auto Scaling group starts a new one. Then repair the stack (CloudFormation console)"
+        alert "server install failed, no retry" \
+          "The mail server didn't install on a new instance, and it doesn't try again by itself, as the last operation of the stack broke off ($status). Mail may be down.
+
+Reason: $reason
+
+What to do:
+1. Check whether mail works. If it does, another server is in service: go on with step 3.
+2. If mail is down, terminate this instance in the EC2 console. Its Auto Scaling group starts a new one, which installs itself with your data in 6 to 10 minutes.
+3. Repair the stack, as it can't be updated in this state: CloudFormation console, the stack, Events tab for the cause. After UPDATE_ROLLBACK_FAILED use Stack actions > Continue update rollback.
+
+If the new server fails too, the install log says why.
+Install log: $where"
+      fi ;;
   esac
+}
+
+# within SECONDS: this long at most, during a stack operation not beyond its deadline (stack_deadline), but 2 minutes in any
+# case. After whose. (For the signal of an older group's instance no operation waits any more)
+within() {
+  local limit=$1 left
+  if [ $kind != replace ] && [ -n "$group_age" ] && [ $group_age -lt $((stack_timeout * 60)) ]; then
+    left=$((stack_deadline * 60 - group_age))
+    [ $left -ge 120 ] || left=120
+    [ $left -ge $limit ] || limit=$left
+  fi
+  echo $limit
+}
+
+# The check after the reboot is done, whatever came of it: it isn't made again at the next boot
+checked() { systemctl disable flashlight-ready 2> /dev/null; }
+
+# wait_for_efs: until the EFS is mounted. Fails when a stack operation has been told that the install failed
+wait_for_efs() {
+  local waited=0 next told="" where again
+  mountpoint -q $efs && return
+  whose
+  next=$(within $((efs_minutes * 60)))
+  until mountpoint -q $efs; do
+    if [ $waited -ge $next ] && [ -z "$told" ]; then
+      next=$((waited + 60))
+      # (as long as the stack's status can't be read, it isn't known what to do: asked again every minute)
+      whose
+      case $kind in
+        stack)
+          # The previous server, if there is one, has the EFS and comes back when this instance is gone. So this one must not
+          # come into service any more
+          systemctl disable --now efs-recover 2> /dev/null
+          checked
+          failed "the mail storage (EFS) couldn't be mounted for $((waited / 60)) minutes after the reboot"
+          return 1 ;;
+        replace)
+          told=1
+          echo "$(date '+%F %T') the mail storage (EFS) couldn't be mounted for $((waited / 60)) minutes after the reboot, the server goes on trying" >> $log
+          where="s3://$BUCKET_CONFIG/install-logs/waiting-$(date +%Y%m%d-%H%M%S)-$id.log"
+          aws s3 cp $log "$where" --quiet || where="(upload failed) $log on the instance"
+          again="It tries again every minute, and starts by itself once the storage answers"
+          if [ "$(cat /usr/local/etc/efs-recover-mode 2> /dev/null)" != restart ]; then
+            again="It doesn't try again, as efs-recover only watches on this server: reboot it once the storage answers"
+          fi
+          event FAILED "the server is down: the mail storage (EFS) couldn't be mounted for $((waited / 60)) minutes after the reboot. $again; install log: $where"
+          alert "server is DOWN, it can't reach its mail storage" \
+            "The mail server was installed on a new instance that replaced the previous one, but after its reboot it couldn't reach its mail storage (Amazon EFS) for $((waited / 60)) minutes. Mail is down: other servers keep it in their queues for a few days.
+
+$again.
+Next: look at Amazon EFS in the AWS Health Dashboard, and whether the security group of the file system still lets the server in (port 2049). If only this instance has the trouble, terminate it: the Auto Scaling group starts a new one, maybe in another zone.
+Install log: $where" ;;
+      esac
+    fi
+    sleep 5
+    waited=$((waited + 5))
+  done
 }
 
 # result ends with 0 or 1 and remembers it
 decide() { echo $1 > $decided; exit $1; }
 
-case "$1" in
+case "$task" in
   result)
     base_rc=$2 user_rc=$3 reason=$4
     # Once per install. If install-start breaks off, UserData calls it (again): it waits until a first one, which goes on
@@ -414,13 +513,20 @@ case "$1" in
       # the flag tells the next instances that the first install is done
       printf "Flashlight Mail Server v%s (re)deployed at %s\nDo not delete this file" \
         "$(/usr/local/sbin/upgrade-data release)" "$(date)" > $efs/flag
-      # after the reboot: check the services, then READY (cron-boot-runner runs /etc/cron.once once)
+      # After the reboot: check the services, then READY. By a service that needs neither the EFS nor cron, which waits for
+      # the EFS: without the EFS nobody would learn otherwise that the server is down. It runs at every boot until the check
+      # is done: whatever restarts the server before, it begins anew.
       printf 'STACK=%q\nAWS_REGION=%q\nBUCKET_CONFIG=%q\nALERT_TOPIC=%q\nMAIL_DOMAIN=%q\nANTIVIRUS=%q\nSTACK_TIMEOUT=%q\n' \
         "$STACK" "$AWS_REGION" "$BUCKET_CONFIG" "$ALERT_TOPIC" "$MAIL_DOMAIN" "$ANTIVIRUS" "$STACK_TIMEOUT" > $env_file
-      mkdir -p /etc/cron.once
       # (its lines also go to the install log)
-      printf '#!/bin/bash\n/usr/local/sbin/install-finish ready >> %s 2>&1\n' $log > /etc/cron.once/install-ready
-      chmod 700 /etc/cron.once/install-ready
+      printf '%s\n' '# Flashlight (install-finish): the check after the reboot of an install' '[Unit]' \
+        'Description=Check of a new server: its services, then READY' 'Wants=network-online.target' \
+        'After=network-online.target' '[Service]' 'ExecStart=/usr/local/sbin/install-finish ready' \
+        "StandardOutput=append:$log" "StandardError=append:$log" '[Install]' 'WantedBy=multi-user.target' \
+        > /etc/systemd/system/flashlight-ready.service
+      # efs-recover from the reboot on: it mounts an EFS that isn't there at the boot, and gets the server out of a long
+      # break of the connection, before READY too
+      systemctl enable flashlight-ready efs-recover
       decide 0
     elif [ -n "$reason" ]; then
       failed "$reason"
@@ -465,15 +571,10 @@ A stack operation waits for this check and fails without it after $stack_timeout
 Next: once the metadata answer again, run on the server: sudo /usr/local/sbin/install-finish ready"
       exit 1
     fi
-    # services may still be starting (for the signal of an older group's instance no operation waits any more, also when
-    # the stack's status couldn't be read)
+    wait_for_efs || exit 1
+    # services may still be starting
     whose
-    limit=$((services_minutes * 60))
-    if [ $kind != replace ] && [ -n "$group_age" ] && [ $group_age -lt $((stack_timeout * 60)) ]; then
-      left=$((stack_deadline * 60 - group_age))
-      [ $left -ge 120 ] || left=120
-      [ $left -ge $limit ] || limit=$left
-    fi
+    limit=$(within $((services_minutes * 60)))
     waited=0
     until efs_lost; do
       down=$(for s in $services; do systemctl is-active -q $s || echo -n "$s "; done); down=${down% }
@@ -485,6 +586,7 @@ Next: once the metadata answer again, run on the server: sudo /usr/local/sbin/in
     # the services of this instance may still run when another one has just taken the EFS over (services-shutdown looks
     # every 15 seconds): no READY then, a stack operation would end without a working server
     if efs_lost; then
+      checked
       failed "before its READY check"
     elif [ -z "$down" ]; then
       close_upgrade
@@ -495,6 +597,8 @@ Next: once the metadata answer again, run on the server: sudo /usr/local/sbin/in
       # scanner downloads it again, about a minute). Not before the server is READY and the stack operation knows it: if
       # the update fails, the previous server comes back, and its scanner needs the database
       signal SUCCESS && [ "$ANTIVIRUS" = DISABLED ] && ! efs_lost && rm -rf $efs/clamav
+      # (only now: if the server restarts while the signal is repeated, the check begins anew)
+      checked
       check_subscriptions
       # "recovered": a replacement install worked after failed ones that weren't followed by a working install yet.
       # The newest failure log is remembered on EFS, so each run of failures gets one such email; it is
@@ -508,12 +612,11 @@ Last failure log: s3://$BUCKET_CONFIG/$last"
         echo "$last" > $efs/log/alert-last-failure
       fi
     else
+      checked
       failed "services not running $((waited / 60)) minutes after the reboot: $down"
     fi ;;
   alert)
     alert "$2" "$3" ;;
-  address)
-    take_address ;;
   close)
     close_upgrade ;;
   busy)
@@ -521,5 +624,5 @@ Last failure log: s3://$BUCKET_CONFIG/$last"
   replace)
     ask_new_instance ;;
   *)
-    echo "usage: install-finish result BASE_RC [USER_RC [REASON]] | ready | guard ID | alert SUBJECT TEXT | address | close | busy | replace"; exit 2 ;;
+    echo "usage: install-finish result BASE_RC [USER_RC [REASON]] | ready | guard ID | alert SUBJECT TEXT | close | busy | replace"; exit 2 ;;
 esac

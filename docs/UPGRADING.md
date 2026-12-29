@@ -23,11 +23,11 @@ and stays:
 | The event log, install logs, database dumps and upgrade backups (`/mnt/mailserver/log`, `/mnt/mailserver/backup`) | |
 | The mail and calendars of deleted mailboxes, for their 30 days (`/mnt/mailserver/mail/.deleted`) | The calendar's programs (Kolab's plugins for the webmail, the CalDAV and CardDAV server): at every install, they hold no data |
 
-Everything in the left column is what this guide calls **the data**: it lives on EFS and outlives every
-instance. The `flashlight=` line of `/mnt/mailserver/versions` records which release the data belong to. Some
-upgrades from one release to the next also need a one-off change to the data, for example a new database
-column or a file moved to another folder; mail itself is never changed. The new instance makes these changes
-itself during the upgrade and then records its own release for the data (see [What happens on the server](#what-happens-on-the-server)).
+Everything in the left column is what this guide calls **the data**: it lives on EFS and outlives every instance. The
+`flashlight=` line of `/mnt/mailserver/versions` records which release the data belong to. Some upgrades from one
+release to the next also need a one-off change to the data, for example a new database column or a file moved to another
+folder; mail itself is never changed. The new instance makes these changes itself during the upgrade and then records
+its own release for the data (see [What happens on the server](#what-happens-on-the-server)).
 
 ## Before you start
 
@@ -83,12 +83,12 @@ parameters as they are after step 1; new parameters, if the release adds any, co
 new instance is installed from the new release. The update finishes when the server reports that it is ready,
 usually after 6 to 10 minutes.
 
-Why maintenance mode first: in step 2 (the stage 1 update) the installer files in the config bucket are
-already the new ones. A running instance that got replaced at that moment (a spot interruption, for example)
-would be installed from the new files by the old stage 2 template (its install commands and parameters); the
-event log then shows `WARN the stage 2 template is of Flashlight ...`. In maintenance mode no instance runs. Also, the stage 1 update takes the newest server image, and CloudFormation
-doesn't let it change the image while stage 2 is in service: when a newer image exists, the update is rolled
-back.
+Why maintenance mode first: in step 2 (the stage 1 update) the installer files in the config bucket are already the new
+ones. A running instance that got replaced at that moment (a spot interruption, for example) would be installed from the
+new files by the old stage 2 template (its install commands and parameters); the event log then shows `WARN the stage 2
+template is of Flashlight ...`. In maintenance mode no instance runs. Also, the stage 1 update takes the newest server
+image, and CloudFormation doesn't let it change the image while stage 2 is in service: when a newer image exists, the
+update is rolled back.
 
 ## Checking the result
 
@@ -118,12 +118,12 @@ webmail and open the calendar.
 The new instance mounts EFS and compares the release of the data with its own release:
 
 - **Same release:** a normal install. Only the configs and the instance are new.
-- **Older data:** it starts MariaDB and backs up everything an upgrade may touch: the databases and the `etc`,
-  `www`, `root`, `automation` and `rspamd` folders on EFS (not the temporary files and logs of the web
-  applications). Mail itself is never changed by an upgrade and is not in this backup. The instance records its own
-  release for the data at once, so that no older release touches them from now on, and runs the data changes of the
-  releases in between, one release after another (a `step` line each; most releases have none). If any of them fails, it restores the
-  whole backup, writes a `FAILED` line to the event log and stops. The backup stays in
+- **Older data:** it starts MariaDB and backs up everything an upgrade may touch: the databases and the `etc`, `www`,
+  `root`, `automation` and `rspamd` folders on EFS (not the temporary files and logs of the web applications). Mail
+  itself is never changed by an upgrade and is not in this backup. The instance records its own release for the data at
+  once, so that no older release touches them from now on, and runs the data changes of the releases in between, one
+  release after another (a `step` line each; most releases have none). If any of them fails, it restores the whole
+  backup, writes a `FAILED` line to the event log and stops. The backup stays in
   `/mnt/mailserver/backup/upgrade-<from>-<to>-<date>` for 90 days.
 - **Newer data** (an older release installed over data of a newer one), or data of 1.0: it stops before changing
   anything and writes a `FAILED` line. So it does with an unfinished upgrade that it can't undo (see
@@ -248,30 +248,33 @@ Don't cancel an update that only takes long: a failed install reports itself, af
 ### If the previous server didn't stop
 
 ```
-FAILED   base.sh stopped: the previous server (i-0123456789abcdef0) still runs, and didn't say within 3 minutes that it has stopped its services: the databases weren't touched. ...
+FAILED   base.sh stopped: the previous server (i-0123456789abcdef0) still runs, and didn't say within 3 minutes that it has stopped its services: the databases weren't touched, and it still has the server's address. ...
 ```
 
 This can happen in an update without maintenance mode. The new server had asked the previous one to stop and got no
-answer. Two servers on the same databases would destroy them, so the new one gave up. Nothing was changed. Another try ends
-the same way as long as the previous server runs and doesn't stop.
+answer. Two servers on the same databases would destroy them, so the new one gave up. Nothing was changed, and the public
+address is still with the previous server. Another try ends the same way as long as that one runs and doesn't stop.
 
-First wait a few minutes. If the previous server had no connection to the mail storage for a short time, it comes back by
-itself: the event log gets its `STOP` and `RESUME` lines, and mail works. Then run the update again.
+If mail works, the previous server only didn't hear the question: its `double-inst-prot` service doesn't run. Log in to it,
+the instance named in the message, and run `sudo systemctl start double-inst-prot`. Mail stops for about a minute and a
+half, until the event log shows `RESUME`. Then run the update again.
 
-It doesn't always come back. After a break of more than about 10 minutes its MariaDB may hang, as it has lost the locks of
-its files. Mail is down then, as the public address went to the new server. Take one of the two ways:
+If mail doesn't work, first wait a few minutes. If the previous server had no connection to the mail storage, it comes back
+by itself once it has one again: the event log gets its `STOP` and `RESUME` lines, and mail works. Then run the update again.
 
-- **Let it take over again.** Log in to the previous server, the instance named in the message. It has another public
-  address for now, see the EC2 console. Then run:
+If it doesn't come back, take one of the two ways (a previous server of 1.5 or earlier needs them after a break of more than
+about 10 minutes):
+
+- **Let it take over again.** Log in to the previous server, the instance named in the message, and run:
 
   ```
   sudo pkill -9 mariadbd
   sudo systemctl start double-inst-prot
   ```
 
-  The first command ends a MariaDB that hangs (`systemctl stop` can't). It starts again by itself and has all of its
-  data; for one that doesn't hang the command is harmless. After about a minute and a half the event log shows `RESUME`,
-  and mail works. Then run the update again. If the commands don't help, take the second way.
+  The first command ends a MariaDB that hangs (on a server of 1.5 or earlier `systemctl stop` can't). It starts again by
+  itself and has all of its data; for one that doesn't hang the command is harmless. After about a minute and a half the
+  event log shows `RESUME`, and mail works. Then run the update again. If the commands don't help, take the second way.
 - **Terminate it** in the EC2 console. Its Auto Scaling group starts a new one, which installs itself with your data in
   6 to 10 minutes. Then run the update again.
 
@@ -360,8 +363,8 @@ What that means:
 
 - The data stay as the failed attempt left them, and there is no way back to the previous release any more: it
   refuses them, as they belong to the new one.
-- The next install makes no new backup (if it fails too, nothing is brought back) and doesn't repeat the data changes of the release: if the event log shows no
-  `step ... done` line for one of them, that change may be only half done.
+- The next install makes no new backup (if it fails too, nothing is brought back) and doesn't repeat the data changes of
+  the release: if the event log shows no `step ... done` line for one of them, that change may be only half done.
 - A web application whose update was cut off may be incomplete. Its folder and database from before that update are
   in `backup/upgrade-<application>-<date>/`.
 

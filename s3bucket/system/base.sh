@@ -49,9 +49,9 @@ unit_env() {
   systemctl daemon-reload
 }
 #
-# A crashed service starts again by itself after 30 seconds, with no limit on the attempts: a short EFS outage, for
-# example, stops the services, and they come back once EFS is there again (systemd's default gives up after 5
-# quick attempts). "systemctl stop" (services-shutdown, replace-instance) and a clean exit never restart it.
+# A crashed service starts again by itself after 30 seconds, with no limit on the attempts, so it comes back whenever what
+# stopped it is over (systemd's default gives up after 5 quick attempts). A short EFS outage usually stops nothing: the
+# programs wait for it. "systemctl stop" (services-shutdown, replace-instance) and a clean exit never restart it.
 # usage: restart_unit UNIT [MODE] (MODE: on-failure, the default, or the package's own, e.g. always)
 restart_unit() {
   mkdir -p /etc/systemd/system/$1.service.d
@@ -86,21 +86,21 @@ stop_install() { echo "base.sh stopped itself: $1"; exit 1; }
 # A file that the script uses must be in this list (and in the stage 1 Files list). upgrade-data takes the migrations
 # and the applications' packages from the folder too (FLASHLIGHT_FILES). It is deleted at the end of the script.
 export FLASHLIGHT_FILES=/root/flashlight-files
-efs_rpm=amazon-efs-utils-4.0.2-1.el10.x86_64.rpm
+efs_rpm=amazon-efs-utils-4.0.2-1.fl2.el10.x86_64.rpm
 rspamd_rpm=rspamd-4.3.5-1.el10.x86_64.rpm
 pfa_tar=postfixadmin-v4.0.7-php74.tar.gz
 pma_tar=phpMyAdmin-5.2.3-all-languages.tar.gz
 rc_tar=roundcubemail-1.7.7-complete.tar.gz
 larry_tar=roundcube-larry-03ccd35.tar.gz
-cal_tar=roundcube-kolab-calendar-3.6.1-fl21.tar.gz
-dav_tar=sabredav-4.7.1-fl21.tar.gz
+cal_tar=roundcube-kolab-calendar-3.6.1-fl22.tar.gz
+dav_tar=sabredav-4.7.1-fl22.tar.gz
 postfix_maps="virtual_mailbox_domains virtual_mailbox_maps virtual_alias_domain_mailbox_maps virtual_alias_maps
   virtual_alias_domain_maps virtual_alias_domain_catchall_maps relay_domains sender_login_maps"
 automation="replace-instance rebuild-check mailbox-cleanup calendar-cleanup db-backup outbound-alert valkey-check
   storage-stats forwarding-list"
 need="$efs_rpm imds instance-log instance-shutdown-log upgrade-data secrets shutdown-log.service
   $pfa_tar $pma_tar config.local.php config.inc.php storage-stats.sql
-  $automation double-inst-prot.service services-shutdown
+  $automation double-inst-prot.service services-shutdown efs-recover.service efs-recover
   main.cf master.cf $(printf '%s.cf ' $postfix_maps) dovecot.conf dovecot-mysql.conf
   $rc_tar $larry_tar config.inc.php.rc
   $cal_tar $dav_tar domain_directory.php domain_directory_book.php client_address.php calendar-config.inc.php
@@ -473,37 +473,35 @@ get_signatures() {
 }
 if [ "$ANTISPAM" = 'ENABLED' ] && [ "$ANTIVIRUS" = 'ENABLED' ] && ! signatures /mnt/mailserver/clamav; then get_signatures; fi
 #
-# One-time jobs after the final reboot: /etc/cron.once runs once from @reboot. install-finish puts the
-# READY check there (services up -> READY and the CloudFormation signal), only after a good install.
-cd ~
-mkdir -p /etc/cron.once
-printf '#!/bin/bash\n#\nfor script in `find /etc/cron.once -type f`; do $script; rm $script; done\n' \
-  > /usr/bin/cron-boot-runner
-chmod 744 /usr/bin/cron-boot-runner
-#
 # ---------------------------------------------------------------------------------------------------------------------
 # Taking the EFS over
 #
 # Up to here the server in service hasn't noticed anything: the only traces on the EFS are lines in its event log. If a
 # package or a file couldn't be had, or a step hung, this install has ended and mail goes on. From the flag on mail stands
 # still until this server is READY, so everything that comes from outside is already here: nothing below downloads or
-# installs anything. What still needs an answer from outside has a time limit, and on data that exist its failure
-# doesn't end the install: EC2 (the address once more, whether the previous server is gone), the certificate (a first
-# install; CertificateMode changed from staging to production) and the DNS records.
+# installs anything. What still needs an answer from outside has a time limit: EC2 (whether the previous server is gone, and
+# the address), the certificate (a first install; CertificateMode changed from staging to production) and the DNS records.
+# On data that exist the install goes on without the last two.
 #
 # The data again: minutes have passed, and another install may have taken them to a newer release
 /usr/local/sbin/upgrade-data check
 #
-# Setting up ElasticIP
+# May this instance take the Elastic IP? Only a question (--dry-run changes nothing), while the server in service still
+# works. It takes the address later, once the previous server has stopped and MariaDB runs here: an install that ends
+# before that leaves the address where it is. EC2 may not answer at the first try: it is asked again for 3 minutes
 instid=$(imds instance-id)
-# right after boot the instance's network interface may not be visible to the Elastic IP service yet
-# (InvalidNetworkInterfaceID.NotFound, which the AWS CLI doesn't retry): try every 10 seconds for up to 3 minutes
-for try in $(seq 18); do
-  aws ec2 associate-address --instance-id $instid --allocation-id $EIP_ID --region $AWS_REGION && break
-  [ $try -lt 18 ] || stop_install "the Elastic IP can't be associated with this instance"
+began=$(cut -d. -f1 /proc/uptime)
+while true; do
+  answer=$(timeout 30 aws ec2 associate-address --dry-run --instance-id $instid --allocation-id $EIP_ID \
+    --region $AWS_REGION 2>&1) || true
+  if [[ "$answer" = *DryRunOperation* ]]; then break; fi
+  if [ $(( $(cut -d. -f1 /proc/uptime) - began )) -ge 180 ]; then
+    answer=${answer//$'\n'/ }
+    stop_install "the Elastic IP can't be associated with this instance (${answer:-no answer})"
+  fi
   sleep 10
 done
-# kept for services-shutdown, which takes the address back if a newer instance fails and is terminated
+# kept for READY, and for services-shutdown, which takes the address back if a newer instance fails and is terminated
 echo "$EIP_ID" > /usr/local/etc/eip-allocation-id
 #
 # Who has the EFS now: their flags. One server as a rule; two if one is just coming back after a failed stack update
@@ -516,9 +514,6 @@ printf "Do not delete this file" > /mnt/mailserver/flag-ec2id-$instid
 # (install-finish and upgrade-data rollback: this instance wrote its flag, so a missing one means another instance
 # took the EFS over)
 touch /usr/local/etc/efs-flag-written
-# The Elastic IP again: an instance that was just coming back (services-shutdown) may have taken it after us, before it
-# could see the flag. (install-finish: a failure is only reported)
-timeout 2m /usr/local/sbin/install-finish address || true
 # (on a first install the folder of the event log isn't there yet)
 mkdir -p /mnt/mailserver/log
 #
@@ -583,7 +578,8 @@ has_stopped() {
 }
 # refuse "reason": the install ends, and the databases stay untouched. The servers that may still work on them get their
 # flags back: the next install asks only about those whose flags it finds. This one's flag stays: when a previous server
-# sees it, it stops, and takes over again once this one is gone (services-shutdown)
+# sees it, it stops, and takes over again once this one is gone (services-shutdown). The address is still with the server
+# that has it: one that never stopped goes on receiving mail
 refuse() {
   local id
   for id in $previous; do printf "Do not delete this file" > /mnt/mailserver/flag-ec2id-$id; done
@@ -604,7 +600,7 @@ while [ -n "$previous" ]; do
   waited=$(( $(cut -d. -f1 /proc/uptime) - began ))
   if [ -n "$previous" ] && [ $waited -ge 180 ]; then
     if [ -n "$running" ]; then
-      refuse "the previous server (${running# }) still runs, and didn't say within 3 minutes that it has stopped its services: the databases weren't touched. If it lost its connection to the EFS for a few minutes, it comes back by itself; after a long break it may not. Then run on it: sudo pkill -9 mariadbd; sudo systemctl start double-inst-prot; or terminate it in the EC2 console. Then update again: docs/UPGRADING.md, \"If the previous server didn't stop\""
+      refuse "the previous server (${running# }) still runs, and didn't say within 3 minutes that it has stopped its services: the databases weren't touched, and it still has the server's address. If it lost its connection to the EFS, it comes back by itself once it has one again. If not, run on it: sudo pkill -9 mariadbd; sudo systemctl start double-inst-prot; or terminate it in the EC2 console. Then update again: docs/UPGRADING.md, \"If the previous server didn't stop\""
     elif [ -z "$closing" ]; then
       /usr/local/sbin/instance-log WARN "the previous server ($previous) didn't say within 3 minutes that it has stopped its services, and EC2 doesn't say whether it runs; the install goes on if nobody uses the databases"
       break
@@ -687,8 +683,8 @@ unit_env mariadb "MYSQLD_OPTS= _WSREP_NEW_CLUSTER="
 # if memory runs out anyway, the kernel stops other processes first (Rspamd and the PHP workers come back by
 # themselves; without the database, logins and mail lookups fail)
 printf '[Service]\nOOMScoreAdjust=-500\n' > /etc/systemd/system/mariadb.service.d/oom.conf
-# the package restarts it only after a crash signal (on-abort); an exit on an error (a short EFS outage, a lost
-# NFS lock) left it stopped and the server without logins
+# the package restarts it only after a crash signal (on-abort); an exit on an error (the locks of its files still taken
+# after a forced restart of the server, for example) left it stopped and the server without logins
 restart_unit mariadb
 # Its log can fill the disk within minutes: a MariaDB that has lost the locks of its files writes hundreds of MB a minute
 # (docs/ARCHITECTURE.md, "Data on EFS"), and logrotate looks once a day. So before each start of MariaDB a log over 500 MB
@@ -707,6 +703,46 @@ EOF
 chmod 755 /usr/local/sbin/mariadb-log-trim
 printf '[Service]\nExecStartPre=-+/usr/bin/timeout -k 5 60 /usr/local/sbin/mariadb-log-trim\n' \
   > /etc/systemd/system/mariadb.service.d/log.conf
+# Stopping it takes a minute at most. A MariaDB that has lost the locks of its files doesn't end by itself (measured: it ran
+# for 65 minutes more, until it was killed), and mail stands still as long as something waits for that: a replacement, the
+# takeover by a new instance, a restart of the server. The package's own limit, 5 minutes, doesn't help: MariaDB may ask
+# systemd for more time while it ends (EXTEND_TIMEOUT_USEC), and SendSIGKILL=no forbids systemd to use force. So a script of
+# ours stops it. systemd's limit is there for the rest: a stop while MariaDB is still starting, when ExecStop isn't run. That
+# one isn't firm: MariaDB's requests for more time put it off too.
+# (The notice of a Spot interruption comes 2 minutes before the end: all of this has to fit)
+cat > /usr/local/sbin/mariadb-stop <<'EOF'
+#!/bin/bash
+# Flashlight (base.sh; rewritten on every new instance), run by systemd to stop MariaDB: asks it to end, which takes
+# seconds, and after a minute ends it by force. No data are lost by that: MariaDB recovers at its next start, as after a
+# power failure.
+# usage: mariadb-stop PID (without a PID it has ended already)
+pid=$1
+[ -n "$pid" ] || exit 0
+# ended SECONDS: does it end within this time?
+ended() {
+  local try
+  for ((try = 0; try < $1 * 5; try++)); do
+    kill -0 $pid 2> /dev/null || return 0
+    sleep 0.2
+  done
+  return 1
+}
+kill -TERM $pid 2> /dev/null
+ended 60 && exit 0
+kill -KILL $pid 2> /dev/null
+if ended 5; then
+  text="MariaDB didn't stop within a minute and was ended by force. No data are lost: it recovers at its next start"
+else
+  text="MariaDB didn't stop within a minute, and force doesn't end it either, as long as the EFS doesn't answer"
+fi
+echo "$text"
+# (the event log is on the EFS, which may not answer)
+timeout -s KILL 5 /usr/local/sbin/instance-log WARN "$text" > /dev/null
+exit 0
+EOF
+chmod 755 /usr/local/sbin/mariadb-stop
+printf '%s\n' '[Service]' 'ExecStop=-+/usr/local/sbin/mariadb-stop $MAINPID' 'TimeoutStopSec=90' 'SendSIGKILL=yes' \
+  > /etc/systemd/system/mariadb.service.d/stop.conf
 systemctl daemon-reload
 systemctl enable mariadb
 #
@@ -740,6 +776,21 @@ for try in 1 2 3 4 5; do
     refuse "MariaDB doesn't start on the databases of the EFS (${error:-see its log}); their upgrade, if there is one, hasn't begun"
   fi
   sleep 25
+done
+#
+# The Elastic IP moves here now: the previous server has stopped, and this one can work with the databases. If an install
+# ends before this, there is nothing to give back. Every connection of this instance to the outside breaks at this moment,
+# as its public address changes, and a new one may get lost, so AWS isn't waited for long. Without an answer for 3 minutes
+# the install ends: the previous server comes back once this one is gone, and still has the address.
+# (READY takes the address once more: install-finish)
+began=$(cut -d. -f1 /proc/uptime)
+until answer=$(timeout 30 aws ec2 associate-address --instance-id $instid --allocation-id $EIP_ID --allow-reassociation \
+    --region $AWS_REGION --cli-connect-timeout 5 --cli-read-timeout 10 2>&1); do
+  if [ $(( $(cut -d. -f1 /proc/uptime) - began )) -ge 180 ]; then
+    answer=${answer//$'\n'/ }
+    refuse "the Elastic IP can't be associated with this instance (${answer:-no answer}); the upgrade of the data, if there is one, hasn't begun"
+  fi
+  sleep 10
 done
 #
 # Data from an older Flashlight release: back up, run the migrations up to this release, restore all on a failure
@@ -929,8 +980,6 @@ crontab=/mnt/mailserver/etc/crontab
 {
   echo '# Flashlight begin: our jobs, rewritten at every install (add your own jobs outside this block)'
   echo 'MAILTO=""'
-  # one-time jobs after the final reboot of an install (READY check)
-  echo '@reboot         root /usr/bin/cron-boot-runner'
   # database backups, kept 28 days
   echo '55  22  *  *  * root /mnt/mailserver/automation/db-backup'
   # mailboxes deleted in PostfixAdmin: their mail goes to the trash, kept 30 days
@@ -959,6 +1008,14 @@ put double-inst-prot.service /etc/systemd/system
 put services-shutdown /usr/bin
 chmod 700 /usr/bin/services-shutdown
 systemctl enable double-inst-prot
+#
+# After a long break of the connection to the EFS the server restarts by itself (efs-recover). install-finish enables the
+# service after a good install, for the time from the reboot on. It acts only with "restart" in the file; with "watch" it
+# only writes to the event log what it would do
+put efs-recover.service /etc/systemd/system
+put efs-recover /usr/local/sbin/
+chmod 755 /usr/local/sbin/efs-recover
+echo restart > /usr/local/etc/efs-recover-mode
 #
 # Configuring postfix. The package's own files stay in /etc/postfix on the instance (dynamicmaps.cf, for one,
 # registers the lmdb and mysql table types); our main.cf, master.cf and database lookups come from the release at

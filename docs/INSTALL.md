@@ -215,15 +215,17 @@ after a failure, and the new instance installs itself. With AlertEmail you get a
 |---|---|
 | server install failed on a new instance, retrying | The install on a new instance failed; another one tries in 5 minutes (while a stack update runs, 5 minutes after its end) |
 | server is DOWN, install failed 3 times | Three installs in a row failed; no more attempts. The last instance stays up so you can look at it. Once the cause is fixed, terminate it (its Auto Scaling group starts a new one) or update the stack |
-| server install failed, no retry | The install on a new instance failed, and the stack's status can't be read or its last operation broke off, so no other attempt is made. The server may be down: terminate the instance (its Auto Scaling group starts a new one), or repair the stack first |
+| server install failed, no retry | The install on a new instance failed, and AWS CloudFormation didn't answer or the stack's last operation broke off, so no other attempt is made. The email says which of the two it is and what to do. If mail is down and no stack update runs, terminate the instance: its Auto Scaling group starts a new one |
 | server is up again | An install worked after failed ones |
 | the stack update didn't learn that the new server works | The new server is ready, but AWS CloudFormation didn't take its signal, and rolls the update back. Run the same update again |
 | one command is needed on the server | The new server works, but the end of the data's upgrade couldn't be recorded. Run the command in the email soon: otherwise the next install brings back the data from before the upgrade |
 | check the server's public address | The new server works, but taking the public address once more, to be sure, failed. The email says how to check it |
 | server is DOWN, its data belong to a newer release | A stack update to a newer release failed, and the data couldn't be brought back, so the previous server can't use them. See [UPGRADING](UPGRADING.md#if-the-upgrade-fails) |
+| server is DOWN, it can't reach its mail storage | A new server is installed, but after its restart it couldn't reach the mail storage (Amazon EFS) for 10 minutes. It goes on trying every minute; "the server restarted itself after a long break of its storage" follows when it worked. The email says what to look at meanwhile |
 | server is down, installing it on a new instance | A newer server was gone before it was finished, and left the data in a state only a new install can put right. The previous server asked for one; nothing to do unless its install fails |
 | server is down, the state of its data can't be read | After a failed stack update the previous server would take over again, but can't read which release the data belong to. It looks again every minute; "server is up again" follows when it worked |
 | the previous server can't take over again | After a failed stack update the previous server is taking over again, but its services or the public address aren't back after 6 minutes. It goes on trying; "server is up again" follows when it worked |
+| the server restarted itself after a long break of its storage | The connection to the mail storage (Amazon EFS) was gone for 5 minutes or more, or it couldn't be reached when the server started. Once it was back, the server restarted itself. Nothing to do if mail works |
 | the DNS records weren't checked | The install of the new server went on, but Amazon Route 53 didn't answer when it checked the SPF, DKIM and DMARC records of your domains, or refused. Records that were there stay as they are. Run the command in the email, soon if you have just added a domain: other servers may refuse its mail until its records are there |
 | the new server couldn't be checked | The instance metadata of AWS didn't answer for 3 minutes after the reboot. The email has the command that makes the check later |
 | the install can't start on a new instance | The new instance can't even begin the install; the email says why (the AWS CLI or the config bucket isn't available, or stage 2 was updated to a new release before stage 1). It repeats about every 35 minutes until an install works; a stack create or update fails at once instead. No "up again" email follows here: the instance can't record the failure anywhere, so when these emails stop, check that mail works |
@@ -598,20 +600,29 @@ the old one goes on working, without any break if the new one hadn't taken over 
 
 ### Replacing the server now
 
-The server is rebuilt on schedule (RebuildAfterDays). To do it at once, for an urgent security fix for example, run on
-the server:
+The server is rebuilt on schedule (RebuildAfterDays). You can have a new one at once too, for an urgent security fix or a new
+`user-script.sh`, for example. The data stay in both ways below.
+
+**The server works: with a stack update.** Update the stage 2 stack in the CloudFormation console (**Use current template**)
+and change only RebuildAfterDays by one day, from 30 to 31 for example. Every change of a parameter makes a new server, and
+this one changes nothing else. If the value is 0 (no rebuild on schedule), don't take 1, which means a rebuild every week,
+but a number that is never reached, 3650 for example.
+
+Mail is down for one and a half to two minutes, and if the new server fails to install, the old one goes on working (see
+[Changing the install settings](#changing-the-install-settings)). An update that changes no parameter doesn't replace the
+server.
+
+**The server is broken, or you can't update the stack: with a command.** Run on the server:
 
 ```
-sudo /mnt/mailserver/automation/replace-instance "security fix"
+sudo /mnt/mailserver/automation/replace-instance "the server is broken"
 ```
 
-The text goes to the event log. Mail is down for 6 to 10 minutes, the data stay.
+The text goes to the event log. Mail is down for 6 to 10 minutes: this server is deleted first, then the new one is
+installed. So there is no way back to it if that install fails.
 
-If the command hangs for more than 5 minutes, a service doesn't stop. Log in a second time and run
-`sudo pkill -9 mariadbd`: the command then goes on, and no data are lost. If that doesn't help, or you can't log in,
+The command first stops the services, usually within seconds. If it hangs for more than 5 minutes, or you can't log in,
 terminate the instance in the EC2 console: its Auto Scaling group starts a new one.
-
-A stack update that changes nothing doesn't replace the server.
 
 ### What can't be changed after the install
 
@@ -874,8 +885,8 @@ The function returns an empty string for a good password, or the message the for
 **Your own install script.** For changes that aren't settings (extra packages, for example), upload your own
 `user-script.sh` to the config bucket: every new server runs it once after a good install. It has 10 minutes, then it
 is stopped and the server goes on without the rest of it; put longer work in a cron job. If it fails or is stopped,
-the event log has a `USER` line. The template with instructions is `s3bucket/system/user-script.sh` in the
-repository.
+the event log has a `USER` line. To run a new one now, [replace the server](#replacing-the-server-now). The template with
+instructions is `s3bucket/system/user-script.sh` in the repository.
 
 ### fail2ban
 
@@ -940,9 +951,9 @@ sudo fail2ban-client unban --all           # every banned address
 
 ### The spam filter
 
-- **Users teach it.** Moving a message into Junk teaches the filter that it is spam; moving it out of Junk
-  teaches it that it isn't, except into Trash. Outlook's own Junk Email and Deleted Items folders count the same. In webmail, the **Junk** and **Not junk** buttons above a message do the same. This
-  works from any mail program.
+- **Users teach it.** Moving a message into Junk teaches the filter that it is spam; moving it out of Junk teaches it
+  that it isn't, except into Trash. Outlook's own Junk Email and Deleted Items folders count the same. In webmail, the
+  **Junk** and **Not junk** buttons above a message do the same. This works from any mail program.
 - **Why did a message get its verdict?** The **History** tab of the Rspamd web interface
   (`https://admin.<main domain>/rspamd/`) shows each message with the checks that fired and their points.
   A message with 6 points or more goes to Junk; from 15 points it is refused.
@@ -1082,11 +1093,140 @@ storage, for example `/mnt/mailserver/root/`.
 
 ### Restoring from a backup
 
-This guide describes how to restore a deleted mailbox ([above](#mailboxes)), and
-[UPGRADING](UPGRADING.md#if-the-upgrade-fails) what becomes of the data of a failed upgrade. Not described yet: single
-messages or the whole mail storage from AWS Backup, and a database from a nightly dump. AWS Backup restores to the same
-EFS or to a new one, but the stack can't be pointed to another EFS: the files have to be copied into its own. Try it on
-a test server before you need it.
+| Lost | Where it still is |
+|---|---|
+| A mailbox deleted in the last 30 days | The trash folder on the server: [Mailboxes](#mailboxes) |
+| Messages or folders of a mailbox | A copy of the mail storage (AWS Backup) |
+| Mailboxes and aliases, contacts and webmail settings, calendars: deleted or changed by mistake | The nightly dumps of the databases in `/mnt/mailserver/backup/`, of the last 28 days |
+| The whole mail storage | A copy of it (AWS Backup), and a new server |
+
+Copies of the mail storage exist only with MailStorageBackupPolicy = ENABLED: one a day, kept for 35 days. You can also make
+one by hand, before a risky change for example (AWS Backup console, **Create on-demand backup**, resource type EFS).
+
+The daily copies are in the vault `aws/efs/automatic-backup-vault`, whose access policy forbids restores, so allow them once:
+AWS Backup console, **Backup vaults**, this vault, **Access policy**, **Edit**, remove the line `backup:StartRestoreJob`, **Save
+policy**. The other lines protect the copies from being deleted: leave them.
+
+The commands below are run on the server as root (`sudo -i`).
+
+#### Messages of a mailbox
+
+1. In the AWS Backup console open **Protected resources**, the file system of the server, choose the copy and **Restore**:
+   **Item-level restore**, item path `/mail/example.com/user@example.com`, **Restore to directory in source file system**. The
+   job takes some minutes. It changes nothing that is there: the files come into a new folder
+   `/mnt/mailserver/aws-backup-restore_<date>`.
+2. Put them into a folder `Restored` of the mailbox, with all folders the mailbox had on that day, and show these folders in
+   the mail programs:
+
+   ```
+   u=user@example.com
+   cd /mnt/mailserver; r=$(ls -d aws-backup-restore_* | tail -1); echo $r
+   doveadm import -u $u maildir:/mnt/mailserver/$r/mail/${u#*@}/$u Restored all
+   doveadm mailbox list -u $u 'Restored*' | xargs -d '\n' doveadm mailbox subscribe -u $u
+   ```
+
+   The user moves what is missing back to its place and deletes the rest. For a mailbox that is gone altogether, create it
+   in PostfixAdmin first and write `""` instead of `Restored`: everything goes to its old place.
+3. Delete the restored files: `rm -rf /mnt/mailserver/$r`
+
+#### A database
+
+| Database | What is in it |
+|---|---|
+| `postfix` | Domains, mailboxes with their passwords, aliases, admins (PostfixAdmin) |
+| `roundcube` | Contacts, identities and settings of the webmail |
+| `caldav` | Calendars and events |
+| `phpmyadmin`, `flashlight` | phpMyAdmin's settings, the mail storage statistics |
+
+To look something up or copy a few things over, load the dump next to the present database, and drop it afterwards:
+
+```
+cd /mnt/mailserver/backup; ls *.sql.gz
+db=roundcube night=2027-02-28
+mariadb -e "CREATE DATABASE old_$db"; gunzip -c $db.$night.sql.gz | mariadb old_$db
+mariadb -e "DROP DATABASE old_$db"          # when you have what you need
+```
+
+To go back to that night with the whole database (everything changed in it since is lost), without mail for the moment:
+
+```
+umask 077; cd /mnt/mailserver/backup
+db=roundcube night=2027-02-28
+systemctl stop crond postfix dovecot httpd php-fpm
+mariadb-dump --single-transaction $db | gzip > before-$db.sql.gz      # the present state, to be safe
+gunzip -c $db.$night.sql.gz | mariadb $db
+```
+
+After `postfix`, before you go on: mailboxes made since that night aren't in it any more, and 10 minutes after the start of
+`crond` their mail would go to the trash. This lists them; create each one again
+(`/mnt/mailserver/www/admin/padmin/scripts/postfixadmin-cli mailbox add`, or start only `httpd` and `php-fpm` and use
+PostfixAdmin):
+
+```
+comm -13 <(mariadb -N postfix -e 'SELECT username FROM mailbox' | sort) \
+  <(cd /mnt/mailserver/mail; ls -d *.*/*@* | sed 's|.*/||' | sort)
+```
+
+Then start the services again: `systemctl start php-fpm httpd dovecot postfix crond`
+
+After `caldav`, calendar programs and phones may go on showing what was made since: set up the account there again.
+
+#### The whole mail storage
+
+For the case that the file system is gone or its content is destroyed. You need a copy of it in AWS Backup (copies outlive the
+file system) and the stage 1 stack, which keeps the public address, the DNS records and the config bucket. The new server
+must have the release the data had: use the templates of that release.
+
+1. Delete the stage 2 stack, if it is still there, and create it again with the same parameters
+   ([Stage 2](#stage-2-the-server)). It makes a new, empty file system.
+2. As soon as the server is ready, log in and stop Postfix: `systemctl stop postfix`. The server doesn't know your mailboxes
+   yet and would refuse mail for them for good. Without an answer other servers keep it and try again for some days.
+3. Restore the copy into the new file system. The AWS Backup console offers only the old one, so use AWS CloudShell (the
+   terminal icon in the bar of the AWS console) in the region of the server. The first two commands make a role that may
+   restore. The ARN of the copy is in the vault, the ID of the new file system in the EFS console:
+
+   ```
+   aws iam create-role --role-name mail-storage-restore --query Role.Arn --assume-role-policy-document \
+     '{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Service":"backup.amazonaws.com"},"Action":"sts:AssumeRole"}]}'
+   aws iam attach-role-policy --role-name mail-storage-restore \
+     --policy-arn arn:aws:iam::aws:policy/service-role/AWSBackupServiceRolePolicyForRestores
+   aws backup start-restore-job --recovery-point-arn <ARN of the copy> --iam-role-arn <ARN of the role> \
+     --metadata '{"file-system-id":"<ID of the new file system>","Encrypted":"true","newFileSystem":"false"}'
+   ```
+
+   The job is under **Jobs**, **Restore jobs**, in the AWS Backup console. Half a gigabyte took two minutes in a test.
+4. On the server, when the job is completed: do both lines name the same release?
+
+   ```
+   cd /mnt/mailserver; r=$(ls -d aws-backup-restore_* | tail -1); grep flashlight= versions $r/versions
+   ```
+
+   If so, put the data in place. The databases come from the last nightly dump in the copy, as the files of a running
+   database aren't a reliable copy. The last command replaces the server once more, so that it is set up for these data:
+
+   ```
+   . /usr/local/etc/flashlight-services; systemctl stop double-inst-prot $services_efs
+   mkdir before-restore
+   for d in mail etc rspamd valkey; do
+     [ -d $r/$d ] || continue
+     [ ! -d $d ] || mv $d before-restore/
+     mv $r/$d .
+   done
+   mv $r/backup/*.sql.gz backup/
+   systemctl start mariadb; cd backup; night=$(ls postfix.*.sql.gz | tail -1 | cut -d. -f2); echo $night
+   for db in postfix roundcube phpmyadmin flashlight caldav; do gunzip -c $db.$night.sql.gz | mariadb $db; done
+   /mnt/mailserver/automation/replace-instance "restored from a copy"
+   ```
+5. After 6 to 10 minutes the server is ready with your domains, mailboxes and their passwords, aliases, mail, filters,
+   contacts, calendars, DKIM keys and your own settings files. PostfixAdmin's admins have their old passwords again (the one
+   from the first install is in `root/credentials` of the restored folder); the other passwords in `/root/credentials` are
+   those of the new server.
+6. Check the mail, then delete what is left over, and the role in the IAM console:
+   `cd /mnt/mailserver && rm -rf before-restore aws-backup-restore_* aws-backup-lost+found_*`
+
+What doesn't come back: mail that arrived after the copy was made, changes in the databases after its last nightly dump
+(22:55 in the server's time zone), and databases of your own, which aren't in the dumps. The mail queue is left out on
+purpose: its messages have been delivered since.
 
 ### Your own SPF, DKIM and DMARC records
 
@@ -1250,9 +1390,9 @@ df -h /
 ```
 
 - The first command shows lines of the last minutes: the server had no connection to its mail storage for a long time,
-  and MariaDB hangs since then, although it is shown as `active`; its log can fill the disk. Run
-  `sudo pkill -9 mariadbd`: it starts again by itself after 30 seconds, with all of its data. Don't use
-  `systemctl restart` for MariaDB here: it would hang.
+  and MariaDB hangs since then, although it is shown as `active`; its log can fill the disk. The server restarts itself
+  as soon as the storage answers again ([After a long break](ARCHITECTURE.md#after-a-long-break)). If it didn't, run
+  `sudo systemctl restart mariadb`: after about a minute MariaDB runs again, with all of its data.
 - A service isn't `active`: `sudo systemctl status <service>` says why, `sudo systemctl restart <service>` starts it.
 - Nothing helps: [replace the server](#replacing-the-server-now).
 

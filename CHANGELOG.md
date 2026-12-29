@@ -4,6 +4,78 @@
 All notable changes of Flashlight Mail Server. Each release has a tag (`v1.0`, ...) and a page under GitHub
 Releases with its templates. How to move a server to a newer release: [docs/UPGRADING.md](docs/UPGRADING.md).
 
+## [1.6] - 2026-12-28
+
+The server gets over trouble with the mail storage (EFS) by itself: it connects again at once after a short break, restarts
+after a long one, and keeps trying when the storage can't be reached at its start. A database that hangs no longer holds up
+a replacement or an update, and a new server takes the public address only once it can work with it. The installation guide
+now has the steps to restore from a backup. The data on EFS need no migration.
+
+| Program | 1.5 | 1.6 |
+|---|---|---|
+| AlmaLinux (server base image) | 10.3 | 10.3 |
+| Roundcube (webmail) | 1.7.7 | 1.7.7 |
+| Roundcube skin Larry | 03ccd35 | 03ccd35 |
+| PostfixAdmin | 4.0.7 | 4.0.7 |
+| phpMyAdmin | 5.2.3 | 5.2.3 |
+| Rspamd (spam filter) | 4.3.5 | 4.3.5 |
+| oletools (macro check in attachments) | 0.60.2 | 0.60.2 |
+| olefy (connects oletools to Rspamd) | 9c01c57 | 9c01c57 |
+| amazon-efs-utils (EFS client) | 4.0.2 | **4.0.2 with a patch** |
+| Kolab calendar plugins (webmail calendar) | 3.6.1 | 3.6.1 |
+| SabreDAV (CalDAV/CardDAV server) | 4.7.1 | 4.7.1 |
+| libphonenumber (phone numbers) | 9.0.46 | 9.0.46 |
+
+### Upgrading from 1.5
+
+Follow [docs/UPGRADING.md](docs/UPGRADING.md). It has three steps, in this order, and none of them can be left out:
+
+1. maintenance mode: stage 2 with `x-maintenance.yaml`;
+2. stage 1 with `1-dns-preset.yaml`;
+3. stage 2 with `2-deployment.yaml`, back to service.
+
+No parameter needs to change: keep them all as they are. There is nothing to switch on afterwards either.
+
+The data need no migration: the event log shows `UPGRADE data 1.5 -> 1.6` and `UPGRADE data now at 1.6`. If the
+install fails before the server is ready, the data go back to 1.5 by themselves (`data back at Flashlight 1.5`).
+
+From 1.1, 1.2, 1.3 or 1.4, upgrade straight to 1.6 and keep the parameters; read the notes of the releases in between too,
+above all those of 1.5: it has important security fixes of the spam filter.
+From 1.0, upgrade to 1.4 first: a new server of 1.6 refuses the data of 1.0.
+
+### Added
+
+- After a long break of the connection to the mail storage (EFS), 5 minutes or more, the server restarts itself as soon as
+  the storage answers again. Before, its database could hang until somebody ended it by hand. The event log has a
+  `REBOOT` line, and with AlertEmail you get an email. If the storage can't be reached when the server starts, it keeps
+  trying, and mail works once it is there. How it works, and how to switch it off: docs/ARCHITECTURE.md, "After a long
+  break".
+- docs/INSTALL.md, "Restoring from a backup": messages of a mailbox, a database, or the whole mail storage on a new server,
+  step by step. "Replacing the server now" has a way with one and a half to two minutes without mail instead of 6 to 10.
+
+### Changed
+
+- Newer libraries in the calendar server and the webmail's calendar: sabre/uri 2.3.7 and 3.1.3, sabre/event 5.1.10,
+  sabre/xml 4.1.3. They read some addresses of calendars and events more correctly.
+
+### Fixed
+
+- When Amazon EFS closed several connections in a row, most likely in the first minutes after a server had started, mail
+  could stand still for half a minute: the EFS client waited longer before every new try. The server now has the client
+  with a patch of ours and connects again at once. The patch was sent to AWS.
+- A database that hung couldn't be stopped, and a replacement of the server, or the takeover by a new one, waited for it with
+  mail down, for more than an hour in a test. It now gets a minute, then it is ended by force, with a `WARN` line in the event
+  log. No data are lost by that.
+- A new server took the public address at once, before it knew that the previous one had stopped. When it then gave up, the
+  address was gone with it, and mail stood still although the previous server worked. It now takes the address only once the
+  previous server has stopped and its own database runs.
+- A new server that couldn't reach the mail storage (EFS) after its restart stayed down without a word, and a stack update
+  waited for it for up to 100 minutes. It now tries again every minute and starts once the storage is there. After 10 minutes
+  a stack update fails, and the previous server comes back if the release hasn't changed; after an update to a newer release
+  run the update again. After a replacement by AWS you get an email (AlertEmail).
+- The email "server install failed, no retry" didn't say what to do, and took a stack whose last operation had broken off for
+  one that couldn't be read. It now names the case and the steps.
+
 ## [1.5] - 2026-12-27
 
 Important security fixes of the spam filter, calendars and contacts out of beta, much less time without mail when
