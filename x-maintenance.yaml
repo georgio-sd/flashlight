@@ -432,9 +432,10 @@ Resources:
           - Effect: Allow
             Action: [ 'autoscaling:DescribeAutoScalingInstances', 'autoscaling:DescribeAutoScalingGroups' ]
             Resource: '*'
-          # replace-instance: the instance may only ask its own stack's ASG (old or new one during an update) to replace it
+          # replace-instance: the instance may only ask its own stack's ASG (old or new one during an update) to replace it,
+          # and to start a second one for a planned replacement (never more than MaxSize)
           - Effect: Allow
-            Action: 'autoscaling:TerminateInstanceInAutoScalingGroup'
+            Action: [ 'autoscaling:TerminateInstanceInAutoScalingGroup', 'autoscaling:SetDesiredCapacity' ]
             Resource: '*'
             Condition:
               StringEquals:

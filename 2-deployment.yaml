@@ -451,9 +451,10 @@ Resources:
           - Effect: Allow
             Action: [ 'autoscaling:DescribeAutoScalingInstances', 'autoscaling:DescribeAutoScalingGroups' ]
             Resource: '*'
-          # replace-instance: the instance may only ask its own stack's ASG (old or new one during an update) to replace it
+          # replace-instance: the instance may only ask its own stack's ASG (old or new one during an update) to replace it,
+          # and to start a second one for a planned replacement (never more than MaxSize)
           - Effect: Allow
-            Action: 'autoscaling:TerminateInstanceInAutoScalingGroup'
+            Action: [ 'autoscaling:TerminateInstanceInAutoScalingGroup', 'autoscaling:SetDesiredCapacity' ]
             Resource: '*'
             Condition:
               StringEquals:
@@ -720,11 +721,13 @@ Resources:
     Properties:
       DesiredCapacity: 1
       MinSize: 1
-      # one mail server per storage: replacements (spot, price check, scheduled rebuild) terminate first,
-      # then the ASG launches the new instance; a stack update creates a separate ASG
-      MaxSize: 1
+      # one mail server per storage. A second instance is there only during a planned replacement (price check, scheduled
+      # rebuild): the new one installs itself, takes over, and the old one goes (replace-instance). A Spot interruption
+      # terminates first, then the ASG launches the new instance; a stack update creates a separate ASG
+      MaxSize: 2
       VPCZoneIdentifier: [ !Ref PubSubnetA, !Ref PubSubnetB, !If [ ThreeAZoneConf, !Ref PubSubnetC, !Ref 'AWS::NoValue' ] ]
-      TerminationPolicies: [ OldestInstance ]
+      # (if the group ever chooses by itself which one goes, it isn't the one that works)
+      TerminationPolicies: [ NewestInstance ]
       # the count of running instances, for the NoInstanceAlarm (group metrics cost nothing)
       MetricsCollection: !If
       - Alerts
