@@ -159,7 +159,7 @@ Parameters:
     Description: >-
       Rebuild the server from scratch on current packages once it is this many days old: it is replaced on
       the first Saturday-to-Sunday night (03:15) after that age; the old server works until the new one is ready
-      to take over, and mail is down for @@MIN@@. 0 turns it off
+      to take over, and mail is down for about half a minute. 0 turns it off
     Default: 30
     MinValue: 0
   DiskVolumeSize:

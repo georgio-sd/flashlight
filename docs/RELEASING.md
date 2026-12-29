@@ -388,12 +388,17 @@ The release fixes what was done on `develop` and builds the bridge from the prev
       5-minute pause, the guard stops MariaDB and no new instance is asked for;
     - a change of settings on a server in service, with the ports 587 and 993 asked from outside every second (the
       greeting counts, not the open port): how long mail was down. INSTALL.md, UPGRADING.md and ARCHITECTURE.md say
-      @@MIN@@;
+      about half a minute;
     - a planned replacement (`replace-instance --planned`): the same time without mail, and the group has one instance
       again. Then one that fails in the first part of the install, one that fails after the takeover, one whose new
       instance is terminated without a word at both moments, one in which the old server restarts or loses the EFS for 6
       minutes, and one during which a stack update begins: each time one working server is left, nobody has to do anything,
       and there is one email at most;
+    - the same at moments nobody has chosen: 15 to 20 times a planned replacement or a change of settings, and at a random
+      second one of the two servers is terminated without a word, restarted (by `reboot`, by force), taken back by Spot (AWS
+      Fault Injection Service) or loses the EFS for some minutes. Each time one whole server is left, by itself;
+    - `user-script.sh` that fails, one that hangs and ignores `TERM`, and one that restarts the server (`reboot`, as the last
+      command and in the middle): the install is good each time, with a `USER` line;
     - real Spot interruptions (AWS Fault Injection Service, `aws:ec2:send-spot-instance-interruptions`): of the new server
       in both parts of its install, in a stack update and in a planned replacement, and of the old one during a planned
       replacement;

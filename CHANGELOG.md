@@ -26,14 +26,15 @@ folder is frozen.
 
 ### Changed
 
-- Less time without mail when settings change: @@MIN@@ instead of one and a half to two minutes. The new server prepares its
-  settings and restarts while the previous one still works, and the calendar's programs on the mail storage, about 1800
-  files, are no longer deleted and unpacked again every time, only what differs is written.
-- The scheduled rebuild and the move to a cheaper Spot pool install the new server first: mail is down for @@MIN@@ instead of
-  6 to 10. If the new server fails, the old one goes on, and with AlertEmail you get an email. By hand:
-  `replace-instance --planned "reason"`. For this the server may ask its own Auto Scaling group for a second instance
+- Less time without mail when settings change: about half a minute instead of one and a half to two minutes. The new server
+  prepares its settings and restarts while the previous one still works, and the calendar's programs on the mail storage,
+  about 1800 files, are no longer deleted and unpacked again every time, only what differs is written.
+- The scheduled rebuild and the move to a cheaper Spot pool install the new server first: mail is down for about half a
+  minute instead of 6 to 10 minutes. If the new server fails, the old one goes on, and with AlertEmail you get an email. By
+  hand: `replace-instance --planned "reason"`. For this the server may ask its own Auto Scaling group for a second instance
   (`autoscaling:SetDesiredCapacity`).
-- `user-script.sh`: the server isn't restarted after it any more. What it enables starts with the other services.
+- `user-script.sh`: the server isn't restarted after it any more. What it enables starts with the other services. If you need
+  a restart, make `reboot` its last command: the install goes on after that.
 
 ### Fixed
 
