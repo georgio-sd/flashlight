@@ -521,8 +521,9 @@ within() {
   echo $limit
 }
 
-# The check is done, whatever came of it: it isn't made again at the next boot
-checked() { systemctl disable flashlight-ready 2> /dev/null; }
+# The check is done, whatever came of it: it isn't made again at the next boot. (install.env goes in decide already, but not
+# if the server restarted at that very moment)
+checked() { systemctl disable flashlight-ready 2> /dev/null; rm -f /root/install.env; }
 
 # wait_for_efs: until the EFS is mounted (after a restart). Fails when a stack operation was told that the install failed.
 # In the middle of an install it asks for the mount every minute; after it efs-recover does that

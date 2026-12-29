@@ -270,8 +270,9 @@ is still at work isn't disturbed: the second call waits for it and takes its ans
 After the restart UserData isn't there any more. `flashlight-install` takes its place: whatever ends the second part, systemd
 then runs `install-start ended` (`ExecStopPost`), which does the same if there is no result yet. And if the instance itself
 restarts in the middle of either part, the service starts at that boot, finds the wrong word in the state file, and reports
-the install as failed. Only a restart while `user-script.sh` runs does no harm: `base.sh` has ended by then, so the install
-goes on, with a `USER` line.
+the install as failed. Only a restart while `user-script.sh` runs does no harm, also one that the script makes itself
+(`reboot`): `base.sh` has ended by then, so the install goes on at the boot, with a `USER` line, and the script isn't run
+again.
 
 If `install-finish` can't report the failure (the AWS CLI can't be installed, the config bucket can't be read, or a
 `dnf upgrade` that was cut off has broken the AWS CLI), UserData does it with `curl`, which signs the requests with the

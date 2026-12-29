@@ -892,8 +892,9 @@ The function returns an empty string for a good password, or the message the for
 is stopped and the server goes on without the rest of it; put longer work in a cron job. If it fails or is stopped,
 the event log has a `USER` line. To run a new one now, [replace the server](#replacing-the-server-now). The template with
 instructions is `s3bucket/system/user-script.sh` in the repository. The server isn't restarted after it: the services start
-then, and so does what the script has enabled (`systemctl enable`). What takes effect only with a restart, a kernel parameter
-for example, has to be set in another way too, or waits for the next restart.
+then, and so does what the script has enabled (`systemctl enable`). So mail stands still while it runs: keep it short. If
+something takes effect only with a restart, a kernel parameter for example, make `reboot` the last command of the script: the
+install goes on after it, and the script isn't run again.
 
 ### fail2ban
 

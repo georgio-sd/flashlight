@@ -12,6 +12,7 @@
 #   rebuild and stack update. Write it so it can run again safely. Not after an install that failed.
 # - The mail services start when it has ended, and so does what it has enabled (systemctl enable). The server isn't
 #   restarted after it: a kernel parameter, for example, has to be set for the running system too (sysctl -w).
+#   If you need a restart, the script can do it itself (reboot, as its last command): it isn't run again after that.
 # - It has 10 minutes: then it is stopped, wherever it is, and the server goes on without the rest. Work that takes
 #   longer belongs in a cron job (/mnt/mailserver/etc/crontab), which runs once the server is in service.
 # - The stack's variables are available ($MAIL_DOMAIN, $ADMIN_DOMAIN, $DOMAIN_NAMES, $ADMIN_EMAIL,
