@@ -45,6 +45,8 @@
 #     a row are tried on new instances, 5 minutes apart; after that the instance stays up for diagnosis. The old
 #     group can do that during a stack operation too: then the next try waits until the operation has ended
 #   Its services aren't started, and none of them starts at a boot: base.sh enables them at its very end.
+# AWS takes the Spot instance back during its install: the data go back as after a failed one, but nothing is reported as
+#   failed. The group starts another instance, which installs the server, also within a stack operation.
 # Install stopped because another instance took the EFS over (install-finish guard): nothing is undone (the data
 #   are the other install's), no retry; FAILED, and FAILURE to a stack operation. The instance stays idle, its services
 #   stopped. The same if it is taken over after the install, before READY.
@@ -377,7 +379,7 @@ ask_new_instance() {
 }
 
 failed() {
-  local reason=$1 status kind foreign where attempts next name group desired others="" err
+  local reason=$1 status kind foreign where attempts next name group desired others="" err notice
   # into the install log first: its copy in the config bucket may be all that is left (without the EFS there is no event log,
   # and EC2 doesn't always keep the last lines of the system log)
   echo "$(date '+%F %T') the install failed: $reason" >> $log
@@ -396,6 +398,16 @@ failed() {
   # install log is uploaded, so the upload shows how it went. An older instance waiting for this one then finds the
   # data at its own release and resumes service.
   rollback_upgrade
+  # AWS takes this Spot instance back in the middle of its install (its notice is there, 2 minutes before the end). The install
+  # hasn't failed: the group starts another instance by itself, and that one installs the server. Also in a stack
+  # operation, whose timeout has room for a second install; FAILURE would end it for nothing. It's no failed attempt either
+  notice=$(imds spot/instance-action)
+  if [ -n "$notice" ]; then
+    where="s3://$BUCKET_CONFIG/install-logs/spot-$(date +%Y%m%d-%H%M%S)-$id.log"
+    aws s3 cp $log "$where" --quiet || where="(upload failed) $log on the instance"
+    event REPLACE "AWS takes this Spot instance back in the middle of its install ($reason): its Auto Scaling group starts another one, which goes on with it; install log: $where"
+    return
+  fi
   # the log name says who started this instance: a stack operation, or an ASG replacement (only these are retried)
   whose
   # (the logs of planned replacements have a name of their own: they aren't failed attempts of the kind counted below)
