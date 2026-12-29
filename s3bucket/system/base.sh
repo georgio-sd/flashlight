@@ -480,6 +480,88 @@ get_signatures() {
 if [ "$ANTISPAM" = 'ENABLED' ] && [ "$ANTIVIRUS" = 'ENABLED' ] && ! signatures /mnt/mailserver/clamav; then get_signatures; fi
 #
 # ---------------------------------------------------------------------------------------------------------------------
+# The programs' settings: what lies on the instance's own disk. The server in service still works, so nothing here touches
+# the EFS. What does need the EFS comes after the takeover, program by program: the passwords (root/secrets), the admin's own
+# settings files, the data. They may still change until then, and a first install has none yet
+#
+# MariaDB. The package's config stays as it is (/etc/my.cnf.d); our settings are in flashlight.cnf, rewritten at every install
+# All clients are local (unix socket), so don't listen on the network. log_warnings 1 instead of MariaDB's
+# default 2: Postfix's proxymap ends its database connections without a goodbye when it exits (after 100
+# clients, as every Postfix process), and level 2 logs each of them as "Aborted connection" (dozens an hour
+# under load). Real errors and warnings are still logged; set 2 in custom.cnf to see these again.
+printf '%s\n' "# Flashlight's MariaDB settings. DON'T EDIT: rewritten at every install from the Flashlight release." \
+  "# Your own settings go to /mnt/mailserver/etc/mariadb/custom.cnf (zz-custom.cnf here, read last)." \
+  "[mysqld]" "bind-address = 127.0.0.1" "log_warnings = 1" > /etc/my.cnf.d/flashlight.cnf
+efs_unit mariadb
+# (variables the package's unit uses without setting them; reported at every start)
+unit_env mariadb "MYSQLD_OPTS= _WSREP_NEW_CLUSTER="
+# if memory runs out anyway, the kernel stops other processes first (Rspamd and the PHP workers come back by
+# themselves; without the database, logins and mail lookups fail)
+printf '[Service]\nOOMScoreAdjust=-500\n' > /etc/systemd/system/mariadb.service.d/oom.conf
+# the package restarts it only after a crash signal (on-abort); an exit on an error (the locks of its files still taken
+# after a forced restart of the server, for example) left it stopped and the server without logins
+restart_unit mariadb
+# Its log can fill the disk within minutes: a MariaDB that has lost the locks of its files writes hundreds of MB a minute
+# (docs/ARCHITECTURE.md, "Data on EFS"), and logrotate looks once a day. So before each start of MariaDB a log over 500 MB
+# is cut to its last megabyte. "-": whatever goes wrong with that, MariaDB starts; "+": as root
+# (On a full disk this start still fails: systemd has made no private /tmp for it. Its next try, 30 seconds later, works)
+cat > /usr/local/sbin/mariadb-log-trim <<'EOF'
+#!/bin/bash
+# Flashlight (base.sh; rewritten on every new instance), run by systemd before each start of MariaDB: a mariadb.log over
+# 500 MB is cut to its last megabyte. That needs no room, so it works on a full disk too: the last megabyte is copied over
+# the beginning of the file, then the rest is cut off.
+log=/var/log/mariadb/mariadb.log
+size=$(stat -c %s $log 2> /dev/null) && [ "$size" -gt $((500 * 1024 * 1024)) ] || exit 0
+tail -c 1M $log | dd of=$log conv=notrunc status=none && truncate -s 1M $log &&
+  echo "$log had $((size / 1024 / 1024)) MB: only its last megabyte is kept"
+EOF
+chmod 755 /usr/local/sbin/mariadb-log-trim
+printf '[Service]\nExecStartPre=-+/usr/bin/timeout -k 5 60 /usr/local/sbin/mariadb-log-trim\n' \
+  > /etc/systemd/system/mariadb.service.d/log.conf
+# Stopping it takes a minute at most. A MariaDB that has lost the locks of its files doesn't end by itself (measured: it ran
+# for 65 minutes more, until it was killed), and mail stands still as long as something waits for that: a replacement, the
+# takeover by a new instance, a restart of the server. The package's own limit, 5 minutes, doesn't help: MariaDB may ask
+# systemd for more time while it ends (EXTEND_TIMEOUT_USEC), and SendSIGKILL=no forbids systemd to use force. So a script of
+# ours stops it. systemd's limit is there for the rest: a stop while MariaDB is still starting, when ExecStop isn't run. That
+# one isn't firm: MariaDB's requests for more time put it off too.
+# (The notice of a Spot interruption comes 2 minutes before the end: all of this has to fit)
+cat > /usr/local/sbin/mariadb-stop <<'EOF'
+#!/bin/bash
+# Flashlight (base.sh; rewritten on every new instance), run by systemd to stop MariaDB: asks it to end, which takes
+# seconds, and after a minute ends it by force. No data are lost by that: MariaDB recovers at its next start, as after a
+# power failure.
+# usage: mariadb-stop PID (without a PID it has ended already)
+pid=$1
+[ -n "$pid" ] || exit 0
+# ended SECONDS: does it end within this time?
+ended() {
+  local try
+  for ((try = 0; try < $1 * 5; try++)); do
+    kill -0 $pid 2> /dev/null || return 0
+    sleep 0.2
+  done
+  return 1
+}
+kill -TERM $pid 2> /dev/null
+ended 60 && exit 0
+kill -KILL $pid 2> /dev/null
+if ended 5; then
+  text="MariaDB didn't stop within a minute and was ended by force. No data are lost: it recovers at its next start"
+else
+  text="MariaDB didn't stop within a minute, and force doesn't end it either, as long as the EFS doesn't answer"
+fi
+echo "$text"
+# (the event log is on the EFS, which may not answer)
+timeout -s KILL 5 /usr/local/sbin/instance-log WARN "$text" > /dev/null
+exit 0
+EOF
+chmod 755 /usr/local/sbin/mariadb-stop
+printf '%s\n' '[Service]' 'ExecStop=-+/usr/local/sbin/mariadb-stop $MAINPID' 'TimeoutStopSec=90' 'SendSIGKILL=yes' \
+  > /etc/systemd/system/mariadb.service.d/stop.conf
+systemctl daemon-reload
+at_boot mariadb
+#
+# ---------------------------------------------------------------------------------------------------------------------
 # Taking the EFS over
 #
 # Up to here the server in service hasn't noticed anything: the only traces on the EFS are lines in its event log. If a
@@ -664,93 +746,17 @@ chmod 600 /mnt/mailserver/root/credentials
 # secrets our config files need, so any release can rebuild them
 /usr/local/sbin/secrets init
 #
-# Starting MariaDB. The data live on EFS; the package's config stays on the instance (/etc/my.cnf.d), with
-# our settings in flashlight.cnf (rewritten at every install) and the admin's in custom.cnf on EFS, read last.
+# Starting MariaDB. The data live on EFS, and so do the admin's settings (custom.cnf), which MariaDB reads after ours (above)
 if [ ! -f $flag ]; then
   mv /var/lib/mysql /mnt/mailserver
 fi
 rm -rf /var/lib/mysql
 ln -s /mnt/mailserver/mysql /var/lib/mysql
-# all clients are local (unix socket), so don't listen on the network. log_warnings 1 instead of MariaDB's
-# default 2: Postfix's proxymap ends its database connections without a goodbye when it exits (after 100
-# clients, as every Postfix process), and level 2 logs each of them as "Aborted connection" (dozens an hour
-# under load). Real errors and warnings are still logged; set 2 in custom.cnf to see these again.
-printf '%s\n' "# Flashlight's MariaDB settings. DON'T EDIT: rewritten at every install from the Flashlight release." \
-  "# Your own settings go to /mnt/mailserver/etc/mariadb/custom.cnf (zz-custom.cnf here, read last)." \
-  "[mysqld]" "bind-address = 127.0.0.1" "log_warnings = 1" > /etc/my.cnf.d/flashlight.cnf
 custom_file /mnt/mailserver/etc/mariadb/custom.cnf \
   "# Your MariaDB settings. MariaDB reads this file last (as /etc/my.cnf.d/zz-custom.cnf), so the values set" \
   "# here win; Flashlight upgrades never change this file. Restart MariaDB after editing it. Example:" \
   "#   [mysqld]" "#   max_connections = 200"
 ln -sf /mnt/mailserver/etc/mariadb/custom.cnf /etc/my.cnf.d/zz-custom.cnf
-efs_unit mariadb
-# (variables the package's unit uses without setting them; reported at every start)
-unit_env mariadb "MYSQLD_OPTS= _WSREP_NEW_CLUSTER="
-# if memory runs out anyway, the kernel stops other processes first (Rspamd and the PHP workers come back by
-# themselves; without the database, logins and mail lookups fail)
-printf '[Service]\nOOMScoreAdjust=-500\n' > /etc/systemd/system/mariadb.service.d/oom.conf
-# the package restarts it only after a crash signal (on-abort); an exit on an error (the locks of its files still taken
-# after a forced restart of the server, for example) left it stopped and the server without logins
-restart_unit mariadb
-# Its log can fill the disk within minutes: a MariaDB that has lost the locks of its files writes hundreds of MB a minute
-# (docs/ARCHITECTURE.md, "Data on EFS"), and logrotate looks once a day. So before each start of MariaDB a log over 500 MB
-# is cut to its last megabyte. "-": whatever goes wrong with that, MariaDB starts; "+": as root
-# (On a full disk this start still fails: systemd has made no private /tmp for it. Its next try, 30 seconds later, works)
-cat > /usr/local/sbin/mariadb-log-trim <<'EOF'
-#!/bin/bash
-# Flashlight (base.sh; rewritten on every new instance), run by systemd before each start of MariaDB: a mariadb.log over
-# 500 MB is cut to its last megabyte. That needs no room, so it works on a full disk too: the last megabyte is copied over
-# the beginning of the file, then the rest is cut off.
-log=/var/log/mariadb/mariadb.log
-size=$(stat -c %s $log 2> /dev/null) && [ "$size" -gt $((500 * 1024 * 1024)) ] || exit 0
-tail -c 1M $log | dd of=$log conv=notrunc status=none && truncate -s 1M $log &&
-  echo "$log had $((size / 1024 / 1024)) MB: only its last megabyte is kept"
-EOF
-chmod 755 /usr/local/sbin/mariadb-log-trim
-printf '[Service]\nExecStartPre=-+/usr/bin/timeout -k 5 60 /usr/local/sbin/mariadb-log-trim\n' \
-  > /etc/systemd/system/mariadb.service.d/log.conf
-# Stopping it takes a minute at most. A MariaDB that has lost the locks of its files doesn't end by itself (measured: it ran
-# for 65 minutes more, until it was killed), and mail stands still as long as something waits for that: a replacement, the
-# takeover by a new instance, a restart of the server. The package's own limit, 5 minutes, doesn't help: MariaDB may ask
-# systemd for more time while it ends (EXTEND_TIMEOUT_USEC), and SendSIGKILL=no forbids systemd to use force. So a script of
-# ours stops it. systemd's limit is there for the rest: a stop while MariaDB is still starting, when ExecStop isn't run. That
-# one isn't firm: MariaDB's requests for more time put it off too.
-# (The notice of a Spot interruption comes 2 minutes before the end: all of this has to fit)
-cat > /usr/local/sbin/mariadb-stop <<'EOF'
-#!/bin/bash
-# Flashlight (base.sh; rewritten on every new instance), run by systemd to stop MariaDB: asks it to end, which takes
-# seconds, and after a minute ends it by force. No data are lost by that: MariaDB recovers at its next start, as after a
-# power failure.
-# usage: mariadb-stop PID (without a PID it has ended already)
-pid=$1
-[ -n "$pid" ] || exit 0
-# ended SECONDS: does it end within this time?
-ended() {
-  local try
-  for ((try = 0; try < $1 * 5; try++)); do
-    kill -0 $pid 2> /dev/null || return 0
-    sleep 0.2
-  done
-  return 1
-}
-kill -TERM $pid 2> /dev/null
-ended 60 && exit 0
-kill -KILL $pid 2> /dev/null
-if ended 5; then
-  text="MariaDB didn't stop within a minute and was ended by force. No data are lost: it recovers at its next start"
-else
-  text="MariaDB didn't stop within a minute, and force doesn't end it either, as long as the EFS doesn't answer"
-fi
-echo "$text"
-# (the event log is on the EFS, which may not answer)
-timeout -s KILL 5 /usr/local/sbin/instance-log WARN "$text" > /dev/null
-exit 0
-EOF
-chmod 755 /usr/local/sbin/mariadb-stop
-printf '%s\n' '[Service]' 'ExecStop=-+/usr/local/sbin/mariadb-stop $MAINPID' 'TimeoutStopSec=90' 'SendSIGKILL=yes' \
-  > /etc/systemd/system/mariadb.service.d/stop.conf
-systemctl daemon-reload
-at_boot mariadb
 #
 # Two MariaDB servers on the same files would destroy them. A running one holds locks on two of them, ibdata1 (InnoDB)
 # and aria_log_control (Aria), and a second one doesn't start while they are taken. One of them is tried here before
