@@ -72,6 +72,7 @@ env_file=/usr/local/etc/install-finish.env
 # (install-start: how far the install is. A stage 2 template up to 1.4 doesn't use it, and restarts the server itself)
 state=/usr/local/etc/install-state
 decided=/run/flashlight-result
+waits=/run/flashlight-waits
 max_attempts=3
 # How long READY waits for the services. They start one after another, and a slow start isn't a
 # failure: clamd may take 2 minutes, Rspamd after it 1 (base.sh, their ready.conf), a crashed service starts again after
@@ -229,6 +230,22 @@ read_group() {
   [[ "$desired" =~ ^[0-9]+$ ]] || return 1
   others=$(tr ',' '\n' <<< "$others" | grep -vx -e "$id" -e "")
   return 0
+}
+
+# update_works: this instance is of a group that a stack operation replaces, and the operation's own server ($owner) has taken
+# the EFS over already and is alive. After whose. The group has started this instance in place of its server that was gone
+# in the middle of the operation (Spot, for example)
+update_works() {
+  local state its
+  [ $kind = replace ] && [ -n "$foreign" ] && [[ "$status" == *_IN_PROGRESS ]] || return 1
+  owner=$(find $efs -maxdepth 1 -name 'flag-ec2id-*' ! -name "flag-ec2id-$id" -printf '%T@ %f\n' | sort -n | tail -1 |
+    sed 's/.*flag-ec2id-//')
+  [ -n "$owner" ] && read_group || return 1
+  state=$(aws ec2 describe-instances --instance-ids "$owner" --region "$AWS_REGION" \
+    --query 'Reservations[0].Instances[0].State.Name' --output text 2> /dev/null)
+  its=$(aws autoscaling describe-auto-scaling-instances --instance-ids "$owner" --region "$AWS_REGION" \
+    --query 'AutoScalingInstances[0].AutoScalingGroupName' --output text 2> /dev/null)
+  [ "$state" = running ] && [ -n "$its" ] && [ "$its" != None ] && [ "$its" != "$group" ]
 }
 
 # leave ID: the group lets this instance go and doesn't replace it
@@ -667,20 +684,29 @@ case "$task" in
     decide 1 ;;
   efs)
     wait_for_efs || decide 1
-    # The last moment before the takeover: two reasons not to begin it, as the server in service would stop for nothing.
-    # AWS takes this Spot instance back within the next 2 minutes (failed says what follows)
-    if [ -n "$(imds spot/instance-action)" ]; then
-      failed "before the takeover"
-      decide 1
-    fi
-    # A stack operation has begun meanwhile. It installs a server of its own, and two new ones would take the EFS from each
-    # other: the one of a planned replacement goes. (kind=replace: it isn't the one that the operation installs)
-    whose
-    if [ $kind = replace ] && [[ "$status" == *_IN_PROGRESS && "$status" != *_CLEANUP_IN_PROGRESS ]] &&
-       read_group && [ -n "$others" ]; then
-      failed "a stack operation runs ($status), and it installs a server of its own"
-      decide 1
-    fi
+    # The last moment before the takeover: three reasons not to begin it, as the server in service would stop for nothing
+    while true; do
+      # AWS takes this Spot instance back within the next 2 minutes (failed says what follows)
+      if [ -n "$(imds spot/instance-action)" ]; then
+        failed "before the takeover"
+        decide 1
+      fi
+      # A stack operation has begun meanwhile. It installs a server of its own, and two new ones would take the EFS from each
+      # other: the one of a planned replacement goes. (kind=replace: it isn't the one that the operation installs)
+      whose
+      if [ $kind = replace ] && [[ "$status" == *_IN_PROGRESS && "$status" != *_CLEANUP_IN_PROGRESS ]] &&
+         read_group && [ -n "$others" ]; then
+        failed "a stack operation runs ($status), and it installs a server of its own"
+        decide 1
+      fi
+      # The server of a stack operation works already, and this one isn't needed: it goes with its group in a minute. It waits
+      # for that, and goes on if the operation fails after all and its server is gone. (install-start: $waits)
+      update_works || break
+      [ -f $waits ] || event REPLACE "the stack operation that runs ($status) has its own new server already ($owner), so this one, of the previous group, doesn't take over from it. It waits, and goes on only if that server is gone"
+      touch $waits
+      sleep 15
+    done
+    rm -f $waits
     exit 0 ;;
   guard)
     [ -n "$id" ] || id=$2

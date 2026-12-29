@@ -40,6 +40,8 @@ folder is frozen.
 
 - When AWS took a new Spot instance back in the middle of a stack update, the update failed. Now the next instance goes on
   with it.
+- When AWS took the previous Spot instance back during a stack update, the instance that replaced it could take over from the
+  update's new server, which worked already, and mail was down a second time. Now it waits and goes.
 
 ## [1.6] - 2026-12-28
 

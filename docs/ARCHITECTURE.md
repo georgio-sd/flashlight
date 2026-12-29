@@ -383,6 +383,11 @@ Whatever goes wrong, one server is left, the one that works, and nobody has to d
 | A stack update begins | Its own new server is installed. The one of the planned replacement goes |
 | The new server can't have the previous one terminated | A `WARN` line and an email. The previous one is idle, and goes by itself 10 minutes after the new one's `READY` |
 
+And if AWS takes the previous server back during a **stack update**, its group starts another instance in its place, beside the
+one of the update. Whichever is ready first takes over, as nobody works then. But if the update's server works already, the
+other one doesn't take over from it: it waits before its takeover (`install-finish efs`) until it goes with its group, or
+goes on if the update fails after all and its server is gone.
+
 A failed attempt has one alert email. The end is always made by the same command, `install-finish alone`: it asks the group,
 until the group says so itself, to have this instance only. The template of stage 2 allows the group two instances and the
 instance to ask for the second one (`autoscaling:SetDesiredCapacity`, its own group only). With a template up to 1.6 there is

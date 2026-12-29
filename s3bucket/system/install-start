@@ -146,6 +146,12 @@ fi
 # The second part has ended: killed, broken off, stopped (3: its last line says why), or as it should
 if [ "$1" = ended ]; then
   [ ! -f /run/flashlight-result ] || exit 0
+  # (install-finish efs only waited beside the server of a stack update, which works, and this server goes with its group. Or
+  # it restarts, and asks again after that)
+  if [ -f /run/flashlight-waits ] && systemctl list-jobs --no-legend | grep -Eq '(shutdown|poweroff|reboot)\.target'; then
+    say "the server goes down while it waits for the stack update, whose own server works"
+    exit 0
+  fi
   # (user-script.sh has restarted the server: base.sh has ended well, and the rest follows at the boot. Not if it turned the
   # server off: that instance is gone)
   if [ "$(cat $state)" = installed ] && systemctl list-jobs --no-legend | grep -q 'reboot\.target'; then
