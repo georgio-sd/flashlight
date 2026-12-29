@@ -60,6 +60,12 @@ restart_unit() {
   systemctl daemon-reload
 }
 #
+# A service that starts at the boot. It is only remembered here: all of them are enabled together at the end of the install.
+# Until then a restart of this server starts none of them, half configured, or on the data of the server in service
+# usage: at_boot UNIT ...
+boot_units=""
+at_boot() { boot_units="$boot_units $*"; }
+#
 # The admin's own settings file of a program, on EFS: created once with an explanation, then never changed
 # (our files are rewritten at every install; settings that must survive upgrades go to these files)
 # usage: custom_file PATH "comment line" ...
@@ -744,7 +750,7 @@ chmod 755 /usr/local/sbin/mariadb-stop
 printf '%s\n' '[Service]' 'ExecStop=-+/usr/local/sbin/mariadb-stop $MAINPID' 'TimeoutStopSec=90' 'SendSIGKILL=yes' \
   > /etc/systemd/system/mariadb.service.d/stop.conf
 systemctl daemon-reload
-systemctl enable mariadb
+at_boot mariadb
 #
 # Two MariaDB servers on the same files would destroy them. A running one holds locks on two of them, ibdata1 (InnoDB)
 # and aria_log_control (Aria), and a second one doesn't start while they are taken. One of them is tried here before
@@ -970,7 +976,7 @@ if [ "$INSTANCE_LIFECYCLE" = 'Spot' ]; then
     chmod 700 /mnt/mailserver/automation/$tool
   done
   put autoshutdown.service /etc/systemd/system
-  systemctl enable autoshutdown
+  at_boot autoshutdown
 fi
 #
 # Our cron jobs: one block between markers, rewritten at every install, so a new release or a stack update
@@ -1007,7 +1013,7 @@ mv $crontab.new $crontab
 put double-inst-prot.service /etc/systemd/system
 put services-shutdown /usr/bin
 chmod 700 /usr/bin/services-shutdown
-systemctl enable double-inst-prot
+at_boot double-inst-prot
 #
 # After a long break of the connection to the EFS the server restarts by itself (efs-recover). install-finish enables the
 # service after a good install, for the time from the reboot on. It acts only with "restart" in the file; with "watch" it
@@ -1080,7 +1086,7 @@ restart_unit postfix
 postfix_after="mariadb.service"
 [ "$ANTISPAM" = 'ENABLED' ] && postfix_after="$postfix_after rspamd.service"
 start_after postfix $postfix_after
-systemctl enable postfix
+at_boot postfix
 #
 # Configuring dovecot. Our dovecot.conf and dovecot-mysql.conf come from the release at every install (the package's
 # own config isn't used); the admin's own settings live on EFS in custom.conf, included at the end of ours.
@@ -1234,7 +1240,7 @@ efs_unit dovecot
 restart_unit dovecot
 # logins are checked against the PostfixAdmin database
 start_after dovecot mariadb.service
-systemctl enable dovecot
+at_boot dovecot
 #
 # Installing Roundcube (webmail) with the optional Larry skin (users pick it in their settings)
 if [ ! -f $flag ]; then
@@ -1522,7 +1528,7 @@ unit_env httpd "OPTIONS="
 # the web applications use the database; Apache passes their requests to PHP-FPM
 start_after php-fpm mariadb.service
 start_after httpd php-fpm.service
-systemctl enable httpd
+at_boot httpd
 #
 # DKIM, SPF and DMARC. Run at every install, so the server follows the stack's domain list:
 # keys of removed domains are deleted, new domains get a key, and the DNS records are brought up to date.
@@ -1574,7 +1580,7 @@ fi
 # OpenDKIM reads our config on EFS (local file, rewritten at every install)
 echo "OPTIONS=\"-x $dkim/opendkim.conf\"" > /etc/sysconfig/opendkim
 efs_unit opendkim
-systemctl enable opendkim
+at_boot opendkim
 #
 # Spam filtering (stack parameter Antispam): Rspamd checks incoming mail as the first Postfix milter (main.cf);
 # spam gets an "X-Spam: Yes" header and goes to Junk (Dovecot's sieve_before), obvious spam is rejected. Valkey
@@ -1729,7 +1735,7 @@ ProtectHome=true
 WantedBy=multi-user.target
 EOF
     systemctl daemon-reload
-    systemctl enable olefy
+    at_boot olefy
     rspamd_conf external_services.conf "oletools {" '  type = "oletools";' '  servers = "127.0.0.1:10050";' \
       "  extended = false;" "  timeout = 20.0;" "  max_size = 26214400;" "}"
     rspamd_conf groups.conf 'group "flashlight" {' "  symbols {" \
@@ -1783,7 +1789,7 @@ EOF
       'Restart=on-failure' 'RestartSec=30' > /etc/systemd/system/clamd@scan.service.d/ready.conf
     systemctl daemon-reload
     rspamd_after="$rspamd_after clamd@scan.service"
-    systemctl enable clamd@scan clamav-freshclam
+    at_boot clamd@scan clamav-freshclam
   fi
   #
   # Spamhaus through DQS with the stack's key (Spamhaus refuses queries from AWS without one)
@@ -1990,7 +1996,7 @@ EOF
     > /etc/systemd/system/rspamd.service.d/ready.conf
   systemctl daemon-reload
   unit_env rspamd "RSPAMD_LOCAL_ADDR=127.0.0.1"
-  systemctl enable unbound valkey rspamd
+  at_boot unbound valkey rspamd
 fi
 #
 # fail2ban (stack parameter Fail2ban): bans IP addresses after repeated failed logins (nftables).
@@ -2014,7 +2020,7 @@ if [ "$FAIL2BAN" = 'ENABLED' ]; then
   # it reads the logs of these services and stops if a log file is missing: Apache's error_log appears only when
   # Apache first starts (on the first boot of an instance)
   start_after fail2ban httpd.service postfix.service dovecot.service
-  systemctl enable fail2ban
+  at_boot fail2ban
 fi
 #
 # The packages that work with the data on EFS and whose version isn't fixed by the data (information only, like
@@ -2029,6 +2035,9 @@ else
   /usr/local/sbin/upgrade-data set rspamd off
   /usr/local/sbin/upgrade-data set valkey off
 fi
+#
+# Everything is in place: the services start at the boot from now on (at_boot)
+systemctl enable $boot_units
 #
 # The services this instance runs, in one place for the helpers (they depend on the stack's parameters, and on
 # what really got installed: olefy only if pip worked). running: must be up after the install (install-finish).
