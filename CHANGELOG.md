@@ -24,6 +24,12 @@ folder is frozen.
 | SabreDAV (CalDAV/CardDAV server) | 4.7.1 | 4.7.1 |
 | libphonenumber (phone numbers) | 9.0.46 | 9.0.46 |
 
+### Changed
+
+- Less time without mail when settings change or the server is replaced: the calendar's programs on the mail storage, about
+  1800 files, are no longer deleted and unpacked again every time. The new server compares them with the release and writes
+  only what differs. It also prepares most of its settings while the previous server still works.
+
 ## [1.6] - 2026-12-28
 
 The server gets over trouble with the mail storage (EFS) by itself: it connects again at once after a short break, restarts

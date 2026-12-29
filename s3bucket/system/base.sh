@@ -136,6 +136,39 @@ get_files() {
 # job of the previous server is just running from the EFS)
 put() { install -m 644 $FLASHLIGHT_FILES/$1 $2; }
 #
+# files_state FOLDER NAME...: what FOLDER/NAME has, a line for each file, folder and link (its path, kind, rights, owner, a
+# link's target) and one more for each file, with the checksum of its content. An answer of the EFS takes some milliseconds,
+# so 16 files are read at the same time: 1800 of them take two seconds, one after the other 12
+files_state() {
+  (
+    cd $1
+    shift
+    find "$@" -printf '%p\t%y\t%m %U:%G %l\n' || true
+    find "$@" -type f -print0 | xargs -0 -r -P 16 -n 10 md5sum | sed -E 's/^([0-9a-f]+) [ *](.*)$/\2\tmd5\t\1/' || true
+  ) 2> /dev/null | LC_ALL=C sort
+}
+# same_files FROM TO NAME...: makes TO/NAME, on the EFS, the same as FROM/NAME, on the instance's disk. What differs or is
+# missing is written, 16 files at the same time, what isn't in FROM is deleted, and the rest stays as it is
+same_files() {
+  local from=$1 to=$2 new=$FLASHLIGHT_FILES/state-new old=$FLASHLIGHT_FILES/state-old todo=$FLASHLIGHT_FILES/state-todo
+  shift 2
+  files_state $from "$@" > $new
+  # (with an empty list everything would be deleted, and without a checksum a difference isn't seen)
+  if [ ! -s $new ] || [ "$(grep -c $'\tf\t' $new)" != "$(grep -c $'\tmd5\t' $new)" ]; then
+    stop_install "$from can't be read, so $to wasn't changed"
+  fi
+  files_state $to "$@" > $old
+  # gone, or of another kind now (a folder in place of a file)
+  LC_ALL=C comm -13 <(grep -v $'\tmd5\t' $new | cut -f 1,2) <(grep -v $'\tmd5\t' $old | cut -f 1,2) | cut -f 1 > $todo-gone
+  sed "s|^|$to/|" $todo-gone | xargs -r -d '\n' rm -rf
+  LC_ALL=C comm -23 $new $old | cut -f 1 | uniq > $todo
+  # the folders first (two copies at the same time could both want to make one); all of them have the same rights
+  LC_ALL=C comm -12 $todo <(grep $'\td\t' $new | cut -f 1) | sed "s|^|$to/|" | xargs -r -d '\n' install -d -m 755 -o root -g root
+  LC_ALL=C comm -23 $todo <(grep $'\td\t' $new | cut -f 1) > $todo-files
+  (cd $from; xargs -r -d '\n' -P 16 -n 10 cp -d --preserve=mode,ownership --parents -t $to < $todo-files)
+  echo "same_files: $to: $(wc -l < $todo-files) files written, $(wc -l < $todo-gone) things deleted"
+}
+#
 # later EVENT TEXT: a line for the event log from the time before this instance has the EFS (see "Taking the EFS over"):
 # it is written with the BOOT line
 later() { printf '%s\t%s\n' "$1" "$2" >> /root/events-later; }
@@ -742,6 +775,26 @@ unit_env httpd "OPTIONS="
 start_after php-fpm mariadb.service
 start_after httpd php-fpm.service
 at_boot httpd
+#
+# The calendar's programs: Kolab's plugins for Roundcube (built with our patches, build/calendar.md), the "Colleagues" address
+# book of the user's domain (domain_directory), and Flashlight's own CalDAV server (SabreDAV). They lie on the EFS with the
+# webmail, but come from the release and hold no user data. Here they are put together on the instance's disk, so that after
+# the takeover only what differs is written (same_files): unpacking all of it on the EFS took 38 seconds of every install
+cal_files=$FLASHLIGHT_FILES/calendar
+mkdir -p $cal_files/plugins/domain_directory $cal_files/plugins/client_address $cal_files/dav
+tar xzf $FLASHLIGHT_FILES/$cal_tar -C $cal_files/plugins --no-same-owner
+put domain_directory.php $cal_files/plugins/domain_directory/
+put domain_directory_book.php $cal_files/plugins/domain_directory/
+# tells Dovecot the address of the person signing in to the webmail (login_trusted_networks in dovecot.conf)
+put client_address.php $cal_files/plugins/client_address/
+# the plugins' settings: their own defaults, then ours (which include the admin's custom.inc.php again at the end,
+# as a plugin's config is read after Roundcube's)
+for p in calendar libkolab; do
+  dir=$cal_files/plugins/$p
+  { cat $dir/config.inc.php.dist; tail -n +2 $FLASHLIGHT_FILES/$p-config.inc.php; } > $dir/config.inc.php
+done
+tar xzf $FLASHLIGHT_FILES/$dav_tar -C $cal_files/dav --no-same-owner
+put caldav-server.php $cal_files/dav/
 #
 # Spam filtering (stack parameter Antispam): Rspamd checks incoming mail as the first Postfix milter (main.cf);
 # spam gets an "X-Spam: Yes" header and goes to Junk (Dovecot's sieve_before), obvious spam is rejected. Valkey
@@ -1799,33 +1852,15 @@ cat > /etc/logrotate.d/roundcube <<'EOF'
 }
 EOF
 #
-# The calendar (always on): Kolab's calendar plugins for Roundcube (built with our patches, build/calendar.md) on
-# Flashlight's own CalDAV server (SabreDAV, /var/www/dav, the dav user's PHP-FPM pool), and the "Colleagues"
-# address book of the user's domain (domain_directory). Their files hold no user data and come from the release at
-# every install. Events and calendars live in the caldav database, the plugins' own tables in Roundcube's; the
-# schemas are brought up to date at every install (what is there stays).
+# The calendar (always on): its programs (above), then its databases. Events and calendars live in the caldav database, the
+# plugins' own tables in Roundcube's; the schemas are brought up to date at every install (what is there stays).
+# (A changed file gets this install's time. Roundcube puts the time into the address of a script, so browsers fetch it anew,
+# and keep the others)
 rc_plugins=/var/www/webmail/plugins
 dav_dir=/var/www/dav
-rm -rf $rc_plugins/calendar $rc_plugins/libcalendaring $rc_plugins/libkolab $rc_plugins/domain_directory \
-  $rc_plugins/client_address
-# (--touch: the files get this install's time; the package keeps a fixed one, and Roundcube puts the time into the
-# address of a script, so without it browsers would keep a rebuilt package's old scripts from their cache)
-tar xzf $FLASHLIGHT_FILES/$cal_tar -C $rc_plugins --no-same-owner --touch
-mkdir $rc_plugins/domain_directory
-put domain_directory.php $rc_plugins/domain_directory/
-put domain_directory_book.php $rc_plugins/domain_directory/
-# tells Dovecot the address of the person signing in to the webmail (login_trusted_networks in dovecot.conf)
-mkdir $rc_plugins/client_address
-put client_address.php $rc_plugins/client_address/
-# the plugins' settings: their own defaults, then ours (which include the admin's custom.inc.php again at the end,
-# as a plugin's config is read after Roundcube's)
-for p in calendar libkolab; do
-  { cat $rc_plugins/$p/config.inc.php.dist; tail -n +2 $FLASHLIGHT_FILES/$p-config.inc.php; } > $rc_plugins/$p/config.inc.php
-done
 mkdir -p $dav_dir/logs
-rm -rf $dav_dir/vendor
-tar xzf $FLASHLIGHT_FILES/$dav_tar -C $dav_dir --no-same-owner
-put caldav-server.php $dav_dir/caldav-server.php
+same_files $cal_files/plugins $rc_plugins calendar libcalendaring libkolab domain_directory client_address
+same_files $cal_files/dav $dav_dir vendor caldav-server.php
 # its PHP errors and failed sign-ins (the fail2ban jail dav-auth needs the file before the first one)
 chown dav: $dav_dir/logs
 [ -f $dav_dir/logs/auth.log ] || install -o dav -g dav -m 640 /dev/null $dav_dir/logs/auth.log

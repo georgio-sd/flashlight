@@ -114,9 +114,10 @@ of each application is recorded in `/mnt/mailserver/versions` (`roundcube=`, `la
 `phpmyadmin=`).
 
 The calendar's two packages (`cal_tar`, `dav_tar` in `base.sh`, built as in
-[build/calendar.md](../build/calendar.md)) are different: they hold no user data, so every instance unpacks them
-again, and the schemas of their tables are brought up to date at every install. They need no recipe and no record in
-`versions`; the upgrade backup has their files and databases anyway (`www/` and every database).
+[build/calendar.md](../build/calendar.md)) are different: they hold no user data, so every instance makes the files on
+EFS the same as theirs (`same_files` in `base.sh`), and the schemas of their tables are brought up to date at every
+install. They need no recipe and no record in `versions`; the upgrade backup has their files and databases anyway
+(`www/` and every database).
 
 An application is installed on the first install. On existing data, every new instance runs
 `upgrade-data app NAME PACKAGE` for each application. When the recorded package isn't the release's one, it:

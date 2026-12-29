@@ -122,7 +122,8 @@ associations, SNS subscriptions), short-lived Spot requests, and the network obj
    - with the antivirus, downloads the virus signatures if the EFS has none yet (it has just been switched on);
    - writes the programs' settings from the release, as far as they lie on the instance's own disk: MariaDB, Postfix,
      Dovecot, PHP, Apache, the stack's options (the spam filter: Rspamd with Valkey, Unbound and olefy; the antivirus;
-     fail2ban) and Flashlight's own services. The services that keep data on EFS start only after it is mounted, and again
+     fail2ban) and Flashlight's own services. It also puts the calendar's programs together there, to compare them with
+     those on EFS later. The services that keep data on EFS start only after it is mounted, and again
      by themselves 30 seconds after a crash. None of them is enabled yet: a restart of this server in the middle of its
      install must not start a second MariaDB on the data of the server in service.
 
@@ -166,7 +167,8 @@ associations, SNS subscriptions), short-lived Spot requests, and the network obj
      replaces a test certificate when CertificateMode is switched to production);
    - adds new domains of the stack to PostfixAdmin, creates DKIM keys and DNS records;
    - writes Flashlight's scripts and its block of cron jobs;
-   - rebuilds the web applications' settings from the release, puts the passwords into the programs' settings, and applies
+   - brings the calendar's programs on EFS up to date (only the files that differ), rebuilds the web applications' settings
+     from the release, puts the passwords into the programs' settings, and applies
      the admin's own settings files;
    - at the end enables all services, records the versions of the packages that work with the data, and writes the list of
      its services for the helper scripts.
@@ -443,8 +445,8 @@ The file isn't rotated: a server in normal use adds about 30 KB a month.
 | `etc/crontab` | The system crontab: Flashlight's block and the admin's own lines |
 | `etc/<program>/` | The admin's own settings files |
 | `www/admin/` | PostfixAdmin and phpMyAdmin (updated only when a release brings a newer version; their configs are rewritten at every install), the admin site's password file (`.htpasswd`, made at the first install), its start page (`index.html`), the Mail storage statistics page (`storage_stats/index.php`) and the site's icon (`favicon.svg`), the last three rewritten at every install from `apache/` |
-| `www/webmail/` | Roundcube: the application (updated like the admin applications), its config (rewritten at every install), `temp/` and `logs/` (rotated weekly, kept 13 weeks) |
-| `www/dav/` | The CalDAV and CardDAV server (`/var/www/dav`): its program and config, rewritten at every install, and `logs/` (rotated weekly, kept 13 weeks). The events are in the `caldav` database |
+| `www/webmail/` | Roundcube: the application (updated like the admin applications), its config (rewritten at every install), the calendar's plugins (of the release, see [Calendars and contacts](#calendars-and-contacts)), `temp/` and `logs/` (rotated weekly, kept 13 weeks) |
+| `www/dav/` | The CalDAV and CardDAV server (`/var/www/dav`): its program (of the release) and its config, rewritten at every install, and `logs/` (rotated weekly, kept 13 weeks). The events are in the `caldav` database |
 | `rspamd/` | The spam filter's web interface settings, statistics, graphs, whitelist |
 | `valkey/` | What the spam filter has learned |
 | `clamav/` | The antivirus signatures (only while Antivirus is enabled; without it a new server deletes them at `READY`) |
@@ -837,8 +839,10 @@ flowchart LR
   [DNS and certificates](#dns-and-certificates)); the webmail reaches it on the server itself, at
   `http://127.0.0.1:8008/dav`. The server runs in its own PHP-FPM pool as the `dav` user.
 - **Data.** Calendars, events and sharing are in the `caldav` database; the plugins' own tables (their cache of
-  the events, for example) in Roundcube's. The programs come from the release at every install and hold no user
-  data. A user's calendar is made at their first sign-in, or when they are first invited or shown a calendar.
+  the events, for example) in Roundcube's. The programs come from the release and hold no user data.
+  Every install compares them with the release, by the checksums of all files, and writes only what differs: about two
+  seconds for 1800 files, while unpacking them all on EFS took 38. A file changed by hand is put right by that, too.
+  A user's calendar is made at their first sign-in, or when they are first invited or shown a calendar.
 - **Names.** A calendar without a name of its own (the user's first one, `calendars/<address>/default`, and a
   shared calendar the user didn't rename) is named when it is shown, from PostfixAdmin's name of its owner, so a
   changed name shows at once: the owner's first calendar is "Name", in the owner's own list; a calendar shared
