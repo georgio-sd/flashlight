@@ -397,6 +397,11 @@ ask_new_instance() {
   [ "$DRY_RUN" = 1 ] || shutdown -h now
 }
 
+# turned_off: this instance is just being turned off for good (terminated by hand or by its group), not restarted
+turned_off() {
+  systemctl list-jobs --no-legend 2> /dev/null | grep -q 'poweroff\.target'
+}
+
 failed() {
   local reason=$1 status kind foreign where attempts next name group desired others="" err notice
   # into the install log first: its copy in the config bucket may be all that is left (without the EFS there is no event log,
@@ -457,6 +462,12 @@ failed() {
         event FAILED "stack $status failed, no retry"
       fi ;;
     replace)
+      # Nothing to wait for or to ask: the pause below would only hold up the end of this instance, and a previous server
+      # comes back once it is gone
+      if turned_off; then
+        event REPLACE "this instance is being terminated in the middle of its install: its Auto Scaling group starts another one, if it is to have one"
+        return
+      fi
       # replacement installs that failed in a row: their logs of the last 3 hours in the config bucket
       # (works without EFS too)
       attempts=$(aws s3api list-objects-v2 --bucket "$BUCKET_CONFIG" --prefix install-logs/replace- \
