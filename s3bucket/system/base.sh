@@ -561,6 +561,98 @@ printf '%s\n' '[Service]' 'ExecStop=-+/usr/local/sbin/mariadb-stop $MAINPID' 'Ti
 systemctl daemon-reload
 at_boot mariadb
 #
+# Dovecot. Our dovecot.conf comes from the release at every install (the package's own config isn't used); it includes the
+# admin's settings on EFS (custom.conf) at its end
+# (the package's folder goes, with its config: only our files are to be in there)
+rm -rf /etc/dovecot
+mkdir /etc/dovecot
+put dovecot.conf /etc/dovecot
+# DH parameters for ssl_dh: the standard ffdhe2048 group (written out at once, nothing is computed)
+openssl genpkey -genparam -algorithm DH -pkeyopt group:ffdhe2048 -out /etc/dovecot/dh.pem
+# With fail2ban (Fail2ban=ENABLED) fail2ban guards the logins, and Dovecot's own slow-down after failed logins is
+# off: Dovecot counts failures per address, so one old password on a phone slowed every login (webmail most: it signs
+# in at every click) of an office behind one address, which fail2ban's ignoreip leaves alone. With mode 0 Dovecot
+# doesn't make the socket of its penalty counter, and the auth process runs without the penalty. A socket left from
+# a running Dovecot would make auth log an error and wait 5 s at its start, hence the rm. Without fail2ban it stays on.
+if [ "$FAIL2BAN" = 'ENABLED' ]; then
+  cat > /etc/dovecot/flashlight-penalty.conf <<'EOF'
+# Flashlight: fail2ban guards the logins (stack parameter Fail2ban=ENABLED), so Dovecot's own slow-down after
+# failed logins is off. DON'T EDIT: base.sh rewrites it at every install.
+service anvil {
+  unix_listener anvil-auth-penalty {
+    mode = 0
+  }
+}
+EOF
+  rm -f /run/dovecot/anvil-auth-penalty
+fi
+# Mail that Rspamd marked as spam goes to the Junk folder; "stop" also keeps the user's own filters (vacation
+# replies, for one) away from it. Without Antispam no message is marked, and the script does nothing.
+mkdir /etc/dovecot/sieve
+cat > /etc/dovecot/sieve/spam-to-junk.sieve <<'EOF'
+require ["fileinto", "mailbox"];
+if header :is "X-Spam" "Yes" {
+  fileinto :create "Junk";
+  stop;
+}
+EOF
+# compiled now: Dovecot delivers as vmail, which can't write the compiled script next to it. An empty config:
+# compiling needs no users or mail folders (with ours, sievec looks up root in the not yet configured userdb)
+sievec -c /dev/null /etc/dovecot/sieve/spam-to-junk.sieve
+# A letter about a meeting from someone outside (iMIP: an invitation, its change or cancellation, an answer) is handed
+# to the CalDAV server, which puts it into the calendar if the letter is genuine and the admin's settings let it
+# (FlashlightLetters in caldav-server.php). The letter is delivered as always, also if the hand-over fails. The
+# key is written with the CalDAV server's config.
+mkdir /etc/dovecot/sieve/bin
+cat > /etc/dovecot/sieve/imip.sieve <<'EOF'
+require ["mime", "copy", "vnd.dovecot.pipe"];
+if header :mime :anychild :contains "Content-Type" "text/calendar" {
+  pipe :copy :try "imip";
+}
+EOF
+cat > /etc/dovecot/sieve/bin/imip <<'EOF'
+#!/bin/sh
+# Flashlight: hands a letter about a meeting to the CalDAV server:
+#   imip                 a delivered one (Dovecot; $USER: the mailbox)
+#   imip sent <address>  a user's answer to an invitation, on its way out (Postfix, master.cf). Ten seconds later: an answer
+#                        given in the webmail or on a phone is in the calendar by then, and nothing is left to do
+path="imip/$USER"
+if [ "$1" = sent ]; then
+  path=imip-sent
+  sleep 10
+fi
+curl -s -o /dev/null -m 20 -H "X-Flashlight-Key: $(cat /etc/dovecot/sieve/imip.key)" -H 'Content-Type: message/rfc822' \
+  -H "X-Flashlight-Sender: $2" --data-binary @- "http://127.0.0.1:8008/dav/$path"
+exit 0
+EOF
+chmod 755 /etc/dovecot/sieve/bin/imip
+printf '%s\n' 'plugin {' '  sieve_plugins = sieve_extprograms' '  sieve_global_extensions = +vnd.dovecot.pipe' '}' \
+  > /root/sievec.conf
+sievec -c /root/sievec.conf /etc/dovecot/sieve/imip.sieve
+rm /root/sievec.conf
+# the places dovecot.conf reserves for Flashlight's future scripts (sieve_before3-10): a script that does nothing
+echo '# Flashlight: holds a reserved place in the order of the global scripts (dovecot.conf)' \
+  > /etc/dovecot/sieve/reserved.sieve
+sievec -c /dev/null /etc/dovecot/sieve/reserved.sieve
+imap_sieve=""
+[ "$ANTISPAM" = 'ENABLED' ] && imap_sieve=" imap_sieve"
+# IMAP connections the memory holds: ~2 MB each (1.5-1.6 MB measured in load tests), after the services (about
+# 1.5 GB, 2.5 GB with ClamAV; its second copy while loading new signatures goes to swap) and 512 MB left for the
+# page cache. Never below Dovecot's default of 1024: 2-4 GB servers keep it (too many connections there means
+# swapping, which is better than refused mail programs); 8 GB with ClamAV gets ~2350, 16 GB ~6350.
+services_mb=1536
+[ "$ANTIVIRUS" = 'ENABLED' ] && services_mb=2560
+imap_limit=$(( (mem_mb - services_mb - 512) / 2 ))
+[ $imap_limit -lt 1024 ] && imap_limit=1024
+sed -i "s/{MainDomain}/$(echo "$DOMAIN_NAMES" | cut -d',' -f 1)/; s/{MailDomain}/$MAIL_DOMAIN/; s/{ImapSievePlugin}/$imap_sieve/" \
+  /etc/dovecot/dovecot.conf
+sed -i "s/{ImapProcessLimit}/$imap_limit/; s/{ServiceClientLimit}/$(( imap_limit + 1000 ))/g" /etc/dovecot/dovecot.conf
+efs_unit dovecot
+restart_unit dovecot
+# logins are checked against the PostfixAdmin database
+start_after dovecot mariadb.service
+at_boot dovecot
+#
 # ---------------------------------------------------------------------------------------------------------------------
 # Taking the EFS over
 #
@@ -1094,93 +1186,8 @@ postfix_after="mariadb.service"
 start_after postfix $postfix_after
 at_boot postfix
 #
-# Configuring dovecot. Our dovecot.conf and dovecot-mysql.conf come from the release at every install (the package's
-# own config isn't used); the admin's own settings live on EFS in custom.conf, included at the end of ours.
-# (the package's folder goes, with its config: only our files are to be in there)
-rm -rf /etc/dovecot
-mkdir /etc/dovecot
-put dovecot.conf /etc/dovecot
-# DH parameters for ssl_dh: the standard ffdhe2048 group (written out at once, nothing is computed)
-openssl genpkey -genparam -algorithm DH -pkeyopt group:ffdhe2048 -out /etc/dovecot/dh.pem
-# With fail2ban (Fail2ban=ENABLED) fail2ban guards the logins, and Dovecot's own slow-down after failed logins is
-# off: Dovecot counts failures per address, so one old password on a phone slowed every login (webmail most: it signs
-# in at every click) of an office behind one address, which fail2ban's ignoreip leaves alone. With mode 0 Dovecot
-# doesn't make the socket of its penalty counter, and the auth process runs without the penalty. A socket left from
-# a running Dovecot would make auth log an error and wait 5 s at its start, hence the rm. Without fail2ban it stays on.
-if [ "$FAIL2BAN" = 'ENABLED' ]; then
-  cat > /etc/dovecot/flashlight-penalty.conf <<'EOF'
-# Flashlight: fail2ban guards the logins (stack parameter Fail2ban=ENABLED), so Dovecot's own slow-down after
-# failed logins is off. DON'T EDIT: base.sh rewrites it at every install.
-service anvil {
-  unix_listener anvil-auth-penalty {
-    mode = 0
-  }
-}
-EOF
-  rm -f /run/dovecot/anvil-auth-penalty
-fi
-# Mail that Rspamd marked as spam goes to the Junk folder; "stop" also keeps the user's own filters (vacation
-# replies, for one) away from it. Without Antispam no message is marked, and the script does nothing.
-mkdir /etc/dovecot/sieve
-cat > /etc/dovecot/sieve/spam-to-junk.sieve <<'EOF'
-require ["fileinto", "mailbox"];
-if header :is "X-Spam" "Yes" {
-  fileinto :create "Junk";
-  stop;
-}
-EOF
-# compiled now: Dovecot delivers as vmail, which can't write the compiled script next to it. An empty config:
-# compiling needs no users or mail folders (with ours, sievec looks up root in the not yet configured userdb)
-sievec -c /dev/null /etc/dovecot/sieve/spam-to-junk.sieve
-# A letter about a meeting from someone outside (iMIP: an invitation, its change or cancellation, an answer) is handed
-# to the CalDAV server, which puts it into the calendar if the letter is genuine and the admin's settings let it
-# (FlashlightLetters in caldav-server.php). The letter is delivered as always, also if the hand-over fails. The
-# key is written with the CalDAV server's config.
-mkdir /etc/dovecot/sieve/bin
-cat > /etc/dovecot/sieve/imip.sieve <<'EOF'
-require ["mime", "copy", "vnd.dovecot.pipe"];
-if header :mime :anychild :contains "Content-Type" "text/calendar" {
-  pipe :copy :try "imip";
-}
-EOF
-cat > /etc/dovecot/sieve/bin/imip <<'EOF'
-#!/bin/sh
-# Flashlight: hands a letter about a meeting to the CalDAV server:
-#   imip                 a delivered one (Dovecot; $USER: the mailbox)
-#   imip sent <address>  a user's answer to an invitation, on its way out (Postfix, master.cf). Ten seconds later: an answer
-#                        given in the webmail or on a phone is in the calendar by then, and nothing is left to do
-path="imip/$USER"
-if [ "$1" = sent ]; then
-  path=imip-sent
-  sleep 10
-fi
-curl -s -o /dev/null -m 20 -H "X-Flashlight-Key: $(cat /etc/dovecot/sieve/imip.key)" -H 'Content-Type: message/rfc822' \
-  -H "X-Flashlight-Sender: $2" --data-binary @- "http://127.0.0.1:8008/dav/$path"
-exit 0
-EOF
-chmod 755 /etc/dovecot/sieve/bin/imip
-printf '%s\n' 'plugin {' '  sieve_plugins = sieve_extprograms' '  sieve_global_extensions = +vnd.dovecot.pipe' '}' \
-  > /root/sievec.conf
-sievec -c /root/sievec.conf /etc/dovecot/sieve/imip.sieve
-rm /root/sievec.conf
-# the places dovecot.conf reserves for Flashlight's future scripts (sieve_before3-10): a script that does nothing
-echo '# Flashlight: holds a reserved place in the order of the global scripts (dovecot.conf)' \
-  > /etc/dovecot/sieve/reserved.sieve
-sievec -c /dev/null /etc/dovecot/sieve/reserved.sieve
+# Dovecot: its lookups in the PostfixAdmin database, and the admin's own settings
 put dovecot-mysql.conf /etc/dovecot
-imap_sieve=""
-[ "$ANTISPAM" = 'ENABLED' ] && imap_sieve=" imap_sieve"
-# IMAP connections the memory holds: ~2 MB each (1.5-1.6 MB measured in load tests), after the services (about
-# 1.5 GB, 2.5 GB with ClamAV; its second copy while loading new signatures goes to swap) and 512 MB left for the
-# page cache. Never below Dovecot's default of 1024: 2-4 GB servers keep it (too many connections there means
-# swapping, which is better than refused mail programs); 8 GB with ClamAV gets ~2350, 16 GB ~6350.
-services_mb=1536
-[ "$ANTIVIRUS" = 'ENABLED' ] && services_mb=2560
-imap_limit=$(( (mem_mb - services_mb - 512) / 2 ))
-[ $imap_limit -lt 1024 ] && imap_limit=1024
-sed -i "s/{MainDomain}/$(echo "$DOMAIN_NAMES" | cut -d',' -f 1)/; s/{MailDomain}/$MAIL_DOMAIN/; s/{ImapSievePlugin}/$imap_sieve/" \
-  /etc/dovecot/dovecot.conf
-sed -i "s/{ImapProcessLimit}/$imap_limit/; s/{ServiceClientLimit}/$(( imap_limit + 1000 ))/g" /etc/dovecot/dovecot.conf
 # (a separate assignment, so a missing secret stops the install instead of leaving an empty password)
 secret_step write the database password into the Dovecot lookups
 postfix_db_password=$(/usr/local/sbin/secrets get postfix_db_password)
@@ -1242,11 +1249,6 @@ custom_file /mnt/mailserver/etc/dovecot/custom.conf \
   "#     # --- all your trash and spam folders: moving out of a spam folder into one of these doesn't teach \"not spam\" ---" \
   "#     sieve_env_custom_no_ham = Удаленные|Нежелательная почта|Gelöschte Elemente|Junk-E-Mail" \
   "#   }"
-efs_unit dovecot
-restart_unit dovecot
-# logins are checked against the PostfixAdmin database
-start_after dovecot mariadb.service
-at_boot dovecot
 #
 # Installing Roundcube (webmail) with the optional Larry skin (users pick it in their settings)
 if [ ! -f $flag ]; then
