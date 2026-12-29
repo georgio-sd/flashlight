@@ -671,6 +671,78 @@ restart_unit dovecot
 start_after dovecot mariadb.service
 at_boot dovecot
 #
+# PHP settings, rewritten at every install (the package's php.ini stays untouched):
+# time zone, and attachments up to the 25 MB message limit of Postfix (an 18 MB file is about 25 MB once encoded).
+# The two PHP-FPM pools share one opcache: without validate_permission, Roundcube's pool could include a script of
+# the admin site from the cache (PostfixAdmin's config with the database password, tested) that it can't read
+cat > /etc/php.d/99-flashlight.ini <<EOF
+date.timezone = $TIMEZONE
+upload_max_filesize = 18M
+post_max_size = 25M
+opcache.validate_permission = 1
+EOF
+#
+# Apache. The package's own config (httpd.conf, ssl.conf, modules) stays, so it always matches the installed Apache. Our
+# sites (sites.conf) come from the release at every install; they include the admin's own settings on EFS
+put sites.conf /etc/httpd/conf.d/sites.conf
+sed -i "s/{AdminEmail}/$ADMIN_EMAIL/g; s/{AdminDomain}/$ADMIN_DOMAIN/g; s/{MailDomain}/$MAIL_DOMAIN/g" \
+  /etc/httpd/conf.d/sites.conf
+# a self-signed certificate for "localhost", for the catch-all HTTPS site of sites.conf that refuses requests to
+# other names (with our real certificate, Apache warns that it doesn't match "localhost")
+openssl req -x509 -newkey rsa:2048 -nodes -days 3650 -subj /CN=localhost -addext subjectAltName=DNS:localhost \
+  -addext basicConstraints=critical,CA:FALSE \
+  -keyout /etc/pki/tls/private/flashlight-localhost.key -out /etc/pki/tls/certs/flashlight-localhost.crt
+chmod 600 /etc/pki/tls/private/flashlight-localhost.key
+# the package loads every load balancer method (00-proxy.conf), but no balancer is used here (only proxy_fcgi to
+# PHP-FPM and proxy_http to the Rspamd web interface); without mod_heartmonitor, the heartbeat method logs
+# "AH02282: No slotmem from mod_heartmonitor" at every start
+sed -i 's/^LoadModule lbmethod_heartbeat_module/#&/' /etc/httpd/conf.modules.d/00-proxy.conf
+#
+# PHP-FPM pools (local files, rewritten at every install). Roundcube runs in its own pool as the webmail user, so a
+# hole in Roundcube doesn't reach the admin site's configs (PostfixAdmin's database of all mailboxes); only Apache
+# can connect to its socket, and the admin site's pool (www, the package's) refuses the webmail user. Processes
+# are started on demand and exit when idle, so a pool reserves no memory: max_children is only its ceiling.
+# Webmail: sized by memory, about 10 PHP processes per 2 GB (the package default of up to 50 could run a small
+# server out of memory). Its PHP errors go to Roundcube's errors.log on EFS, where Roundcube sends them anyway
+# (the webmail user can't write to /var/log/php-fpm). The admin site: 3, a few admins at a time.
+php_children=$(awk '/^MemTotal/ {n = int($2 / 1024 / 200); print (n < 5 ? 5 : n)}' /proc/meminfo)
+cat > /etc/php-fpm.d/webmail.conf <<EOF
+; Flashlight: Roundcube's pool. DON'T EDIT: rewritten at every install from the Flashlight release.
+[webmail]
+user = webmail
+group = webmail
+listen = /run/php-fpm/webmail.sock
+listen.acl_users = apache
+pm = ondemand
+pm.max_children = $php_children
+php_admin_flag[log_errors] = on
+php_value[error_log] = /var/www/webmail/logs/errors.log
+EOF
+# The CalDAV server (calendars of the webmail and of mail programs and phones) in its own pool as the dav user: it
+# reads its config and database only, and the other pools' files stay closed to it. Sized like webmail's.
+cat > /etc/php-fpm.d/dav.conf <<EOF
+; Flashlight: the CalDAV server's pool. DON'T EDIT: rewritten at every install from the Flashlight release.
+[dav]
+user = dav
+group = dav
+listen = /run/php-fpm/dav.sock
+listen.acl_users = apache
+pm = ondemand
+pm.max_children = $php_children
+php_admin_flag[log_errors] = on
+php_value[error_log] = /var/www/dav/logs/errors.log
+EOF
+sed -i "s/^pm = .*/pm = ondemand/; s/^pm.max_children = .*/pm.max_children = 3/" /etc/php-fpm.d/www.conf
+efs_unit httpd
+efs_unit php-fpm
+restart_unit httpd
+restart_unit php-fpm
+unit_env httpd "OPTIONS="
+# the web applications use the database; Apache passes their requests to PHP-FPM
+start_after php-fpm mariadb.service
+start_after httpd php-fpm.service
+at_boot httpd
+#
 # ---------------------------------------------------------------------------------------------------------------------
 # Taking the EFS over
 #
@@ -1409,17 +1481,6 @@ cat > /etc/logrotate.d/flashlight-dav <<'EOF'
 }
 EOF
 #
-# PHP settings, rewritten at every install (the package's php.ini stays untouched):
-# time zone, and attachments up to the 25 MB message limit of Postfix (an 18 MB file is about 25 MB once encoded).
-# The two PHP-FPM pools share one opcache: without validate_permission, Roundcube's pool could include a script of
-# the admin site from the cache (PostfixAdmin's config with the database password, tested) that it can't read
-cat > /etc/php.d/99-flashlight.ini <<EOF
-date.timezone = $TIMEZONE
-upload_max_filesize = 18M
-post_max_size = 25M
-opcache.validate_permission = 1
-EOF
-#
 # MariaDB root password.
 # A fresh MariaDB 10.11 has no anonymous users or test database, so only root needs a password (for phpMyAdmin);
 # root on the server itself (shell, db-backup) keeps logging in through the unix socket without one.
@@ -1432,14 +1493,9 @@ if [ ! -f $flag ]; then
   set -x
 fi
 #
-# Configuring Apache. The package's own config (httpd.conf, ssl.conf, modules) stays on the instance, so it
-# always matches the installed Apache. Our sites (sites.conf) come from the release at every install; the admin's
-# own settings live on EFS in custom.conf (global, read after ours) and custom-mail.conf / custom-admin.conf
-# (included inside our webmail and administration sites).
-put sites.conf /etc/httpd/conf.d/sites.conf
-sed -i "s/{AdminEmail}/$ADMIN_EMAIL/g; s/{AdminDomain}/$ADMIN_DOMAIN/g; s/{MailDomain}/$MAIL_DOMAIN/g" \
-  /etc/httpd/conf.d/sites.conf
-# The admin site's start page (behind the site password): links to the admin tools, Rspamd only with Antispam.
+# Apache: the pages of the admin site, and the admin's own settings: custom.conf (global, read after ours), custom-mail.conf
+# and custom-admin.conf (included inside our webmail and administration sites).
+# The start page (behind the site password): links to the admin tools, Rspamd only with Antispam.
 # Without it, the bare address shows Apache's test page.
 put admin-index.html /var/www/admin/index.html
 sed -i "s/{MailDomain}/$MAIL_DOMAIN/g; s/{Version}/$(/usr/local/sbin/upgrade-data release)/g" /var/www/admin/index.html
@@ -1464,12 +1520,6 @@ custom_file /mnt/mailserver/etc/storage-stats/custom.ini \
   "; more of the quota used than this, in percent" ";quota_full = 90"
 chown root:apache /mnt/mailserver/etc/storage-stats/custom.ini
 chmod 640 /mnt/mailserver/etc/storage-stats/custom.ini
-# a self-signed certificate for "localhost", for the catch-all HTTPS site of sites.conf that refuses requests to
-# other names (with our real certificate, Apache warns that it doesn't match "localhost")
-openssl req -x509 -newkey rsa:2048 -nodes -days 3650 -subj /CN=localhost -addext subjectAltName=DNS:localhost \
-  -addext basicConstraints=critical,CA:FALSE \
-  -keyout /etc/pki/tls/private/flashlight-localhost.key -out /etc/pki/tls/certs/flashlight-localhost.crt
-chmod 600 /etc/pki/tls/private/flashlight-localhost.key
 custom_file /mnt/mailserver/etc/httpd/custom.conf \
   "# Your Apache settings: global ones, or your own sites. Apache reads this file after Flashlight's" \
   "# /etc/httpd/conf.d/sites.conf (as zz-custom.conf); Flashlight upgrades never change this file." \
@@ -1489,55 +1539,6 @@ custom_file /mnt/mailserver/etc/httpd/custom-admin.conf \
 ln -sf /mnt/mailserver/etc/httpd/custom.conf /etc/httpd/conf.d/zz-custom.conf
 # the package's httpd.conf needs its DocumentRoot to exist (/var/www is on EFS); nothing is served from it
 mkdir -p /var/www/html
-# the package loads every load balancer method (00-proxy.conf), but no balancer is used here (only proxy_fcgi to
-# PHP-FPM and proxy_http to the Rspamd web interface); without mod_heartmonitor, the heartbeat method logs
-# "AH02282: No slotmem from mod_heartmonitor" at every start
-sed -i 's/^LoadModule lbmethod_heartbeat_module/#&/' /etc/httpd/conf.modules.d/00-proxy.conf
-#
-# PHP-FPM pools (local files, rewritten at every install). Roundcube runs in its own pool as the webmail user, so a
-# hole in Roundcube doesn't reach the admin site's configs (PostfixAdmin's database of all mailboxes); only Apache
-# can connect to its socket, and the admin site's pool (www, the package's) refuses the webmail user. Processes
-# are started on demand and exit when idle, so a pool reserves no memory: max_children is only its ceiling.
-# Webmail: sized by memory, about 10 PHP processes per 2 GB (the package default of up to 50 could run a small
-# server out of memory). Its PHP errors go to Roundcube's errors.log on EFS, where Roundcube sends them anyway
-# (the webmail user can't write to /var/log/php-fpm). The admin site: 3, a few admins at a time.
-php_children=$(awk '/^MemTotal/ {n = int($2 / 1024 / 200); print (n < 5 ? 5 : n)}' /proc/meminfo)
-cat > /etc/php-fpm.d/webmail.conf <<EOF
-; Flashlight: Roundcube's pool. DON'T EDIT: rewritten at every install from the Flashlight release.
-[webmail]
-user = webmail
-group = webmail
-listen = /run/php-fpm/webmail.sock
-listen.acl_users = apache
-pm = ondemand
-pm.max_children = $php_children
-php_admin_flag[log_errors] = on
-php_value[error_log] = /var/www/webmail/logs/errors.log
-EOF
-# The CalDAV server (calendars of the webmail and of mail programs and phones) in its own pool as the dav user: it
-# reads its config and database only, and the other pools' files stay closed to it. Sized like webmail's.
-cat > /etc/php-fpm.d/dav.conf <<EOF
-; Flashlight: the CalDAV server's pool. DON'T EDIT: rewritten at every install from the Flashlight release.
-[dav]
-user = dav
-group = dav
-listen = /run/php-fpm/dav.sock
-listen.acl_users = apache
-pm = ondemand
-pm.max_children = $php_children
-php_admin_flag[log_errors] = on
-php_value[error_log] = /var/www/dav/logs/errors.log
-EOF
-sed -i "s/^pm = .*/pm = ondemand/; s/^pm.max_children = .*/pm.max_children = 3/" /etc/php-fpm.d/www.conf
-efs_unit httpd
-efs_unit php-fpm
-restart_unit httpd
-restart_unit php-fpm
-unit_env httpd "OPTIONS="
-# the web applications use the database; Apache passes their requests to PHP-FPM
-start_after php-fpm mariadb.service
-start_after httpd php-fpm.service
-at_boot httpd
 #
 # DKIM, SPF and DMARC. Run at every install, so the server follows the stack's domain list:
 # keys of removed domains are deleted, new domains get a key, and the DNS records are brought up to date.
