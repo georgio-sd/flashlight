@@ -743,6 +743,341 @@ start_after php-fpm mariadb.service
 start_after httpd php-fpm.service
 at_boot httpd
 #
+# Spam filtering (stack parameter Antispam): Rspamd checks incoming mail as the first Postfix milter (main.cf);
+# spam gets an "X-Spam: Yes" header and goes to Junk (Dovecot's sieve_before), obvious spam is rejected. Valkey
+# (Redis) keeps what Rspamd learns, on EFS; Unbound is Rspamd's own DNS resolver (blocklists refuse queries that
+# come through the big shared resolvers, AWS's included). Our settings in /etc/rspamd/local.d are rewritten at
+# every install; the admin's own live on EFS in /mnt/mailserver/etc/rspamd/override.d, and are read after ours.
+rspamd_after=""
+if [ "$ANTISPAM" = 'ENABLED' ]; then
+  # Valkey: its data are on EFS, so learned spam survives instance replacements
+  sed -i 's|^dir .*|dir /mnt/mailserver/valkey|' /etc/valkey/valkey.conf
+  # IPv4 only: IPv6 is off, and the package's optional ::1 logs a bind warning at every start
+  sed -i 's|^bind .*|bind 127.0.0.1|' /etc/valkey/valkey.conf
+  # Memory cap. At the cap Valkey drops first the keys that expire soonest (volatile-ttl); keys without an expiry
+  # are never dropped. Expiring: rate limit counters, caches, and Bayes words that are rare or common
+  # to spam and ham (bayes_expiry, see classifier-bayes.conf below); without an expiry: the Bayes words that
+  # clearly mark spam or ham, and the Bayes counters. valkey-check warns at 85% of the cap.
+  printf '%s\n' "# Flashlight: memory cap; at the cap the keys that expire soonest go first" "maxmemory 256mb" \
+    "maxmemory-policy volatile-ttl" "# written to disk at most 5 minutes after a change, and when it stops" \
+    "save 300 1 60 10000" >> /etc/valkey/valkey.conf
+  #
+  # Our Rspamd settings (local.d is merged into Rspamd's defaults)
+  rspamd_conf() {
+    local file=/etc/rspamd/local.d/$1
+    shift
+    printf '%s\n' "# Flashlight's Rspamd settings. DON'T EDIT: rewritten at every install from the Flashlight release." \
+      "# Your own settings go to /mnt/mailserver/etc/rspamd/override.d (see the README there)." "$@" > $file
+  }
+  # (task_timeout: the most one message's checks may take, so a slow answer, of a virus scanner on a big attachment
+  # say, isn't cut off; a usual message takes milliseconds. The settings changed in the web interface, the
+  # statistics and the graphs live on EFS, so they survive instance replacements.)
+  rspamd_conf options.inc 'dns { nameserver = ["127.0.0.1:53"]; }' "task_timeout = 60s;" \
+    'dynamic_conf = "/mnt/mailserver/rspamd/rspamd_dynamic";' 'rrd = "/mnt/mailserver/rspamd/rspamd.rrd";' \
+    'stats_file = "/mnt/mailserver/rspamd/stats.ucl";'
+  # The settings changed in the web interface (dynconf, from Rspamd 4.3.1; its default file is on the instance's
+  # disk). The older file above (dynamic_conf) is imported into it once and renamed to rspamd_dynamic.imported.
+  rspamd_conf dynconf.conf 'path = "/mnt/mailserver/rspamd/rspamd_dynconf.json";'
+  rspamd_conf redis.conf 'servers = "127.0.0.1:6379";'
+  # no greylisting: it delays legitimate mail by minutes or hours (the sender retries later)
+  rspamd_conf actions.conf "reject = 15;" "add_header = 6;" "greylist = null;"
+  rspamd_conf greylist.conf "enabled = false;"
+  # Mail sent by logged-in users: 30 messages an hour and 300 a day per user to the outside. Each is a bucket: 30
+  # (300) messages can go in a row, then it refills at that rate, so the first hour allows about 60 and the first day
+  # 600 (a spam bot on a stolen mailbox hits this within minutes; outbound-alert tells the admin); over it, a
+  # temporary refusal. Mail to the user's own domain only has limits of its own, 200 and 1000: the webmail sends a
+  # letter to each participant of a meeting. The selectors user_outside and user_inside are Flashlight's
+  # (flashlight.lua). skip_recipients: count messages, not recipients (those are limited per message in Postfix).
+  # The admin can change the numbers in override.d/ratelimit.conf. Their mail gets no spam header: it is sent as it
+  # is, or refused from 15 points.
+  put flashlight.lua /etc/rspamd/lua.local.d/
+  chmod 644 /etc/rspamd/lua.local.d/flashlight.lua
+  rspamd_conf ratelimit.conf "rates {" "  # to people outside the user's mail domain" \
+    "  user_hour {" '    selector = "user_outside";' \
+    '    bucket = { burst = 30; rate = "30 / 1h"; skip_recipients = true; }' "  }" \
+    "  user_day {" '    selector = "user_outside";' \
+    '    bucket = { burst = 300; rate = "300 / 1d"; skip_recipients = true; }' "  }" \
+    "  # to colleagues only (the user's own mail domain)" \
+    "  inside_hour {" '    selector = "user_inside";' \
+    '    bucket = { burst = 200; rate = "200 / 1h"; skip_recipients = true; }' "  }" \
+    "  inside_day {" '    selector = "user_inside";' \
+    '    bucket = { burst = 1000; rate = "1000 / 1d"; skip_recipients = true; }' "  }" "}"
+  rspamd_conf settings.conf "outbound {" "  authenticated = true;" '  apply { actions { "add header" = null; } }' "}"
+  # the Bayes filter also learns by itself from mail that scores very high or very low. expire turns on
+  # bayes_expiry (without it the learned words never expire). Its cycle gives a rare word 180 days; if by then the
+  # word clearly marks spam or ham (seen more often than average, over 3/4 in one of them), a later cycle keeps it
+  # for good, otherwise it is deleted. Words common to spam and ham go after 10 days. A shorter expire
+  # takes effect by itself; a longer one needs "expire = -1" for one full expiry cycle first (Rspamd docs).
+  rspamd_conf classifier-bayes.conf "autolearn = true;" "expire = 15552000;"
+  rspamd_conf milter_headers.conf 'use = ["authentication-results", "x-spamd-bar"];'
+  # OpenDKIM signs our mail
+  rspamd_conf dkim_signing.conf "enabled = false;"
+  # its workers take messages only as data over the network (Postfix sends them so), not as paths to files or
+  # shared memory, which Rspamd warns is unsafe on a TCP listener
+  # (the controller, with the web interface's password, is set up further down)
+  rspamd_conf worker-normal.inc "allow_file_and_shm_inputs = false;"
+  # (the proxy waits for a message's checks longer than task_timeout)
+  rspamd_conf worker-proxy.inc "allow_file_and_shm_inputs = false;" "timeout = 120s;"
+  rspamd_conf arc.conf "enabled = false;"
+  # Junk to addresses that forward outside (off unless the admin turns it on, INSTALL "The spam filter"): mail to an
+  # address on forwarding-list's list that would go to Junk is refused instead, whatever the Junk threshold is
+  # (require_action), so Junk isn't forwarded to the outside mailbox. An empty list changes nothing.
+  multimap=("FORWARDING_RCPT {" '  type = "rcpt";' '  map = "/mnt/mailserver/rspamd/forwarding.map";' \
+    "  score = 0.0;" '  description = "Recipient forwards outside (forwarding-list)";' "}")
+  force_actions=("  FORWARDING_JUNK_REJECT {" '    action = "reject";' '    expression = "FORWARDING_RCPT";' \
+    '    require_action = ["add header", "rewrite subject"];' \
+    '    message = "Looks like spam, and this address forwards mail elsewhere, so it is not accepted";' "  }")
+  # Attachments of risky file types (stack parameter AttachmentPolicy). Score: Rspamd's own rules only add points
+  # (mime_types). Gmail: mail with an attachment of a type Gmail blocks is rejected, also when the file is inside an
+  # archive (multimap finds it, force_actions rejects with a message to the sender), and encrypted archives, archives
+  # inside archives and those whose list of files can't be read (crafted to hide it, or damaged) go at least to Junk.
+  # Strict: Gmail plus more Windows code types from Outlook's list.
+  # The lists come with the release (attachments-*.map, sources in their headers).
+  rm -f /etc/rspamd/local.d/maps.d/attachments-*.map
+  if [ -n "$attachment_lists" ]; then
+    mkdir -p /etc/rspamd/local.d/maps.d
+    maps=""
+    for list in $attachment_lists; do
+      put attachments-$list.map /etc/rspamd/local.d/maps.d/
+      maps="$maps${maps:+, }\"/etc/rspamd/local.d/maps.d/attachments-$list.map\""
+    done
+    multimap+=("BLOCKED_ATTACHMENT {" '  type = "filename";' '  filter = "extension";' \
+      "  map = [$maps];" "  skip_archives = false;" "  score = 10.0;" \
+      '  description = "Attachment of a blocked file type (stack parameter AttachmentPolicy)";' "}")
+    force_actions+=("  BLOCKED_ATTACHMENT_REJECT {" '    action = "reject";' \
+      '    expression = "BLOCKED_ATTACHMENT";' \
+      '    message = "Attachments of this file type are not accepted here; share the file as a link instead";' \
+      "  }" "  RISKY_ARCHIVE_JUNK {" '    action = "add header";' \
+      '    expression = "MIME_ENCRYPTED_ARCHIVE | MIME_ARCHIVE_IN_ARCHIVE | MIME_UNREADABLE_ARCHIVE";' "    least = true;" \
+      "  }")
+  fi
+  rspamd_conf multimap.conf "${multimap[@]}"
+  rspamd_conf force_actions.conf "rules {" "${force_actions[@]}" "}"
+  rspamd_conf whitelist.conf "rules {" "  FLASHLIGHT_WHITELIST_SPF {" "    valid_spf = true;" \
+    '    domains = ["/mnt/mailserver/rspamd/whitelist-domains.map"];' "    score = -6.0;" \
+    '    description = "Sender domain on the whitelist, confirmed by SPF";' "  }" "  FLASHLIGHT_WHITELIST_DKIM {" \
+    "    valid_dkim = true;" '    domains = ["/mnt/mailserver/rspamd/whitelist-domains.map"];' "    score = -6.0;" \
+    '    description = "Sender domain on the whitelist, confirmed by DKIM";' "  }" "}"
+  # The web interface in the admin site, behind the site's password and Rspamd's own (set after the takeover). Apache passes
+  # the browser's address on (its own copy: a browser can't forge it), so Rspamd asks for the password; only requests from
+  # the server itself (Dovecot's learning) don't
+  cat > /etc/httpd/flashlight-rspamd.conf <<'EOF'
+# Flashlight: the Rspamd web interface in the admin site (included by sites.conf). DON'T EDIT: rewritten at every
+# install from the Flashlight release.
+<Location "/rspamd/">
+    AuthType Basic
+    AuthName "Restricted Content"
+    AuthUserFile /var/www/admin/.htpasswd
+    Require valid-user
+    # the browser's own address headers are dropped; Apache adds the real one
+    RequestHeader unset X-Forwarded-For
+    RequestHeader unset X-Real-IP
+    ProxyPass "http://127.0.0.1:11334/"
+    ProxyPassReverse "http://127.0.0.1:11334/"
+</Location>
+EOF
+  #
+  # Learning from the users: moving a message into a spam folder teaches Rspamd it is spam, moving it out of one
+  # (not to a trash folder) that it isn't, from any mail program (Dovecot's imapsieve; dovecot.conf includes the
+  # file below). The folders go by name, also the names other programs use (Outlook: Junk Email, Deleted Items).
+  cat > /etc/dovecot/flashlight-antispam.conf <<'EOF'
+# Flashlight: learning of the spam filter (included by dovecot.conf). DON'T EDIT: rewritten at every install.
+plugin {
+  # (dovecot.conf sets the programs' extensions and folder)
+  sieve_plugins = sieve_imapsieve sieve_extprograms
+  # into a spam folder (Junk, or the name another mail program uses: Spam, Junk E-mail, Outlook's Junk Email): spam
+  imapsieve_mailbox1_name = Junk
+  imapsieve_mailbox1_causes = COPY APPEND
+  imapsieve_mailbox1_before = file:/etc/dovecot/sieve/learn-spam.sieve
+  imapsieve_mailbox2_name = Spam
+  imapsieve_mailbox2_causes = COPY APPEND
+  imapsieve_mailbox2_before = file:/etc/dovecot/sieve/learn-spam.sieve
+  imapsieve_mailbox3_name = Junk E-mail
+  imapsieve_mailbox3_causes = COPY APPEND
+  imapsieve_mailbox3_before = file:/etc/dovecot/sieve/learn-spam.sieve
+  imapsieve_mailbox4_name = Junk Email
+  imapsieve_mailbox4_causes = COPY APPEND
+  imapsieve_mailbox4_before = file:/etc/dovecot/sieve/learn-spam.sieve
+  # out of a spam folder: not spam (the script skips the trash and spam folders)
+  imapsieve_mailbox5_name = *
+  imapsieve_mailbox5_from = Junk
+  imapsieve_mailbox5_causes = COPY
+  imapsieve_mailbox5_before = file:/etc/dovecot/sieve/learn-ham.sieve
+  imapsieve_mailbox6_name = *
+  imapsieve_mailbox6_from = Spam
+  imapsieve_mailbox6_causes = COPY
+  imapsieve_mailbox6_before = file:/etc/dovecot/sieve/learn-ham.sieve
+  imapsieve_mailbox7_name = *
+  imapsieve_mailbox7_from = Junk E-mail
+  imapsieve_mailbox7_causes = COPY
+  imapsieve_mailbox7_before = file:/etc/dovecot/sieve/learn-ham.sieve
+  imapsieve_mailbox8_name = *
+  imapsieve_mailbox8_from = Junk Email
+  imapsieve_mailbox8_causes = COPY
+  imapsieve_mailbox8_before = file:/etc/dovecot/sieve/learn-ham.sieve
+  # 9-20: reserved for Flashlight's future rules. Dovecot reads the rules in order and stops at the first missing
+  # number, so these hold the place: each matches no folder (a name of its own: Dovecot warns about duplicates) and
+  # runs nothing. The admin's own rules start at 21.
+  imapsieve_mailbox9_name = Flashlight reserved 9
+  imapsieve_mailbox10_name = Flashlight reserved 10
+  imapsieve_mailbox11_name = Flashlight reserved 11
+  imapsieve_mailbox12_name = Flashlight reserved 12
+  imapsieve_mailbox13_name = Flashlight reserved 13
+  imapsieve_mailbox14_name = Flashlight reserved 14
+  imapsieve_mailbox15_name = Flashlight reserved 15
+  imapsieve_mailbox16_name = Flashlight reserved 16
+  imapsieve_mailbox17_name = Flashlight reserved 17
+  imapsieve_mailbox18_name = Flashlight reserved 18
+  imapsieve_mailbox19_name = Flashlight reserved 19
+  imapsieve_mailbox20_name = Flashlight reserved 20
+  # moving out of a spam folder into one of these doesn't teach "not spam" (learn-ham.sieve). The admin's own
+  # names, folders in another language for example, go to custom_no_ham in custom.conf (INSTALL.md)
+  sieve_env_flashlight_no_ham = Trash|Deleted Messages|Deleted Items|Junk|Spam|Junk E-mail|Junk Email
+}
+EOF
+  mkdir -p /etc/dovecot/sieve/bin
+  cat > /etc/dovecot/sieve/learn-spam.sieve <<'EOF'
+require ["vnd.dovecot.pipe", "copy", "imapsieve"];
+pipe :copy "rspamd-learn" ["spam"];
+EOF
+  cat > /etc/dovecot/sieve/learn-ham.sieve <<'EOF'
+require ["vnd.dovecot.pipe", "copy", "imapsieve", "environment", "vnd.dovecot.environment", "variables"];
+if environment :matches "imap.mailbox" "*" { set "mailbox" "${1}"; }
+if environment :matches "vnd.dovecot.config.flashlight_no_ham" "*" { set "ours" "${1}"; }
+if environment :matches "vnd.dovecot.config.custom_no_ham" "*" { set "yours" "${1}"; }
+if string :contains "|${ours}|${yours}|" "|${mailbox}|" { stop; }
+pipe :copy "rspamd-learn" ["ham"];
+EOF
+  printf '%s\n' '#!/bin/sh' '# Flashlight: passes a message moved into or out of Junk to Rspamd ($1: spam or ham)' \
+    'exec /usr/bin/rspamc -h 127.0.0.1:11334 "learn_$1"' > /etc/dovecot/sieve/bin/rspamd-learn
+  chmod 755 /etc/dovecot/sieve/bin/rspamd-learn
+  # compiled now, with just the plugins the scripts need (Dovecot can't write next to them)
+  printf '%s\n' 'plugin {' '  sieve_plugins = sieve_imapsieve sieve_extprograms' \
+    '  sieve_global_extensions = +vnd.dovecot.pipe +vnd.dovecot.environment' '}' > /root/sievec.conf
+  for script in learn-spam learn-ham; do
+    sievec -c /root/sievec.conf /etc/dovecot/sieve/$script.sieve
+  done
+  rm /root/sievec.conf
+fi
+#
+# Macros in Office documents: oletools (not a virus scanner: it looks at what a document's macros do) through the
+# olefy service (Heinlein Support; olefy.py comes with the release). A macro that runs by itself when the document
+# is opened and does suspicious things (starts programs, writes files, Excel 4.0 macros) adds 7 points: the mail
+# goes to Junk. oletools isn't packaged for AlmaLinux: pip installs exactly the versions and files (hashes) of
+# olefy-requirements.txt into its own environment (with the packages, above). If that failed, the server works without
+# the macro check.
+if [ -n "$oletools" ]; then
+  put olefy.py /opt/olefy/olefy.py
+  id olefy > /dev/null 2>&1 || useradd -r -M -d /nonexistent -s /sbin/nologin olefy
+  printf '%s\n' "# Flashlight's olefy settings (written at every install)" "OLEFY_BINDADDRESS=127.0.0.1" \
+    "OLEFY_BINDPORT=10050" "OLEFY_TMPDIR=/tmp" "OLEFY_PYTHON_PATH=/opt/olefy/bin/python" \
+    "OLEFY_OLEVBA_PATH=/opt/olefy/bin/olevba" "OLEFY_LOGLVL=30" "OLEFY_MINLENGTH=500" "OLEFY_DEL_TMP=1" \
+    "OLEFY_DEL_TMP_FAILED=1" > /etc/olefy.conf
+  cat > /etc/systemd/system/olefy.service <<'EOF'
+[Unit]
+Description=olefy: macros in Office documents (oletools) for Rspamd
+After=network.target
+
+[Service]
+Type=simple
+User=olefy
+Group=olefy
+EnvironmentFile=/etc/olefy.conf
+# (-W: a regular expression in olefy.py makes Python 3.12 warn at every start)
+ExecStart=/opt/olefy/bin/python -W ignore::SyntaxWarning /opt/olefy/olefy.py
+Restart=always
+RestartSec=3
+MemoryMax=512M
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+
+[Install]
+WantedBy=multi-user.target
+EOF
+  systemctl daemon-reload
+  at_boot olefy
+  rspamd_conf external_services.conf "oletools {" '  type = "oletools";' '  servers = "127.0.0.1:10050";' \
+    "  extended = false;" "  timeout = 20.0;" "  max_size = 26214400;" "}"
+  rspamd_conf groups.conf 'group "flashlight" {' "  symbols {" \
+    '    "OLETOOLS" { weight = 7.0; description = "Office document with a macro that runs by itself and does suspicious things"; }' \
+    "  }" "}"
+  rspamd_after=" olefy.service"
+fi
+#
+# Virus scanner (stack parameter Antivirus): ClamAV (EPEL) through Rspamd; a message with a virus is rejected.
+# It needs about 1 GB of memory, twice that for some seconds while it loads new signatures (a few times a day), so
+# the template allows it on medium instance types and larger. The signature database lives on EFS: a new instance
+# finds it there, instead of downloading 100+ MB again, and clamav-freshclam updates it after the reboot. clamd
+# reloads it by itself after an update (SelfCheck).
+if [ "$ANTISPAM" = 'ENABLED' ] && [ "$ANTIVIRUS" = 'ENABLED' ]; then
+  sed -i 's|^#\?DatabaseDirectory .*|DatabaseDirectory /mnt/mailserver/clamav|; s|^#\?TCPSocket .*|TCPSocket 3310|;
+    s|^#\?TCPAddr .*|TCPAddr 127.0.0.1|' /etc/clamd.d/scan.conf
+  rspamd_conf antivirus.conf "clamav {" '  type = "clamav";' '  servers = "127.0.0.1:3310";' \
+    "  scan_mime_parts = true;" '  symbol = "CLAM_VIRUS";' '  action = "reject";' \
+    "  message = '\${SCANNER}: virus found: \"\${VIRUS}\"';" "  timeout = 20.0;" "  max_size = 26214400;" "}"
+  efs_unit clamd@scan
+  efs_unit clamav-freshclam
+  # clamd needs some time to load its database. It counts as started once it answers (up to 2 minutes; the "-"
+  # means a slow load doesn't fail or stop it: after 2 minutes it counts as started anyway and goes on loading),
+  # so Rspamd, and Postfix after it, don't take mail it can't scan yet. Rspamd connects for every message, so it
+  # uses clamd as soon as it answers, also after a slow start or a restart. A crash restarts it, at most 5 times
+  # in 10 minutes (then it stays down and mail goes on without the virus scan).
+  printf '%s\n' '[Unit]' 'StartLimitIntervalSec=600' 'StartLimitBurst=5' '[Service]' \
+    'ExecStartPost=-/usr/bin/clamdscan --config-file=/etc/clamd.d/scan.conf --ping=120:1' 'TimeoutStartSec=420' \
+    'Restart=on-failure' 'RestartSec=30' > /etc/systemd/system/clamd@scan.service.d/ready.conf
+  systemctl daemon-reload
+  rspamd_after="$rspamd_after clamd@scan.service"
+  at_boot clamd@scan clamav-freshclam
+fi
+#
+# Spamhaus through DQS with the stack's key (Spamhaus refuses queries from AWS without one)
+if [ "$ANTISPAM" = 'ENABLED' ] && [ -n "${DQS_KEY:+set}" ]; then
+  for f in rbl rbl_group; do
+    put spamhaus-dqs-$f.conf /etc/rspamd/local.d/$f.conf
+  done
+  secret_step write the Spamhaus DQS key into the Rspamd config
+  dqs_key=$(printf '%s' "$DQS_KEY" | sed 's/[&|\\]/\\&/g')
+  sed -i "s|your_DQS_key|$dqs_key|g" /etc/rspamd/local.d/rbl.conf /etc/rspamd/local.d/rbl_group.conf
+  set -x
+  # the key: readable by Rspamd only
+  chown root:_rspamd /etc/rspamd/local.d/rbl.conf /etc/rspamd/local.d/rbl_group.conf
+  chmod 640 /etc/rspamd/local.d/rbl.conf /etc/rspamd/local.d/rbl_group.conf
+fi
+#
+# Rspamd and its helpers as services
+if [ "$ANTISPAM" = 'ENABLED' ]; then
+  efs_unit valkey
+  efs_unit rspamd
+  restart_unit valkey
+  # the package restarts Rspamd always, but after 100 ms, so 5 quick failures stopped it for good
+  restart_unit rspamd always
+  # Unbound and Rspamd need the network up (Rspamd loads its lists from the internet when it starts); Rspamd also
+  # uses Valkey and Unbound. Its workers listen on 127.0.0.1 ("localhost" gave each socket twice here).
+  start_after unbound network-online.target
+  # IPv4 only: IPv6 is off, and Unbound would try it (a warning at every start, wasted queries to IPv6 servers)
+  printf '%s\n' 'server:' '    do-ip6: no' > /etc/unbound/conf.d/flashlight.conf
+  # Warm-up: with an empty cache, many queries at once (Rspamd when the mail queued during a replacement arrives)
+  # race to build the DNSSEC chain of trust, and a share of them fail (SERVFAIL, "validation failure ... no DS").
+  # The keys (DNSKEY) of the root and of net, com and org, where most blocklists live, are fetched one at a time
+  # first: they check the answers of those zones, also the proofs that a zone under them is unsigned. Unbound
+  # counts as started after that (well under a second), and Rspamd starts after Unbound. "-": without the
+  # internet Unbound still starts.
+  printf '%s\n' '[Service]' \
+    "ExecStartPost=-/bin/sh -c 'for q in . net. com. org.; do dig +time=3 +tries=2 @127.0.0.1 \$\$q DNSKEY > /dev/null; done'" \
+    > /etc/systemd/system/unbound.service.d/warmup.conf
+  start_after rspamd valkey.service unbound.service network-online.target$rspamd_after
+  # Rspamd counts as started once its controller answers (up to a minute, never a failure: see clamd above), and
+  # Postfix starts after it (see Postfix), so no mail comes in before it is checked ("$$": systemd's own "$")
+  printf '%s\n' '[Service]' \
+    "ExecStartPost=-/bin/sh -c 'for i in \$\$(seq 60); do curl -sf http://127.0.0.1:11334/ping > /dev/null && exit 0; sleep 1; done; exit 1'" \
+    > /etc/systemd/system/rspamd.service.d/ready.conf
+  systemctl daemon-reload
+  unit_env rspamd "RSPAMD_LOCAL_ADDR=127.0.0.1"
+  at_boot unbound valkey rspamd
+fi
+#
 # ---------------------------------------------------------------------------------------------------------------------
 # Taking the EFS over
 #
@@ -1592,231 +1927,12 @@ echo "OPTIONS=\"-x $dkim/opendkim.conf\"" > /etc/sysconfig/opendkim
 efs_unit opendkim
 at_boot opendkim
 #
-# Spam filtering (stack parameter Antispam): Rspamd checks incoming mail as the first Postfix milter (main.cf);
-# spam gets an "X-Spam: Yes" header and goes to Junk (Dovecot's sieve_before), obvious spam is rejected. Valkey
-# (Redis) keeps what Rspamd learns, on EFS; Unbound is Rspamd's own DNS resolver (blocklists refuse queries that
-# come through the big shared resolvers, AWS's included). Our settings in /etc/rspamd/local.d are rewritten at
-# every install; the admin's own live on EFS in /mnt/mailserver/etc/rspamd/override.d.
+# The spam filter: what it keeps on EFS, the password of its web interface, and the admin's own settings
 if [ "$ANTISPAM" = 'ENABLED' ]; then
-  #
-  # Valkey: data on EFS, so learned spam survives instance replacements. The owner is set at every
-  # install: up to Flashlight 1.3 the user's ID came with the package, and a folder restored by hand may have any.
+  # Valkey's data. The owner is set at every install: up to Flashlight 1.3 the user's ID came with the package, and a folder
+  # restored by hand may have any.
   install -d -m 750 /mnt/mailserver/valkey
   chown -R valkey:valkey /mnt/mailserver/valkey
-  sed -i 's|^dir .*|dir /mnt/mailserver/valkey|' /etc/valkey/valkey.conf
-  # IPv4 only: IPv6 is off, and the package's optional ::1 logs a bind warning at every start
-  sed -i 's|^bind .*|bind 127.0.0.1|' /etc/valkey/valkey.conf
-  # Memory cap. At the cap Valkey drops first the keys that expire soonest (volatile-ttl); keys without an expiry
-  # are never dropped. Expiring: rate limit counters, caches, and Bayes words that are rare or common
-  # to spam and ham (bayes_expiry, see classifier-bayes.conf below); without an expiry: the Bayes words that
-  # clearly mark spam or ham, and the Bayes counters. valkey-check warns at 85% of the cap.
-  printf '%s\n' "# Flashlight: memory cap; at the cap the keys that expire soonest go first" "maxmemory 256mb" \
-    "maxmemory-policy volatile-ttl" "# written to disk at most 5 minutes after a change, and when it stops" \
-    "save 300 1 60 10000" >> /etc/valkey/valkey.conf
-  #
-  # Our Rspamd settings (local.d is merged into Rspamd's defaults)
-  rspamd_conf() {
-    local file=/etc/rspamd/local.d/$1
-    shift
-    printf '%s\n' "# Flashlight's Rspamd settings. DON'T EDIT: rewritten at every install from the Flashlight release." \
-      "# Your own settings go to /mnt/mailserver/etc/rspamd/override.d (see the README there)." "$@" > $file
-  }
-  # (task_timeout: the most one message's checks may take, so a slow answer, of a virus scanner on a big attachment
-  # say, isn't cut off; a usual message takes milliseconds. The settings changed in the web interface, the
-  # statistics and the graphs live on EFS, so they survive instance replacements.)
-  rspamd_conf options.inc 'dns { nameserver = ["127.0.0.1:53"]; }' "task_timeout = 60s;" \
-    'dynamic_conf = "/mnt/mailserver/rspamd/rspamd_dynamic";' 'rrd = "/mnt/mailserver/rspamd/rspamd.rrd";' \
-    'stats_file = "/mnt/mailserver/rspamd/stats.ucl";'
-  # The settings changed in the web interface (dynconf, from Rspamd 4.3.1; its default file is on the instance's
-  # disk). The older file above (dynamic_conf) is imported into it once and renamed to rspamd_dynamic.imported.
-  rspamd_conf dynconf.conf 'path = "/mnt/mailserver/rspamd/rspamd_dynconf.json";'
-  rspamd_conf redis.conf 'servers = "127.0.0.1:6379";'
-  # no greylisting: it delays legitimate mail by minutes or hours (the sender retries later)
-  rspamd_conf actions.conf "reject = 15;" "add_header = 6;" "greylist = null;"
-  rspamd_conf greylist.conf "enabled = false;"
-  # Mail sent by logged-in users: 30 messages an hour and 300 a day per user to the outside. Each is a bucket: 30
-  # (300) messages can go in a row, then it refills at that rate, so the first hour allows about 60 and the first day
-  # 600 (a spam bot on a stolen mailbox hits this within minutes; outbound-alert tells the admin); over it, a
-  # temporary refusal. Mail to the user's own domain only has limits of its own, 200 and 1000: the webmail sends a
-  # letter to each participant of a meeting. The selectors user_outside and user_inside are Flashlight's
-  # (flashlight.lua). skip_recipients: count messages, not recipients (those are limited per message in Postfix).
-  # The admin can change the numbers in override.d/ratelimit.conf. Their mail gets no spam header: it is sent as it
-  # is, or refused from 15 points.
-  put flashlight.lua /etc/rspamd/lua.local.d/
-  chmod 644 /etc/rspamd/lua.local.d/flashlight.lua
-  rspamd_conf ratelimit.conf "rates {" "  # to people outside the user's mail domain" \
-    "  user_hour {" '    selector = "user_outside";' \
-    '    bucket = { burst = 30; rate = "30 / 1h"; skip_recipients = true; }' "  }" \
-    "  user_day {" '    selector = "user_outside";' \
-    '    bucket = { burst = 300; rate = "300 / 1d"; skip_recipients = true; }' "  }" \
-    "  # to colleagues only (the user's own mail domain)" \
-    "  inside_hour {" '    selector = "user_inside";' \
-    '    bucket = { burst = 200; rate = "200 / 1h"; skip_recipients = true; }' "  }" \
-    "  inside_day {" '    selector = "user_inside";' \
-    '    bucket = { burst = 1000; rate = "1000 / 1d"; skip_recipients = true; }' "  }" "}"
-  rspamd_conf settings.conf "outbound {" "  authenticated = true;" '  apply { actions { "add header" = null; } }' "}"
-  # the Bayes filter also learns by itself from mail that scores very high or very low. expire turns on
-  # bayes_expiry (without it the learned words never expire). Its cycle gives a rare word 180 days; if by then the
-  # word clearly marks spam or ham (seen more often than average, over 3/4 in one of them), a later cycle keeps it
-  # for good, otherwise it is deleted. Words common to spam and ham go after 10 days. A shorter expire
-  # takes effect by itself; a longer one needs "expire = -1" for one full expiry cycle first (Rspamd docs).
-  rspamd_conf classifier-bayes.conf "autolearn = true;" "expire = 15552000;"
-  rspamd_conf milter_headers.conf 'use = ["authentication-results", "x-spamd-bar"];'
-  # OpenDKIM signs our mail
-  rspamd_conf dkim_signing.conf "enabled = false;"
-  # its workers take messages only as data over the network (Postfix sends them so), not as paths to files or
-  # shared memory, which Rspamd warns is unsafe on a TCP listener
-  # (the controller, with the web interface's password, is set up further down)
-  rspamd_conf worker-normal.inc "allow_file_and_shm_inputs = false;"
-  # (the proxy waits for a message's checks longer than task_timeout)
-  rspamd_conf worker-proxy.inc "allow_file_and_shm_inputs = false;" "timeout = 120s;"
-  rspamd_conf arc.conf "enabled = false;"
-  # Junk to addresses that forward outside (off unless the admin turns it on, INSTALL "The spam filter"): mail to an
-  # address on forwarding-list's list that would go to Junk is refused instead, whatever the Junk threshold is
-  # (require_action), so Junk isn't forwarded to the outside mailbox. An empty list changes nothing.
-  multimap=("FORWARDING_RCPT {" '  type = "rcpt";' '  map = "/mnt/mailserver/rspamd/forwarding.map";' \
-    "  score = 0.0;" '  description = "Recipient forwards outside (forwarding-list)";' "}")
-  force_actions=("  FORWARDING_JUNK_REJECT {" '    action = "reject";' '    expression = "FORWARDING_RCPT";' \
-    '    require_action = ["add header", "rewrite subject"];' \
-    '    message = "Looks like spam, and this address forwards mail elsewhere, so it is not accepted";' "  }")
-  # Attachments of risky file types (stack parameter AttachmentPolicy). Score: Rspamd's own rules only add points
-  # (mime_types). Gmail: mail with an attachment of a type Gmail blocks is rejected, also when the file is inside an
-  # archive (multimap finds it, force_actions rejects with a message to the sender), and encrypted archives, archives
-  # inside archives and those whose list of files can't be read (crafted to hide it, or damaged) go at least to Junk.
-  # Strict: Gmail plus more Windows code types from Outlook's list.
-  # The lists come with the release (attachments-*.map, sources in their headers).
-  rm -f /etc/rspamd/local.d/maps.d/attachments-*.map
-  if [ -n "$attachment_lists" ]; then
-    mkdir -p /etc/rspamd/local.d/maps.d
-    maps=""
-    for list in $attachment_lists; do
-      put attachments-$list.map /etc/rspamd/local.d/maps.d/
-      maps="$maps${maps:+, }\"/etc/rspamd/local.d/maps.d/attachments-$list.map\""
-    done
-    multimap+=("BLOCKED_ATTACHMENT {" '  type = "filename";' '  filter = "extension";' \
-      "  map = [$maps];" "  skip_archives = false;" "  score = 10.0;" \
-      '  description = "Attachment of a blocked file type (stack parameter AttachmentPolicy)";' "}")
-    force_actions+=("  BLOCKED_ATTACHMENT_REJECT {" '    action = "reject";' \
-      '    expression = "BLOCKED_ATTACHMENT";' \
-      '    message = "Attachments of this file type are not accepted here; share the file as a link instead";' \
-      "  }" "  RISKY_ARCHIVE_JUNK {" '    action = "add header";' \
-      '    expression = "MIME_ENCRYPTED_ARCHIVE | MIME_ARCHIVE_IN_ARCHIVE | MIME_UNREADABLE_ARCHIVE";' "    least = true;" \
-      "  }")
-  fi
-  rspamd_conf multimap.conf "${multimap[@]}"
-  rspamd_conf force_actions.conf "rules {" "${force_actions[@]}" "}"
-  #
-  # Macros in Office documents: oletools (not a virus scanner: it looks at what a document's macros do) through the
-  # olefy service (Heinlein Support; olefy.py comes with the release). A macro that runs by itself when the document
-  # is opened and does suspicious things (starts programs, writes files, Excel 4.0 macros) adds 7 points: the mail
-  # goes to Junk. oletools isn't packaged for AlmaLinux: pip installs exactly the versions and files (hashes) of
-  # olefy-requirements.txt into its own environment (with the packages, above). If that failed, the server works without
-  # the macro check.
-  rm -f /etc/rspamd/local.d/external_services.conf /etc/rspamd/local.d/groups.conf
-  rspamd_after=""
-  if [ -n "$oletools" ]; then
-    put olefy.py /opt/olefy/olefy.py
-    id olefy > /dev/null 2>&1 || useradd -r -M -d /nonexistent -s /sbin/nologin olefy
-    printf '%s\n' "# Flashlight's olefy settings (written at every install)" "OLEFY_BINDADDRESS=127.0.0.1" \
-      "OLEFY_BINDPORT=10050" "OLEFY_TMPDIR=/tmp" "OLEFY_PYTHON_PATH=/opt/olefy/bin/python" \
-      "OLEFY_OLEVBA_PATH=/opt/olefy/bin/olevba" "OLEFY_LOGLVL=30" "OLEFY_MINLENGTH=500" "OLEFY_DEL_TMP=1" \
-      "OLEFY_DEL_TMP_FAILED=1" > /etc/olefy.conf
-    cat > /etc/systemd/system/olefy.service <<'EOF'
-[Unit]
-Description=olefy: macros in Office documents (oletools) for Rspamd
-After=network.target
-
-[Service]
-Type=simple
-User=olefy
-Group=olefy
-EnvironmentFile=/etc/olefy.conf
-# (-W: a regular expression in olefy.py makes Python 3.12 warn at every start)
-ExecStart=/opt/olefy/bin/python -W ignore::SyntaxWarning /opt/olefy/olefy.py
-Restart=always
-RestartSec=3
-MemoryMax=512M
-NoNewPrivileges=true
-PrivateTmp=true
-ProtectSystem=strict
-ProtectHome=true
-
-[Install]
-WantedBy=multi-user.target
-EOF
-    systemctl daemon-reload
-    at_boot olefy
-    rspamd_conf external_services.conf "oletools {" '  type = "oletools";' '  servers = "127.0.0.1:10050";' \
-      "  extended = false;" "  timeout = 20.0;" "  max_size = 26214400;" "}"
-    rspamd_conf groups.conf 'group "flashlight" {' "  symbols {" \
-      '    "OLETOOLS" { weight = 7.0; description = "Office document with a macro that runs by itself and does suspicious things"; }' \
-      "  }" "}"
-    rspamd_after=" olefy.service"
-  fi
-  #
-  # Virus scanner (stack parameter Antivirus): ClamAV (EPEL) through Rspamd; a message with a virus is rejected.
-  # It needs about 1 GB of memory, twice that for some seconds while it loads new signatures (a few times a day), so
-  # the template allows it on medium instance types and larger. The signature database lives on EFS: a new instance
-  # finds it there, instead of downloading 100+ MB again, and clamav-freshclam updates it after the reboot. clamd
-  # reloads it by itself after an update (SelfCheck).
-  rm -f /etc/rspamd/local.d/antivirus.conf
-  if [ "$ANTIVIRUS" = 'ENABLED' ]; then
-    # (the owner is set at every install, as valkey's)
-    install -d -m 755 /mnt/mailserver/clamav
-    # clamd needs the signatures at its start. If the EFS has none, those downloaded in the preparation go there. (Not
-    # even those: the EFS had them then, and a server without the scanner has deleted them meanwhile, at its READY)
-    # They are copied as *.new and get their names when all are there: if this server goes in the middle, the next
-    # install must not take a file that was cut off for a good one. (The first rm: what such a copy has left)
-    rm -f /mnt/mailserver/clamav/*.new
-    if ! signatures /mnt/mailserver/clamav; then
-      if ! signatures /var/lib/clamav; then get_signatures; fi
-      for name in $(cd /var/lib/clamav; ls *.c[lv]d); do
-        cp /var/lib/clamav/$name /mnt/mailserver/clamav/$name.new
-      done
-      rm -f /mnt/mailserver/clamav/{main,daily,bytecode}.c[lv]d
-      for name in $(cd /var/lib/clamav; ls *.c[lv]d); do
-        mv /mnt/mailserver/clamav/$name.new /mnt/mailserver/clamav/$name
-      done
-    fi
-    # (from now on they are used and updated on the EFS only)
-    rm -f /var/lib/clamav/*.c[lv]d
-    chown -R clamupdate:clamupdate /mnt/mailserver/clamav
-    sed -i 's|^#\?DatabaseDirectory .*|DatabaseDirectory /mnt/mailserver/clamav|' /etc/freshclam.conf
-    sed -i 's|^#\?DatabaseDirectory .*|DatabaseDirectory /mnt/mailserver/clamav|; s|^#\?TCPSocket .*|TCPSocket 3310|;
-      s|^#\?TCPAddr .*|TCPAddr 127.0.0.1|' /etc/clamd.d/scan.conf
-    rspamd_conf antivirus.conf "clamav {" '  type = "clamav";' '  servers = "127.0.0.1:3310";' \
-      "  scan_mime_parts = true;" '  symbol = "CLAM_VIRUS";' '  action = "reject";' \
-      "  message = '\${SCANNER}: virus found: \"\${VIRUS}\"';" "  timeout = 20.0;" "  max_size = 26214400;" "}"
-    efs_unit clamd@scan
-    efs_unit clamav-freshclam
-    # clamd needs some time to load its database. It counts as started once it answers (up to 2 minutes; the "-"
-    # means a slow load doesn't fail or stop it: after 2 minutes it counts as started anyway and goes on loading),
-    # so Rspamd, and Postfix after it, don't take mail it can't scan yet. Rspamd connects for every message, so it
-    # uses clamd as soon as it answers, also after a slow start or a restart. A crash restarts it, at most 5 times
-    # in 10 minutes (then it stays down and mail goes on without the virus scan).
-    printf '%s\n' '[Unit]' 'StartLimitIntervalSec=600' 'StartLimitBurst=5' '[Service]' \
-      'ExecStartPost=-/usr/bin/clamdscan --config-file=/etc/clamd.d/scan.conf --ping=120:1' 'TimeoutStartSec=420' \
-      'Restart=on-failure' 'RestartSec=30' > /etc/systemd/system/clamd@scan.service.d/ready.conf
-    systemctl daemon-reload
-    rspamd_after="$rspamd_after clamd@scan.service"
-    at_boot clamd@scan clamav-freshclam
-  fi
-  #
-  # Spamhaus through DQS with the stack's key (Spamhaus refuses queries from AWS without one)
-  rm -f /etc/rspamd/local.d/rbl.conf /etc/rspamd/local.d/rbl_group.conf
-  if [ -n "${DQS_KEY:+set}" ]; then
-    for f in rbl rbl_group; do
-      put spamhaus-dqs-$f.conf /etc/rspamd/local.d/$f.conf
-    done
-    secret_step write the Spamhaus DQS key into the Rspamd config
-    dqs_key=$(printf '%s' "$DQS_KEY" | sed 's/[&|\\]/\\&/g')
-    sed -i "s|your_DQS_key|$dqs_key|g" /etc/rspamd/local.d/rbl.conf /etc/rspamd/local.d/rbl_group.conf
-    set -x
-    # the key: readable by Rspamd only
-    chown root:_rspamd /etc/rspamd/local.d/rbl.conf /etc/rspamd/local.d/rbl_group.conf
-    chmod 640 /etc/rspamd/local.d/rbl.conf /etc/rspamd/local.d/rbl_group.conf
-  fi
-  #
   # Rspamd's own data on EFS: the settings changed in its web interface, its statistics and graphs, and the
   # whitelist of partner domains the admin keeps there (the owner is set at every install, as valkey's)
   install -d -m 755 /mnt/mailserver/rspamd
@@ -1848,15 +1964,7 @@ EOF
     /mnt/mailserver/automation/forwarding-list --clear
   fi
   chown -R _rspamd:_rspamd /mnt/mailserver/rspamd
-  rspamd_conf whitelist.conf "rules {" "  FLASHLIGHT_WHITELIST_SPF {" "    valid_spf = true;" \
-    '    domains = ["/mnt/mailserver/rspamd/whitelist-domains.map"];' "    score = -6.0;" \
-    '    description = "Sender domain on the whitelist, confirmed by SPF";' "  }" "  FLASHLIGHT_WHITELIST_DKIM {" \
-    "    valid_dkim = true;" '    domains = ["/mnt/mailserver/rspamd/whitelist-domains.map"];' "    score = -6.0;" \
-    '    description = "Sender domain on the whitelist, confirmed by DKIM";' "  }" "}"
-  #
-  # The web interface: https://<admin domain>/rspamd/, behind the admin site's password and Rspamd's own (in the
-  # secrets file and /root/credentials). Apache passes the browser's address on (its own copy: a browser can't
-  # forge it), so Rspamd asks for the password; only requests from the server itself (Dovecot's learning) don't.
+  # The password of the web interface, https://<admin domain>/rspamd/: in the secrets file and /root/credentials
   secret_step set the password of the Rspamd web interface
   if ! rspamd_password=$(/usr/local/sbin/secrets get rspamd_password 2> /dev/null); then
     rspamd_password=$(pwgen 16 1)
@@ -1870,104 +1978,6 @@ EOF
   set -x
   chown root:_rspamd /etc/rspamd/local.d/worker-controller.inc
   chmod 640 /etc/rspamd/local.d/worker-controller.inc
-  cat > /etc/httpd/flashlight-rspamd.conf <<'EOF'
-# Flashlight: the Rspamd web interface in the admin site (included by sites.conf). DON'T EDIT: rewritten at every
-# install from the Flashlight release.
-<Location "/rspamd/">
-    AuthType Basic
-    AuthName "Restricted Content"
-    AuthUserFile /var/www/admin/.htpasswd
-    Require valid-user
-    # the browser's own address headers are dropped; Apache adds the real one
-    RequestHeader unset X-Forwarded-For
-    RequestHeader unset X-Real-IP
-    ProxyPass "http://127.0.0.1:11334/"
-    ProxyPassReverse "http://127.0.0.1:11334/"
-</Location>
-EOF
-  #
-  # Learning from the users: moving a message into a spam folder teaches Rspamd it is spam, moving it out of one
-  # (not to a trash folder) that it isn't, from any mail program (Dovecot's imapsieve; dovecot.conf includes the
-  # file below). The folders go by name, also the names other programs use (Outlook: Junk Email, Deleted Items).
-  cat > /etc/dovecot/flashlight-antispam.conf <<'EOF'
-# Flashlight: learning of the spam filter (included by dovecot.conf). DON'T EDIT: rewritten at every install.
-plugin {
-  # (dovecot.conf sets the programs' extensions and folder)
-  sieve_plugins = sieve_imapsieve sieve_extprograms
-  # into a spam folder (Junk, or the name another mail program uses: Spam, Junk E-mail, Outlook's Junk Email): spam
-  imapsieve_mailbox1_name = Junk
-  imapsieve_mailbox1_causes = COPY APPEND
-  imapsieve_mailbox1_before = file:/etc/dovecot/sieve/learn-spam.sieve
-  imapsieve_mailbox2_name = Spam
-  imapsieve_mailbox2_causes = COPY APPEND
-  imapsieve_mailbox2_before = file:/etc/dovecot/sieve/learn-spam.sieve
-  imapsieve_mailbox3_name = Junk E-mail
-  imapsieve_mailbox3_causes = COPY APPEND
-  imapsieve_mailbox3_before = file:/etc/dovecot/sieve/learn-spam.sieve
-  imapsieve_mailbox4_name = Junk Email
-  imapsieve_mailbox4_causes = COPY APPEND
-  imapsieve_mailbox4_before = file:/etc/dovecot/sieve/learn-spam.sieve
-  # out of a spam folder: not spam (the script skips the trash and spam folders)
-  imapsieve_mailbox5_name = *
-  imapsieve_mailbox5_from = Junk
-  imapsieve_mailbox5_causes = COPY
-  imapsieve_mailbox5_before = file:/etc/dovecot/sieve/learn-ham.sieve
-  imapsieve_mailbox6_name = *
-  imapsieve_mailbox6_from = Spam
-  imapsieve_mailbox6_causes = COPY
-  imapsieve_mailbox6_before = file:/etc/dovecot/sieve/learn-ham.sieve
-  imapsieve_mailbox7_name = *
-  imapsieve_mailbox7_from = Junk E-mail
-  imapsieve_mailbox7_causes = COPY
-  imapsieve_mailbox7_before = file:/etc/dovecot/sieve/learn-ham.sieve
-  imapsieve_mailbox8_name = *
-  imapsieve_mailbox8_from = Junk Email
-  imapsieve_mailbox8_causes = COPY
-  imapsieve_mailbox8_before = file:/etc/dovecot/sieve/learn-ham.sieve
-  # 9-20: reserved for Flashlight's future rules. Dovecot reads the rules in order and stops at the first missing
-  # number, so these hold the place: each matches no folder (a name of its own: Dovecot warns about duplicates) and
-  # runs nothing. The admin's own rules start at 21.
-  imapsieve_mailbox9_name = Flashlight reserved 9
-  imapsieve_mailbox10_name = Flashlight reserved 10
-  imapsieve_mailbox11_name = Flashlight reserved 11
-  imapsieve_mailbox12_name = Flashlight reserved 12
-  imapsieve_mailbox13_name = Flashlight reserved 13
-  imapsieve_mailbox14_name = Flashlight reserved 14
-  imapsieve_mailbox15_name = Flashlight reserved 15
-  imapsieve_mailbox16_name = Flashlight reserved 16
-  imapsieve_mailbox17_name = Flashlight reserved 17
-  imapsieve_mailbox18_name = Flashlight reserved 18
-  imapsieve_mailbox19_name = Flashlight reserved 19
-  imapsieve_mailbox20_name = Flashlight reserved 20
-  # moving out of a spam folder into one of these doesn't teach "not spam" (learn-ham.sieve). The admin's own
-  # names, folders in another language for example, go to custom_no_ham in custom.conf (INSTALL.md)
-  sieve_env_flashlight_no_ham = Trash|Deleted Messages|Deleted Items|Junk|Spam|Junk E-mail|Junk Email
-}
-EOF
-  mkdir -p /etc/dovecot/sieve/bin
-  cat > /etc/dovecot/sieve/learn-spam.sieve <<'EOF'
-require ["vnd.dovecot.pipe", "copy", "imapsieve"];
-pipe :copy "rspamd-learn" ["spam"];
-EOF
-  cat > /etc/dovecot/sieve/learn-ham.sieve <<'EOF'
-require ["vnd.dovecot.pipe", "copy", "imapsieve", "environment", "vnd.dovecot.environment", "variables"];
-if environment :matches "imap.mailbox" "*" { set "mailbox" "${1}"; }
-if environment :matches "vnd.dovecot.config.flashlight_no_ham" "*" { set "ours" "${1}"; }
-if environment :matches "vnd.dovecot.config.custom_no_ham" "*" { set "yours" "${1}"; }
-if string :contains "|${ours}|${yours}|" "|${mailbox}|" { stop; }
-pipe :copy "rspamd-learn" ["ham"];
-EOF
-  printf '%s\n' '#!/bin/sh' '# Flashlight: passes a message moved into or out of Junk to Rspamd ($1: spam or ham)' \
-    'exec /usr/bin/rspamc -h 127.0.0.1:11334 "learn_$1"' > /etc/dovecot/sieve/bin/rspamd-learn
-  chmod 755 /etc/dovecot/sieve/bin/rspamd-learn
-  # compiled now, with just the plugins the scripts need (Dovecot can't write next to them)
-  printf '%s\n' 'plugin {' '  sieve_plugins = sieve_imapsieve sieve_extprograms' \
-    '  sieve_global_extensions = +vnd.dovecot.pipe +vnd.dovecot.environment' '}' > /root/sievec.conf
-  for script in learn-spam learn-ham; do
-    sievec -c /root/sievec.conf /etc/dovecot/sieve/$script.sieve
-  done
-  rm /root/sievec.conf
-  #
   # The admin's own settings, on EFS
   mkdir -p /mnt/mailserver/etc/rspamd/override.d
   custom_file /mnt/mailserver/etc/rspamd/override.d/README \
@@ -1979,34 +1989,31 @@ EOF
   rm -rf /etc/rspamd/override.d
   ln -s /mnt/mailserver/etc/rspamd/override.d /etc/rspamd/override.d
   rspamadm configtest
-  efs_unit valkey
-  efs_unit rspamd
-  restart_unit valkey
-  # the package restarts Rspamd always, but after 100 ms, so 5 quick failures stopped it for good
-  restart_unit rspamd always
-  # Unbound and Rspamd need the network up (Rspamd loads its lists from the internet when it starts); Rspamd also
-  # uses Valkey and Unbound. Its workers listen on 127.0.0.1 ("localhost" gave each socket twice here).
-  start_after unbound network-online.target
-  # IPv4 only: IPv6 is off, and Unbound would try it (a warning at every start, wasted queries to IPv6 servers)
-  printf '%s\n' 'server:' '    do-ip6: no' > /etc/unbound/conf.d/flashlight.conf
-  # Warm-up: with an empty cache, many queries at once (Rspamd when the mail queued during a replacement arrives)
-  # race to build the DNSSEC chain of trust, and a share of them fail (SERVFAIL, "validation failure ... no DS").
-  # The keys (DNSKEY) of the root and of net, com and org, where most blocklists live, are fetched one at a time
-  # first: they check the answers of those zones, also the proofs that a zone under them is unsigned. Unbound
-  # counts as started after that (well under a second), and Rspamd starts after Unbound. "-": without the
-  # internet Unbound still starts.
-  printf '%s\n' '[Service]' \
-    "ExecStartPost=-/bin/sh -c 'for q in . net. com. org.; do dig +time=3 +tries=2 @127.0.0.1 \$\$q DNSKEY > /dev/null; done'" \
-    > /etc/systemd/system/unbound.service.d/warmup.conf
-  start_after rspamd valkey.service unbound.service network-online.target$rspamd_after
-  # Rspamd counts as started once its controller answers (up to a minute, never a failure: see clamd above), and
-  # Postfix starts after it (see Postfix), so no mail comes in before it is checked ("$$": systemd's own "$")
-  printf '%s\n' '[Service]' \
-    "ExecStartPost=-/bin/sh -c 'for i in \$\$(seq 60); do curl -sf http://127.0.0.1:11334/ping > /dev/null && exit 0; sleep 1; done; exit 1'" \
-    > /etc/systemd/system/rspamd.service.d/ready.conf
-  systemctl daemon-reload
-  unit_env rspamd "RSPAMD_LOCAL_ADDR=127.0.0.1"
-  at_boot unbound valkey rspamd
+fi
+# The virus scanner's signatures (stack parameter Antivirus)
+if [ "$ANTISPAM" = 'ENABLED' ] && [ "$ANTIVIRUS" = 'ENABLED' ]; then
+  # (the owner is set at every install, as valkey's)
+  install -d -m 755 /mnt/mailserver/clamav
+  # clamd needs the signatures at its start. If the EFS has none, those downloaded in the preparation go there. (Not
+  # even those: the EFS had them then, and a server without the scanner has deleted them meanwhile, at its READY)
+  # They are copied as *.new and get their names when all are there: if this server goes in the middle, the next
+  # install must not take a file that was cut off for a good one. (The first rm: what such a copy has left)
+  rm -f /mnt/mailserver/clamav/*.new
+  if ! signatures /mnt/mailserver/clamav; then
+    if ! signatures /var/lib/clamav; then get_signatures; fi
+    for name in $(cd /var/lib/clamav; ls *.c[lv]d); do
+      cp /var/lib/clamav/$name /mnt/mailserver/clamav/$name.new
+    done
+    rm -f /mnt/mailserver/clamav/{main,daily,bytecode}.c[lv]d
+    for name in $(cd /var/lib/clamav; ls *.c[lv]d); do
+      mv /mnt/mailserver/clamav/$name.new /mnt/mailserver/clamav/$name
+    done
+  fi
+  # (from now on they are used and updated on the EFS only)
+  rm -f /var/lib/clamav/*.c[lv]d
+  chown -R clamupdate:clamupdate /mnt/mailserver/clamav
+  # (not earlier: until here a download goes to the instance's disk)
+  sed -i 's|^#\?DatabaseDirectory .*|DatabaseDirectory /mnt/mailserver/clamav|' /etc/freshclam.conf
 fi
 #
 # fail2ban (stack parameter Fail2ban): bans IP addresses after repeated failed logins (nftables).
