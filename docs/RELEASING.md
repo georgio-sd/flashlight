@@ -354,7 +354,7 @@ The release fixes what was done on `develop` and builds the bridge from the prev
     is tested on the instance with `MIGRATIONS_DIR`, `RELEASES` and `THIS_RELEASE`, which `upgrade-data` reads
     instead of its built-in values. When the rollback code (`upgrade-data rollback`, `install-finish`) changed,
     also make an upgrade fail after the data were upgraded (a failing command added to `base.sh` in the stand's
-    config bucket, then a missing service after the reboot, one right after the other): `data back at` in the event
+    config bucket, then a missing service at the end, one right after the other): `data back at` in the event
     log, `versions` as before, the old instance resumes by itself on a stack update without maintenance mode, and
     its services work (each takes its own folder on EFS). Two failures in a row matter: what the first one leaves
     behind (a MariaDB user, for one) goes into the second one's backup. How long bringing the data back took is in
@@ -363,8 +363,13 @@ The release fixes what was done on `develop` and builds the bridge from the prev
     version of them, the previous release's. So test the coming back with a second update, from a server that already
     runs the new release. Look also at what only AWS can show:
     - an install that hangs after the data were upgraded (a long `sleep` at the end of `base.sh` in the stand's config
-      bucket): it is stopped after 30 minutes, the data go back, FAILURE reaches the stack, and CloudFormation hasn't
-      given up before that;
+      bucket): it is stopped after 29 minutes less those of the first part, the data go back, FAILURE reaches the stack,
+      and CloudFormation hasn't given up before that;
+    - the finished server restarted, once with `systemctl reboot` and once by force (`echo b > /proc/sysrq-trigger`): all of
+      it comes up by itself, without a second `READY`. An install doesn't show that any more, as it restarts the server
+      before the services are there;
+    - the new server restarted by force in the first part of its install, after the takeover, and while `user-script.sh` runs
+      (a line in the bucket's files): the first two are reported as failed installs at that boot, the last one goes on;
     - an update with `install-start` missing in the stand's config bucket, as if stage 1 had been forgotten, and one with
       `install-finish` missing: the email comes with the reason, the stack fails at once (UserData's own FAILURE), and the
       server in service hasn't noticed anything;
@@ -375,15 +380,23 @@ The release fixes what was done on `develop` and builds the bridge from the prev
       update that is replaced): READY, with the `WARN` line about the template;
     - the system log of each new instance (EC2 console): it shows how far the install got, and no password or key. And
       `grep permissive=0 /var/log/audit/audit.log` finds no refusals of SELinux from before `install-start` turned it off
-      (the journal of the first boot is gone after the reboot);
+      (the journal of the first boot is gone after the restart);
     - an update during which `user-script.sh` of the new instance sleeps for some minutes, and the old instance is
       terminated by hand meanwhile: its group's new instance takes the EFS, the install guard of the first one stops the
-      script and MariaDB, that instance isn't rebooted, and the stack gets its FAILURE;
+      script and MariaDB, that instance's services aren't started, and the stack gets its FAILURE;
     - a replacement whose `base.sh` fails after MariaDB has started: with another instance's flag on the EFS during the
       5-minute pause, the guard stops MariaDB and no new instance is asked for;
     - a change of settings on a server in service, with the ports 587 and 993 asked from outside every second (the
       greeting counts, not the open port): how long mail was down. INSTALL.md, UPGRADING.md and ARCHITECTURE.md say
-      one and a half to two minutes;
+      @@MIN@@;
+    - a planned replacement (`replace-instance --planned`): the same time without mail, and the group has one instance
+      again. Then one that fails in the first part of the install, one that fails after the takeover, one whose new
+      instance is terminated without a word at both moments, one in which the old server restarts or loses the EFS for 6
+      minutes, and one during which a stack update begins: each time one working server is left, nobody has to do anything,
+      and there is one email at most;
+    - real Spot interruptions (AWS Fault Injection Service, `aws:ec2:send-spot-instance-interruptions`): of the new server
+      in both parts of its install, in a stack update and in a planned replacement, and of the old one during a planned
+      replacement;
     - during that change, once the new server has written its flag and before the old one's `STOP` line: the lock of the
       old MariaDB on `mysql/aria_log_control` is seen from the new server (`base.sh`, `databases_free`);
     - Route 53 refusing (a policy with a `Deny` on `route53:*` put on the stand's instance role for the time of the check) and
@@ -417,12 +430,10 @@ The release fixes what was done on `develop` and builds the bridge from the prev
       is back on the new one at `READY`;
     - an update while `double-inst-prot` is stopped on the old server: the new one gives up after 3 minutes, and mail on the
       old one goes on all the time, with the address;
-    - a new server that can't reach the EFS after its reboot (port 2049 closed in the security group just before):
-      - in a change of settings: after 10 minutes the update fails, and the old server is back;
-      - in an update from the previous release: the update fails too, but the old server can't come back, as the data belong to
-        the new release. Its email says so, and the same update run again, with the port open, works on the whole data;
-      - in a replacement: there is an email, the `FAILED` line in the system log, and `READY` by itself once the port is open
-        again.
+    - a new server that can't reach the EFS after the restart in its install (port 2049 closed on it, from that boot on):
+      - in a stack update: after 5 minutes the update fails, and mail was never down;
+      - in a replacement without a previous server: there is an email, the `FAILED` line in the system log, and the install
+        goes on by itself once the port is open again.
 13. **Publish the files.** Make sure `vX.Y/packages/` holds exactly the release's packages: the ones it updates
     (steps 6 to 8) replaced, the old ones removed. Upload `s3bucket/` to
     `s3://flashlight-mail-server/vX.Y/` once more, keeping the layout, so the folder matches the release, and check

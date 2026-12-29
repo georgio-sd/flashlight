@@ -26,9 +26,19 @@ folder is frozen.
 
 ### Changed
 
-- Less time without mail when settings change or the server is replaced: the calendar's programs on the mail storage, about
-  1800 files, are no longer deleted and unpacked again every time. The new server compares them with the release and writes
-  only what differs. It also prepares most of its settings while the previous server still works.
+- Less time without mail when settings change: @@MIN@@ instead of one and a half to two minutes. The new server prepares its
+  settings and restarts while the previous one still works, and the calendar's programs on the mail storage, about 1800
+  files, are no longer deleted and unpacked again every time, only what differs is written.
+- The scheduled rebuild and the move to a cheaper Spot pool install the new server first: mail is down for @@MIN@@ instead of
+  6 to 10. If the new server fails, the old one goes on, and with AlertEmail you get an email. By hand:
+  `replace-instance --planned "reason"`. For this the server may ask its own Auto Scaling group for a second instance
+  (`autoscaling:SetDesiredCapacity`).
+- `user-script.sh`: the server isn't restarted after it any more. What it enables starts with the other services.
+
+### Fixed
+
+- When AWS took a new Spot instance back in the middle of a stack update, the update failed. Now the next instance goes on
+  with it.
 
 ## [1.6] - 2026-12-28
 
