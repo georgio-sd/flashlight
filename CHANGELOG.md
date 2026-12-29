@@ -4,10 +4,7 @@
 All notable changes of Flashlight Mail Server. Each release has a tag (`v1.0`, ...) and a page under GitHub
 Releases with its templates. How to move a server to a newer release: [docs/UPGRADING.md](docs/UPGRADING.md).
 
-## [Unreleased]
-
-Changes for the next release (1.6). Its installer files are in the public bucket folder `v1.6/`; the `v1.5/`
-folder is frozen.
+## [1.6] - 2026-12-28
 
 The server gets over trouble with the mail storage (EFS) by itself: it connects again at once after a short break, restarts
 after a long one, and keeps trying when the storage can't be reached at its start. A database that hangs no longer holds up
