@@ -1078,6 +1078,46 @@ if [ "$ANTISPAM" = 'ENABLED' ]; then
   at_boot unbound valkey rspamd
 fi
 #
+# fail2ban (stack parameter Fail2ban): bans IP addresses after repeated failed logins (nftables).
+# Our jails (jail.local) come from the release at every install; the admin's own settings live on EFS in custom.local,
+# which fail2ban reads after ours (so they win) and upgrades never touch.
+if [ "$FAIL2BAN" = 'ENABLED' ]; then
+  put jail.local /etc/fail2ban/jail.local
+  # the filter of the calendar's jail (dav-auth): the CalDAV server's own log of failed sign-ins
+  put flashlight-dav.conf /etc/fail2ban/filter.d/flashlight-dav.conf
+  efs_unit fail2ban
+  # it reads the logs of these services and stops if a log file is missing: Apache's error_log appears only when
+  # Apache first starts (on the first boot of an instance)
+  start_after fail2ban httpd.service postfix.service dovecot.service
+  at_boot fail2ban
+fi
+#
+# cron: its jobs are on EFS (the crontab comes after the takeover). The local files (hourly runner, anacron daily/weekly jobs)
+# don't send mail
+efs_unit crond
+sed -i 's/^MAILTO=.*/MAILTO=""/' /etc/cron.d/0hourly /etc/anacrontab
+# (a variable that the renewal unit of certbot uses, but its /etc/sysconfig/certbot doesn't set; reported at every run)
+unit_env certbot-renew "RENEW_HOOK="
+#
+# Flashlight's own services. double-inst-prot stops this server's services when another one takes the EFS over
+put double-inst-prot.service /etc/systemd/system
+put services-shutdown /usr/bin
+chmod 700 /usr/bin/services-shutdown
+at_boot double-inst-prot
+#
+# After a long break of the connection to the EFS the server restarts by itself (efs-recover). install-finish enables the
+# service after a good install, for the time from the reboot on. It acts only with "restart" in the file; with "watch" it
+# only writes to the event log what it would do
+put efs-recover.service /etc/systemd/system
+put efs-recover /usr/local/sbin/
+chmod 755 /usr/local/sbin/efs-recover
+echo restart > /usr/local/etc/efs-recover-mode
+# Only on Spot: the watcher of AWS's interruption notice (its script is on EFS)
+if [ "$INSTANCE_LIFECYCLE" = 'Spot' ]; then
+  put autoshutdown.service /etc/systemd/system
+  at_boot autoshutdown
+fi
+#
 # ---------------------------------------------------------------------------------------------------------------------
 # Taking the EFS over
 #
@@ -1443,7 +1483,7 @@ for domain in ${DOMAIN_NAMES//,/ }; do
   fi
 done
 #
-# Getting SSL certificates (certbot) and preparing crontab
+# The SSL certificates (certbot), on EFS
 # Renewal runs from certbot-renew.timer (EPEL package, twice a day); the hooks below apply to it.
 # Domain validation is DNS-01 through Route 53: certbot adds a temporary _acme-challenge TXT record to the
 # domain's zone, waits until Route 53 has it on all its servers, and removes it after the check. No web server
@@ -1456,21 +1496,11 @@ if [ ! -f $flag ]; then
   certbot certonly --dns-route53 $certbot_test --key-type rsa -d $MAIL_DOMAIN,$ADMIN_DOMAIN -m $ADMIN_EMAIL \
     --agree-tos --non-interactive
   mv /etc/letsencrypt /mnt/mailserver/etc
-  # no cron mail: jobs write their own logs to /mnt/mailserver/log (our jobs are added below, at every install)
-  sed -i 's/^MAILTO=.*/MAILTO=""/' /etc/crontab
-  mv /etc/crontab /mnt/mailserver/etc
 fi
-rm -f /etc/crontab
-efs_unit crond
-ln -s /mnt/mailserver/etc/crontab /etc/crontab
-# the local cron files (hourly runner, anacron daily/weekly jobs) don't send mail either
-sed -i 's/^MAILTO=.*/MAILTO=""/' /etc/cron.d/0hourly /etc/anacrontab
 rm -rf /etc/letsencrypt
 ln -s /mnt/mailserver/etc/letsencrypt /etc/letsencrypt
 # only when a new certificate was actually issued: services reload it, connections stay up (written at every install)
 printf '#!/bin/bash\nsystemctl try-reload-or-restart postfix dovecot httpd\n' > /etc/letsencrypt/renewal-hooks/deploy/srv-reload
-# (a variable the package's renewal unit uses, but its /etc/sysconfig/certbot doesn't set; reported at every run)
-unit_env certbot-renew "RENEW_HOOK="
 chmod 744 /etc/letsencrypt/renewal-hooks/deploy/srv-reload
 # CertificateMode can be switched from staging to production with a stack update: the next instance replaces
 # the test certificate on EFS with a trusted one (same names and key type; renewals then use production too).
@@ -1498,14 +1528,19 @@ if [ "$INSTANCE_LIFECYCLE" = 'Spot' ]; then
     put $tool /mnt/mailserver/automation/
     chmod 700 /mnt/mailserver/automation/$tool
   done
-  put autoshutdown.service /etc/systemd/system
-  at_boot autoshutdown
 fi
 #
-# Our cron jobs: one block between markers, rewritten at every install, so a new release or a stack update
-# changes them. Lines outside the block are the admin's and stay as they are.
+# The crontab is on EFS. It has our cron jobs, one block between markers, rewritten at every install, so a new release or a
+# stack update changes them. Lines outside the block are the admin's and stay as they are.
 # (The block also stays on the instance: if a stack update with other parameters fails, services-shutdown puts it back)
 crontab=/mnt/mailserver/etc/crontab
+if [ ! -f $flag ]; then
+  # no cron mail: jobs write their own logs to /mnt/mailserver/log
+  sed -i 's/^MAILTO=.*/MAILTO=""/' /etc/crontab
+  mv /etc/crontab $crontab
+fi
+rm -f /etc/crontab
+ln -s $crontab /etc/crontab
 {
   echo '# Flashlight begin: our jobs, rewritten at every install (add your own jobs outside this block)'
   echo 'MAILTO=""'
@@ -1531,20 +1566,6 @@ crontab=/mnt/mailserver/etc/crontab
   cat /usr/local/etc/flashlight-crontab
 } > $crontab.new
 mv $crontab.new $crontab
-#
-# Double instance service protection
-put double-inst-prot.service /etc/systemd/system
-put services-shutdown /usr/bin
-chmod 700 /usr/bin/services-shutdown
-at_boot double-inst-prot
-#
-# After a long break of the connection to the EFS the server restarts by itself (efs-recover). install-finish enables the
-# service after a good install, for the time from the reboot on. It acts only with "restart" in the file; with "watch" it
-# only writes to the event log what it would do
-put efs-recover.service /etc/systemd/system
-put efs-recover /usr/local/sbin/
-chmod 755 /usr/local/sbin/efs-recover
-echo restart > /usr/local/etc/efs-recover-mode
 #
 # Postfix: its lookups in the PostfixAdmin database, the admin's own settings, and the mail queue, which stays on EFS.
 # The lookups hold the database's password: root and the postfix group only
@@ -2016,13 +2037,8 @@ if [ "$ANTISPAM" = 'ENABLED' ] && [ "$ANTIVIRUS" = 'ENABLED' ]; then
   sed -i 's|^#\?DatabaseDirectory .*|DatabaseDirectory /mnt/mailserver/clamav|' /etc/freshclam.conf
 fi
 #
-# fail2ban (stack parameter Fail2ban): bans IP addresses after repeated failed logins (nftables).
-# Our jails (jail.local) come from the release at every install; the admin's own settings live on EFS in custom.local,
-# which fail2ban reads after ours (so they win) and upgrades never touch.
+# fail2ban: the admin's own settings, and what it needs on EFS
 if [ "$FAIL2BAN" = 'ENABLED' ]; then
-  put jail.local /etc/fail2ban/jail.local
-  # the filter of the calendar's jail (dav-auth): the CalDAV server's own log of failed sign-ins
-  put flashlight-dav.conf /etc/fail2ban/filter.d/flashlight-dav.conf
   # the admin's file starts as our commented examples (the office address, milder limits, slow guessing)
   if [ ! -f /mnt/mailserver/etc/fail2ban/custom.local ]; then
     mkdir -p /mnt/mailserver/etc/fail2ban
@@ -2033,11 +2049,6 @@ if [ "$FAIL2BAN" = 'ENABLED' ]; then
   printf 'To unban an IP address banned by fail2ban:\n   fail2ban-client unban <IP>\n' > /mnt/mailserver/root/unbanip
   # the webmail jail needs its log file to exist before Roundcube's first error
   [ -f /var/www/webmail/logs/errors.log ] || install -o webmail -g webmail -m 640 /dev/null /var/www/webmail/logs/errors.log
-  efs_unit fail2ban
-  # it reads the logs of these services and stops if a log file is missing: Apache's error_log appears only when
-  # Apache first starts (on the first boot of an instance)
-  start_after fail2ban httpd.service postfix.service dovecot.service
-  at_boot fail2ban
 fi
 #
 # The packages that work with the data on EFS and whose version isn't fixed by the data (information only, like
