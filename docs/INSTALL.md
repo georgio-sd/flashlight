@@ -698,8 +698,9 @@ the state of that morning; a new server shows it from its first night on.
 - **Infrequent Access minimum**: AWS counts every file in Infrequent Access as at least 128 KB. When mail nobody
   opened moves there (MailStorageLifecyclePolicy, 30 days by default), the storage grows by up to 128 KB per
   message in the statistics, at once: a mailbox of 5,000 small messages can count over 600 MB instead of 100 MB.
-  It still costs less than in Standard: Infrequent Access is about a twelfth of the Standard price per GB, small
-  file rounding included.
+  The bill still gets smaller, as a GB there costs about a twelfth of a GB in Standard: 100 GB of old mail with
+  messages of 33 KB on average count as about 410 GB, but cost about $12 a month instead of $34 (US West (Oregon)).
+  The larger the messages, the more you save; only messages up to 8 KB cost more there than in Standard.
 
 The first two stay the same as the mail grows, so their share shrinks: on a server with tens of GB of mail they
 are a few percent.
