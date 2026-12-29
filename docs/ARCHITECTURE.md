@@ -119,7 +119,15 @@ associations, SNS subscriptions), short-lived Spot requests, and the network obj
      [What it checks](#what-it-checks));
    - quiets known harmless warnings, rebuilds the boot image, closes the instance metadata to everyone but root and
      limits webmail's network access (nftables), creates swap and raises the inotify limit for IMAP IDLE;
-   - with the antivirus, downloads the virus signatures if the EFS has none yet (it has just been switched on).
+   - with the antivirus, downloads the virus signatures if the EFS has none yet (it has just been switched on);
+   - writes the programs' settings from the release, as far as they lie on the instance's own disk: MariaDB, Postfix,
+     Dovecot, PHP, Apache, the stack's options (the spam filter: Rspamd with Valkey, Unbound and olefy; the antivirus;
+     fail2ban) and Flashlight's own services. The services that keep data on EFS start only after it is mounted, and again
+     by themselves 30 seconds after a crash. None of them is enabled yet: a restart of this server in the middle of its
+     install must not start a second MariaDB on the data of the server in service.
+
+     What needs the EFS waits for the takeover, even if it looks like a setting: the passwords, the admin's own settings
+     files, and whatever is made from them. The admin may still change them, and a first install has none yet.
 
    *Taking the EFS over.* From here on mail stands still until `READY`:
    - looks at the release of the data once more, and asks EC2 whether it may take the Elastic IP (a dry run, the address
@@ -131,10 +139,12 @@ associations, SNS subscriptions), short-lived Spot requests, and the network obj
      another release than the installer files (`FLASHLIGHT_TEMPLATE` in UserData; a new release changes it, so
      a stage 2 update to it always replaces the instance);
    - waits until the previous server has stopped its services (its `STOP` line). If it still runs without that line after 3
-     minutes, or is still shutting down after 10, the install ends here (see [Only one instance](#only-one-instance)).
+     minutes, or is still shutting down after 10, the install ends here (see [Only one instance](#only-one-instance));
+   - makes sure that no other MariaDB has the databases open and starts MariaDB;
+   - takes the Elastic IP. Whatever ends the install before this leaves the address with the previous server.
 
-   *The data and the settings.* Nothing is downloaded or installed any more. Three things still need an answer from
-   outside, each with a time limit. On data that exist the install goes on without the last two:
+   *The data, and the settings that need them.* Nothing is downloaded or installed any more. Three things still need an
+   answer from outside, each with a time limit. On data that exist the install goes on without the last two:
    - EC2: whether the previous server is gone (15 seconds each time, within the 3 minutes above), and the Elastic IP (3
      minutes, then the install ends);
    - Let's Encrypt: a trusted certificate in place of the test one when CertificateMode is switched to production (5
@@ -144,10 +154,6 @@ associations, SNS subscriptions), short-lived Spot requests, and the network obj
      with the command for later). A first install ends without them.
 
    The rest is done on the instance and the EFS:
-   - makes the services that keep data on EFS start only after it is mounted, and start again by themselves
-     30 seconds after a crash;
-   - makes sure that no other MariaDB has the databases open and starts MariaDB;
-   - takes the Elastic IP. Whatever ends the install before this leaves the address with the previous server;
    - if the data are from an older release, backs them up and upgrades them (see [UPGRADING](UPGRADING.md)); the upgrade
      stays open until READY. From its start the data are recorded as this release's, so an older instance doesn't take
      them back in the middle of it. An upgrade that another install left open (its instance was gone before READY: a Spot
@@ -158,14 +164,12 @@ associations, SNS subscriptions), short-lived Spot requests, and the network obj
      release's, with its own upgrade steps, a backup, and a restore on a failure;
    - on the first install only: creates the databases, the passwords, the certificates (a later install
      replaces a test certificate when CertificateMode is switched to production);
-   - rebuilds every configuration file from the release, then applies the admin's own settings files;
-   - sets up the stack's options: the spam filter (Rspamd with Valkey, Unbound and olefy), the antivirus,
-     fail2ban;
    - adds new domains of the stack to PostfixAdmin, creates DKIM keys and DNS records;
-   - writes Flashlight's block of cron jobs, starts the Spot watcher (on Spot) and the watch for another
-     instance taking over the EFS;
-   - records the versions of the packages that work with the data, and writes the list of its services for the
-     helper scripts.
+   - writes Flashlight's scripts and its block of cron jobs;
+   - rebuilds the web applications' settings from the release, puts the passwords into the programs' settings, and applies
+     the admin's own settings files;
+   - at the end enables all services, records the versions of the packages that work with the data, and writes the list of
+     its services for the helper scripts.
 4. **`user-script.sh`**, if the admin put one into the config bucket, runs next, but not after a failed `base.sh`. It is
    stopped after 10 minutes. Its failure is reported (`USER` line) but doesn't fail the install, and so is one that is
    there but can't be downloaded.
