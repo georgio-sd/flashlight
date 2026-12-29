@@ -581,7 +581,7 @@ Resources:
             # The stack. STACK_TIMEOUT: the minutes of the CreationPolicy of the group below, change the two together
             export STACK=${AWS::StackName}
             export AWS_REGION=${AWS::Region}
-            export STACK_TIMEOUT=100
+            export STACK_TIMEOUT=105
             export BUCKET_CONFIG=${bucketconfig}
             export MAIL_STORAGE=${MailStorage}
             export EIP_ID=${eipid}
@@ -663,7 +663,8 @@ Resources:
               exit 1
             }
             #
-            # The AWS CLI, then the course of the install (system/install-start) from the config bucket
+            # The AWS CLI, then the course of the install (system/install-start) from the config bucket. It restarts the server in
+            # the middle; the second part runs without this script, by a service (flashlight-install)
             cd /root
             say "Flashlight $FLASHLIGHT_TEMPLATE, stack $STACK: installing the AWS CLI, at most 5 minutes"
             timeout -k 1m 5m dnf install -y awscli2
@@ -675,7 +676,7 @@ Resources:
             bash /root/install-start
             rc=$?
             rm -f /root/install-start
-            # 0: a good install. 10: it failed, and install-finish has reported it
+            # 0: the first part is done. 10: it failed, and install-finish has reported it
             case $rc in 0 | 10) exit $rc ;; esac
             #
             # It stopped (3, its last line says why) or broke off. What it started may still run and goes first. Then install-finish
@@ -715,7 +716,7 @@ Resources:
     # together
     CreationPolicy:
       ResourceSignal:
-        Timeout: PT100M
+        Timeout: PT105M
     Properties:
       DesiredCapacity: 1
       MinSize: 1

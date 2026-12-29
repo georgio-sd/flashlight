@@ -2,10 +2,18 @@
 # Copyright 2020-2026 Samson (https://github.com/georgio-sd)
 # SPDX-License-Identifier: LicenseRef-PolyForm-Shield-1.0.0 (see LICENSE)
 #
+# The install of the server, in two parts with a restart between them (install-start):
+#   base.sh prepare    all that doesn't need the data: the system, the packages, the programs' settings. The server in service
+#                      works on meanwhile
+#   base.sh takeover   takes the EFS over from it, then the data and what is made from them. Mail stands still meanwhile, and
+#                      nothing is left that needs a restart: the new kernel and all settings of the system are there already
+#   base.sh            both, one after the other (a stage 2 template up to 1.4 runs it so, and restarts the server at the end)
+#
 # A systemd unit of its own for this script and all it starts, flashlight-base.scope: the install guard (below) stops it by
 # this name, which means nothing else once it has ended. systemd-run --scope only moves the process there, so the
 # environment, the time limit and the exit code are as without it.
-[ "$1" = in-scope ] || exec systemd-run --scope --quiet --collect --unit=flashlight-base "$0" in-scope
+[ "$1" = in-scope ] || exec systemd-run --scope --quiet --collect --unit=flashlight-base "$0" in-scope "$@"
+part=$2
 #
 # The stack's variables come from UserData. Without them some steps would act on empty values (an empty
 # domain list, for example, would delete every DKIM key), so stop before touching anything.
@@ -13,6 +21,9 @@ for var in EIP_ID EIP AWS_REGION STACK MAIL_STORAGE BUCKET_CONFIG TIMEZONE ADMIN
     DOMAIN_NAMES DOMAIN_ZONE_IDS ADMIN_DOMAIN MAIL_DOMAIN REBUILD_AFTER_DAYS ANTISPAM ATTACHMENT_POLICY ANTIVIRUS; do
   [ -n "${!var}" ] || { echo "base.sh: $var is not set, nothing done"; exit 1; }
 done
+#
+# The first install on this EFS has been finished (install-finish writes it)
+flag=/mnt/mailserver/flag
 #
 # EC2 instance metadata (IMDSv2: get a token, then ask with it)
 imds() {
@@ -92,6 +103,8 @@ stop_install() { echo "base.sh stopped itself: $1"; exit 1; }
 # A file that the script uses must be in this list (and in the stage 1 Files list). upgrade-data takes the migrations
 # and the applications' packages from the folder too (FLASHLIGHT_FILES). It is deleted at the end of the script.
 export FLASHLIGHT_FILES=/root/flashlight-files
+# (the calendar's programs as they are to be, put together from their packages: both parts use them)
+cal_files=$FLASHLIGHT_FILES/calendar
 efs_rpm=amazon-efs-utils-4.0.2-1.fl2.el10.x86_64.rpm
 rspamd_rpm=rspamd-4.3.5-1.el10.x86_64.rpm
 pfa_tar=postfixadmin-v4.0.7-php74.tar.gz
@@ -169,24 +182,48 @@ same_files() {
   echo "same_files: $to: $(wc -l < $todo-files) files written, $(wc -l < $todo-gone) things deleted"
 }
 #
+# rspamd_conf FILE LINE...: a file of our Rspamd settings (local.d is merged into Rspamd's defaults)
+rspamd_conf() {
+  local file=/etc/rspamd/local.d/$1
+  shift
+  printf '%s\n' "# Flashlight's Rspamd settings. DON'T EDIT: rewritten at every install from the Flashlight release." \
+    "# Your own settings go to /mnt/mailserver/etc/rspamd/override.d (see the README there)." "$@" > $file
+}
+#
+# signatures FOLDER: are the virus signatures there? get_signatures: downloads them onto the instance's disk
+signatures() { ls $1/main.c[lv]d $1/daily.c[lv]d > /dev/null 2>&1; }
+get_signatures() {
+  local try rc
+  for try in 1 2 3; do
+    rc=0
+    freshclam --quiet || rc=$?
+    # (1: they are up to date)
+    if [ $rc -le 1 ]; then return; fi
+    if [ $try -lt 3 ]; then sleep 30; fi
+  done
+  stop_install "the virus signatures can't be downloaded (freshclam, exit $rc)"
+}
+#
 # later EVENT TEXT: a line for the event log from the time before this instance has the EFS (see "Taking the EFS over"):
 # it is written with the BOOT line
 later() { printf '%s\t%s\n' "$1" "$2" >> /root/events-later; }
 #
 # ---------------------------------------------------------------------------------------------------------------------
+# The first part (not indented: it goes down to "Taking the EFS over")
+if [ "$part" != takeover ]; then
+#
 # The preparation. A server that is in service must not notice it: nothing of it is changed here, and nothing on the EFS.
 # Whatever comes from outside (packages, files of the config bucket) belongs in this part
 #
 # Setting up system settings
 timedatectl set-timezone $TIMEZONE
 hostnamectl set-hostname $MAIL_DOMAIN
-flag=/mnt/mailserver/flag
 systemctl stop crond
 #
 # root's shell doesn't ask at every rm, mv and cp (the image's aliases; an image without these files is fine too)
 sed -i 's/^alias/#alias/' /root/.*hrc || true
 #
-# Disabling IPv6 (the VPC has no IPv6; the kernel parameter takes effect after the final reboot)
+# Disabling IPv6 (the VPC has no IPv6; the kernel parameter takes effect after the restart)
 grubby --update-kernel ALL --args ipv6.disable=1
 sed -i "s/^udp6\(.*\)/#udp6\1/; s/^tcp6\(.*\)/#tcp6\1/" /etc/netconfig
 #
@@ -197,7 +234,7 @@ systemctl disable amazon-ssm-agent
 # every key login that the key files don't settle, as user ec2-instance-connect, which the metadata rule below
 # refuses (root only). Overriding its setting with "AuthorizedKeysCommand none" only traded that error for another
 # ("AuthorizedKeysCommand path is not absolute"). The server is entered with the stack's key pair; a removed package
-# doesn't come back with updates. The install reboots at the end, so sshd reads its config without it.
+# doesn't come back with updates. The restart follows, so sshd reads its config without it.
 dnf remove -y ec2-instance-connect
 #
 # Disabling nm-cloud-setup: it sets up extra private IPs and network interfaces from the instance metadata, and the
@@ -496,20 +533,7 @@ sysctl -p /etc/sysctl.d/90-flashlight-inotify.conf
 # The virus signatures (stack parameter Antivirus), if the EFS doesn't have them yet, as the scanner has just been switched
 # on: 100+ MB, onto the instance's disk for now. Not before the swap is there: checking them takes about 1 GB of memory.
 # clamd doesn't start without them, so if they can't be had, the install ends here. If the EFS has them, nothing is
-# downloaded: clamav-freshclam updates them after the reboot, and clamd takes the new ones by itself.
-# signatures FOLDER: are they there?
-signatures() { ls $1/main.c[lv]d $1/daily.c[lv]d > /dev/null 2>&1; }
-get_signatures() {
-  local try rc
-  for try in 1 2 3; do
-    rc=0
-    freshclam --quiet || rc=$?
-    # (1: they are up to date)
-    if [ $rc -le 1 ]; then return; fi
-    if [ $try -lt 3 ]; then sleep 30; fi
-  done
-  stop_install "the virus signatures can't be downloaded (freshclam, exit $rc)"
-}
+# downloaded: clamav-freshclam updates them once the services run, and clamd takes the new ones by itself.
 if [ "$ANTISPAM" = 'ENABLED' ] && [ "$ANTIVIRUS" = 'ENABLED' ] && ! signatures /mnt/mailserver/clamav; then get_signatures; fi
 #
 # ---------------------------------------------------------------------------------------------------------------------
@@ -780,7 +804,6 @@ at_boot httpd
 # book of the user's domain (domain_directory), and Flashlight's own CalDAV server (SabreDAV). They lie on the EFS with the
 # webmail, but come from the release and hold no user data. Here they are put together on the instance's disk, so that after
 # the takeover only what differs is written (same_files): unpacking all of it on the EFS took 38 seconds of every install
-cal_files=$FLASHLIGHT_FILES/calendar
 mkdir -p $cal_files/plugins/domain_directory $cal_files/plugins/client_address $cal_files/dav
 tar xzf $FLASHLIGHT_FILES/$cal_tar -C $cal_files/plugins --no-same-owner
 put domain_directory.php $cal_files/plugins/domain_directory/
@@ -815,13 +838,7 @@ if [ "$ANTISPAM" = 'ENABLED' ]; then
     "maxmemory-policy volatile-ttl" "# written to disk at most 5 minutes after a change, and when it stops" \
     "save 300 1 60 10000" >> /etc/valkey/valkey.conf
   #
-  # Our Rspamd settings (local.d is merged into Rspamd's defaults)
-  rspamd_conf() {
-    local file=/etc/rspamd/local.d/$1
-    shift
-    printf '%s\n' "# Flashlight's Rspamd settings. DON'T EDIT: rewritten at every install from the Flashlight release." \
-      "# Your own settings go to /mnt/mailserver/etc/rspamd/override.d (see the README there)." "$@" > $file
-  }
+  # Our Rspamd settings (rspamd_conf)
   # (task_timeout: the most one message's checks may take, so a slow answer, of a virus scanner on a big attachment
   # say, isn't cut off; a usual message takes milliseconds. The settings changed in the web interface, the
   # statistics and the graphs live on EFS, so they survive instance replacements.)
@@ -1062,7 +1079,7 @@ fi
 # Virus scanner (stack parameter Antivirus): ClamAV (EPEL) through Rspamd; a message with a virus is rejected.
 # It needs about 1 GB of memory, twice that for some seconds while it loads new signatures (a few times a day), so
 # the template allows it on medium instance types and larger. The signature database lives on EFS: a new instance
-# finds it there, instead of downloading 100+ MB again, and clamav-freshclam updates it after the reboot. clamd
+# finds it there, instead of downloading 100+ MB again, and clamav-freshclam updates it once it runs. clamd
 # reloads it by itself after an update (SelfCheck).
 if [ "$ANTISPAM" = 'ENABLED' ] && [ "$ANTIVIRUS" = 'ENABLED' ]; then
   sed -i 's|^#\?DatabaseDirectory .*|DatabaseDirectory /mnt/mailserver/clamav|; s|^#\?TCPSocket .*|TCPSocket 3310|;
@@ -1159,7 +1176,7 @@ chmod 700 /usr/bin/services-shutdown
 at_boot double-inst-prot
 #
 # After a long break of the connection to the EFS the server restarts by itself (efs-recover). install-finish enables the
-# service after a good install, for the time from the reboot on. It acts only with "restart" in the file; with "watch" it
+# service after a good install, together with the others. It acts only with "restart" in the file; with "watch" it
 # only writes to the event log what it would do
 put efs-recover.service /etc/systemd/system
 put efs-recover /usr/local/sbin/
@@ -1171,8 +1188,16 @@ if [ "$INSTANCE_LIFECYCLE" = 'Spot' ]; then
   at_boot autoshutdown
 fi
 #
+# None of what works on the data may start at the restart that follows: the server in service still has them. Some of it is
+# enabled by its package or by the image. All of it is enabled again at the end of the second part (at_boot)
+at_boot crond logrotate.timer certbot-renew.timer
+systemctl disable --now $boot_units
+echo "$boot_units" > $FLASHLIGHT_FILES/boot-units
+fi
+if [ "$part" = prepare ]; then exit 0; fi
+#
 # ---------------------------------------------------------------------------------------------------------------------
-# Taking the EFS over
+# Taking the EFS over: the second part
 #
 # Up to here the server in service hasn't noticed anything: the only traces on the EFS are lines in its event log. If a
 # package or a file couldn't be had, or a step hung, this install has ended and mail goes on. From the flag on mail stands
@@ -1181,6 +1206,7 @@ fi
 # the address), the certificate (a first install; CertificateMode changed from staging to production) and the DNS records.
 # On data that exist the install goes on without the last two.
 #
+boot_units=$(cat $FLASHLIGHT_FILES/boot-units)
 # The data again: minutes have passed, and another install may have taken them to a newer release
 /usr/local/sbin/upgrade-data check
 #
@@ -1219,7 +1245,7 @@ mkdir -p /mnt/mailserver/log
 # one's: an Auto Scaling replacement started during a stack update, for example. Two installs on one EFS break each
 # other (two MariaDB servers on one database), so what this one runs is stopped at once: base.sh or user-script.sh,
 # and the services that write to the EFS. install-finish then sees the lost flag and changes nothing more on EFS. The
-# guard has a unit of its own and lives until the reboot (then double-inst-prot watches), so also on an instance whose
+# guard has a unit of its own and lives until READY (double-inst-prot watches by then), so also on an instance whose
 # install failed: MariaDB may still run there when a stack update installs the next one.
 systemd-run --quiet --collect --unit=flashlight-guard /usr/local/sbin/install-finish guard $instid ||
   /usr/local/sbin/instance-log WARN "the install guard couldn't be started: if another instance takes the EFS over before this one is READY, this install won't stop"
@@ -1309,7 +1335,7 @@ while [ -n "$previous" ]; do
   if [ -n "$previous" ]; then sleep 3; fi
 done
 #
-# SHUTDOWN / REBOOT lines when the instance goes down (started now, so the install's own reboot is logged too)
+# SHUTDOWN / REBOOT lines when the instance goes down (from the takeover on: before it, this server isn't the mail server)
 put shutdown-log.service /etc/systemd/system
 systemctl daemon-reload
 systemctl enable --now shutdown-log
@@ -2123,7 +2149,9 @@ done
 printf '%s\n' "# Written by base.sh at the install: the services of this instance (they depend on the stack's parameters)" \
   "# services_running: must be up after the install (install-finish)" "services_running=\"$running\"" \
   "# services_efs: write to the EFS; stopped together when another instance takes over (services-shutdown) or" \
-  "# this one is replaced (replace-instance)" "services_efs=\"$efs\"" > /usr/local/etc/flashlight-services
+  "# this one is replaced (replace-instance)" "services_efs=\"$efs\"" \
+  "# services_boot: start at the boot, and at the end of the install (install-finish)" "services_boot=\"${boot_units# }\"" \
+  > /usr/local/etc/flashlight-services
 #
 # (the installer's files: every one is in its place)
 rm -rf $FLASHLIGHT_FILES
