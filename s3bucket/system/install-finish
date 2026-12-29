@@ -6,7 +6,8 @@
 # installing its helpers or mounting EFS.
 #
 #   install-finish efs                        from install-start, after the restart in the middle of an install: waits until
-#                                             the EFS is mounted. Exit code: 0 it is, 1 it isn't, and the failure is reported
+#                                             the EFS is mounted, and looks whether the takeover may begin. Exit code: 0 it
+#                                             may, 1 it may not, and that is reported
 #   install-finish result BASE_RC [USER_RC [REASON]]   from install-start, after base.sh and user-script.sh. BASE_RC:
 #                                             base.sh's exit code, or over-MINUTES (stopped by its limit). USER_RC: the same
 #                                             of user-script.sh, or no-download, or restarted (the server restarted while it
@@ -655,9 +656,14 @@ case "$task" in
     decide 1 ;;
   efs)
     wait_for_efs || decide 1
-    # The last moment before the takeover. If a stack operation has begun meanwhile, it installs a server of its own, and two
-    # new ones would take the EFS from each other: the one of a planned replacement goes. (kind=replace: it isn't the one
-    # that the operation installs)
+    # The last moment before the takeover: two reasons not to begin it, as the server in service would stop for nothing.
+    # AWS takes this Spot instance back within the next 2 minutes (failed says what follows)
+    if [ -n "$(imds spot/instance-action)" ]; then
+      failed "before the takeover"
+      decide 1
+    fi
+    # A stack operation has begun meanwhile. It installs a server of its own, and two new ones would take the EFS from each
+    # other: the one of a planned replacement goes. (kind=replace: it isn't the one that the operation installs)
     whose
     if [ $kind = replace ] && [[ "$status" == *_IN_PROGRESS && "$status" != *_CLEANUP_IN_PROGRESS ]] &&
        read_group && [ -n "$others" ]; then
