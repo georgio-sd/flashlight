@@ -561,6 +561,24 @@ printf '%s\n' '[Service]' 'ExecStop=-+/usr/local/sbin/mariadb-stop $MAINPID' 'Ti
 systemctl daemon-reload
 at_boot mariadb
 #
+# Postfix. The package's own files stay in /etc/postfix (dynamicmaps.cf, for one, registers the lmdb and mysql table types);
+# our main.cf and master.cf come from the release at every install. The admin's own main.cf settings are applied over ours
+# after the takeover (main.local.cf on EFS)
+put main.cf /etc/postfix
+put master.cf /etc/postfix
+# milters: the Rspamd spam check first (stack parameter Antispam), then the OpenDKIM signature
+milters="inet:127.0.0.1:8891"
+[ "$ANTISPAM" = 'ENABLED' ] && milters="inet:127.0.0.1:11332, $milters"
+sed -i "s/{MainDomain}/$(echo "$DOMAIN_NAMES" | cut -d',' -f 1)/; s/{MailDomain}/$MAIL_DOMAIN/; \
+  s/{SmtpdMilters}/$milters/" /etc/postfix/main.cf
+restart_unit postfix
+# its lookups go to the PostfixAdmin database; with the spam filter it also waits for Rspamd (and Rspamd for the
+# virus scanner), so mail isn't taken before it can be checked. Ordering only: if Rspamd fails, Postfix still starts
+postfix_after="mariadb.service"
+[ "$ANTISPAM" = 'ENABLED' ] && postfix_after="$postfix_after rspamd.service"
+start_after postfix $postfix_after
+at_boot postfix
+#
 # Dovecot. Our dovecot.conf comes from the release at every install (the package's own config isn't used); it includes the
 # admin's settings on EFS (custom.conf) at its end
 # (the package's folder goes, with its config: only our files are to be in there)
@@ -1121,18 +1139,8 @@ put efs-recover /usr/local/sbin/
 chmod 755 /usr/local/sbin/efs-recover
 echo restart > /usr/local/etc/efs-recover-mode
 #
-# Configuring postfix. The package's own files stay in /etc/postfix on the instance (dynamicmaps.cf, for one,
-# registers the lmdb and mysql table types); our main.cf, master.cf and database lookups come from the release at
-# every install. The admin's own main.cf settings live on EFS in main.local.cf and are applied over ours.
-# The mail queue and the DKIM keys stay on EFS.
-put main.cf /etc/postfix
-put master.cf /etc/postfix
-# milters: the Rspamd spam check first (stack parameter Antispam), then the OpenDKIM signature
-milters="inet:127.0.0.1:8891"
-[ "$ANTISPAM" = 'ENABLED' ] && milters="inet:127.0.0.1:11332, $milters"
-sed -i "s/{MainDomain}/$(echo "$DOMAIN_NAMES" | cut -d',' -f 1)/; s/{MailDomain}/$MAIL_DOMAIN/; \
-  s/{SmtpdMilters}/$milters/" /etc/postfix/main.cf
-# lookups in the PostfixAdmin database; the files hold its password: root and the postfix group only
+# Postfix: its lookups in the PostfixAdmin database, the admin's own settings, and the mail queue, which stays on EFS.
+# The lookups hold the database's password: root and the postfix group only
 # (the password is read in a separate assignment, so a missing secret stops the install)
 mkdir -p /etc/postfix/mysql
 for map in $postfix_maps; do
@@ -1178,13 +1186,6 @@ systemctl daemon-reload
 # (missing after an incomplete restore from a copy of the EFS, for example: Postfix makes the queue's other folders itself)
 mkdir -p /mnt/mailserver/spool/postfix/pid
 mount /mnt/mailserver/spool/postfix/pid
-restart_unit postfix
-# its lookups go to the PostfixAdmin database; with the spam filter it also waits for Rspamd (and Rspamd for the
-# virus scanner), so mail isn't taken before it can be checked. Ordering only: if Rspamd fails, Postfix still starts
-postfix_after="mariadb.service"
-[ "$ANTISPAM" = 'ENABLED' ] && postfix_after="$postfix_after rspamd.service"
-start_after postfix $postfix_after
-at_boot postfix
 #
 # Dovecot: its lookups in the PostfixAdmin database, and the admin's own settings
 put dovecot-mysql.conf /etc/dovecot
