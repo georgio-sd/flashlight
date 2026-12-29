@@ -78,8 +78,10 @@ tell() {
   return ${PIPESTATUS[0]}
 }
 
-# is_now WORD: how far the install is (onto the disk at once: the server may be gone the next moment)
+# is_now WORD: how far the install is. Onto the disk at once, as the server may restart by force the next moment, and all that
+# was written before it first: otherwise the word would say that a part is done whose last files are empty after that restart
 is_now() {
+  sync -f ${state%/*}
   echo "$1" > $state
   sync $state
 }

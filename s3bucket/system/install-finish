@@ -630,7 +630,8 @@ case "$task" in
       # efs-recover from now on: it mounts an EFS that isn't there at a boot, and gets the server out of a long break of the
       # connection, before READY too
       systemctl enable flashlight-ready efs-recover
-      # (if the server restarts between these lines, all of it starts at the boot)
+      # (if the server restarts between these lines, all of it starts at the boot. sync: also after a restart by force)
+      sync -f /etc
       systemctl disable flashlight-install 2> /dev/null
       # MariaDB runs since the takeover, and starts anew with the others. If the connection to the EFS broke for long in the
       # middle of the install, it may have lost the locks of its files: it looks alive then, but can't write, and nobody would
