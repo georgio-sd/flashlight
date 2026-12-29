@@ -733,7 +733,7 @@ Next: once the metadata answer again, run on the server: sudo /usr/local/sbin/in
       # one there is nothing to do, and that is known at once)
       if [ $kind = replace ] && ! efs_lost; then
         if alone; then
-          [ -z "$went" ] || event REPLACE "the planned replacement is done, the previous server is out of service (${went# })"
+          [ -z "$went" ] || event REPLACE "the planned replacement is done, this is the only server of the group now (sent away: ${went# })"
         else
           event WARN "the Auto Scaling group couldn't be made to have this instance only (${err//$'\n'/ }): the previous server (${others//$'\n'/, }) may go on running beside this one, idle"
           alert "a server that isn't needed any more may still run" \
