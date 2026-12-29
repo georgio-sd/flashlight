@@ -24,7 +24,8 @@
 #   install-finish replace                    asks for a new instance in place of this one (services-shutdown)
 #   install-finish others                     the other instances of this one's Auto Scaling group, or "coming" if the group
 #                                             is to have one more and it isn't there yet. Exit code 1: it can't be read
-#   install-finish alone                      the group is to have this instance only: the others go. Exit code 1: not done
+#   install-finish alone [TRIES]              the group is to have this instance only: the others go. 10 seconds a try, 30 of
+#                                             them. Exit code 1: not done
 #   install-finish leave                      this instance goes, and its group doesn't replace it
 #
 # Good install: the EFS flag is written, and all services start, the same and in the same order as at a boot. When the main
@@ -238,12 +239,12 @@ leave() {
 
 # alone: makes the group have this instance only, whatever is there now: a server that isn't needed any more, one that the
 # group has started in place of it, or one that hasn't come yet. Everything may be asked for twice, so it goes on until the
-# group says so itself, for 5 minutes
+# group says so itself, for 5 minutes (or TRIES)
 # (sets went: those it has sent away, and err)
 alone() {
   local try other
   went=""
-  for try in $(seq 30); do
+  for try in $(seq ${1:-30}); do
     if read_group; then
       [ -n "$others" ] || [ "$desired" -gt 1 ] || return 0
       for other in $others; do err=$(leave $other) && went="$went $other"; done
@@ -764,7 +765,7 @@ Last failure log: s3://$BUCKET_CONFIG/$last"
     read_group || exit 1
     if [ -n "$others" ]; then echo "$others"; elif [ "$desired" -gt 1 ]; then echo coming; fi ;;
   alone)
-    alone; exit $? ;;
+    alone $2; exit $? ;;
   leave)
     leave $id ;;
   *)

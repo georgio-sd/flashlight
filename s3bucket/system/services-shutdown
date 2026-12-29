@@ -48,21 +48,24 @@ coming_back=/usr/local/etc/coming-back
 # On the instance: a planned replacement runs, since when and why
 planned=/usr/local/etc/planned-replacement
 
-# end_planned TEXT: it is over without a new server. The group is to have this instance only
+# end_planned: it is over without a new server ($over says why). The group is to have this instance only
+over=""
 end_planned() {
   local since reason left=""
   read -r since reason < $planned
-  # (if the group can't be changed now, the next look tries again)
-  if ! install-finish alone > /dev/null; then
+  # (Two tries only, as nobody looks at the flags meanwhile. If the group can't be changed now, it is tried again in a
+  # minute, for 3 hours)
+  if ! install-finish alone 2 > /dev/null; then
     [ $(($(date +%s) - since)) -ge 10800 ] || return
     left="
 The Auto Scaling group couldn't be made to have this server only. Look at it in the EC2 console (Instance management): terminate the other instance, if there is one, and set the desired capacity to 1."
   fi
   rm -f $planned
-  instance-log REPLACE "the planned replacement is over without a new server: $1. This server goes on (reason of the replacement: $reason)"
-  install-finish alert "a planned replacement failed, the server goes on" "The mail server was to be replaced by a new one ($reason). That didn't work: $1. The server goes on as before, and the next weekly check tries it again.
+  instance-log REPLACE "the planned replacement is over without a new server: $over. This server goes on (reason of the replacement: $reason)"
+  install-finish alert "a planned replacement failed, the server goes on" "The mail server was to be replaced by a new one ($reason). That didn't work: $over. The server goes on as before, and the next weekly check tries it again.
 $left
 Why it failed is in the event log, and the install log of the new server is in the config bucket, in install-logs/ (planned-...). If it fails every week, the server gets no updates of its programs: look into it then."
+  over=""
 }
 
 # planned_check: this instance is in service. Has the attempt come to an end?
@@ -73,11 +76,11 @@ planned_check() {
   # (looked at once a minute; the group needs some seconds to start the new one)
   [ $((now - since)) -ge 120 ] && [ $((now - looked)) -ge 60 ] || return
   looked=$now
-  if [ $((now - since)) -ge 3600 ]; then
-    end_planned "no new server took over within an hour"
-  elif others=$(install-finish others) && [ -z "$others" ]; then
-    end_planned "the install of the new server failed"
+  if [ -n "$over" ]; then :
+  elif [ $((now - since)) -ge 3600 ]; then over="no new server took over within an hour"
+  elif others=$(install-finish others) && [ -z "$others" ]; then over="the install of the new server failed"
   fi
+  [ -z "$over" ] || end_planned
 }
 looked=0
 
@@ -239,7 +242,10 @@ Another email follows only if that install fails."
     instance-log RESUME "instance ${last:-?} is gone (terminated): EFS, services and the Elastic IP are back on this instance"
     [ -z "$alerted" ] || install-finish alert "server is up again" "The mail server is back in service, with all of its services and its public address."
     rm -f $coming_back
-    [ ! -f $planned ] || end_planned "the new server was gone before it was ready"
+    if [ -f $planned ]; then
+      over="the new server was gone before it was ready"
+      end_planned
+    fi
   fi
   [ ! -f $planned ] || planned_check
   sleep 15
