@@ -51,7 +51,8 @@ if [ "$mode" = --planned ]; then
     [ -z "$others" ] || not_now "the Auto Scaling group has another instance already (${others//$'\n'/, })"
     # Between the stage 1 and the stage 2 update to a new release a new server would be of the new one, installed by the
     # template of the old, and it would upgrade the data: this one couldn't come back then
-    theirs=$(timeout 1m aws s3 cp "s3://$BUCKET_CONFIG/upgrade-data" - --region "$region" 2> /dev/null | sed -n 's/^this_release=//p')
+    theirs=$(timeout 1m aws s3 cp "s3://$BUCKET_CONFIG/upgrade-data" - --region "$region" 2> /dev/null |
+      sed -n 's/^this_release=\([0-9.]*\)$/\1/p')
     ours=$(upgrade-data release)
     [ -n "$theirs" ] || not_now "the installer in the config bucket can't be read"
     [ "$theirs" = "$ours" ] || not_now "the installer in the config bucket is of Flashlight $theirs, this server of $ours: update stage 2 to $theirs first"
