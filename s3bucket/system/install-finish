@@ -633,8 +633,10 @@ case "$task" in
       systemctl disable flashlight-install 2> /dev/null
       # MariaDB runs since the takeover, and starts anew with the others. If the connection to the EFS broke for long in the
       # middle of the install, it may have lost the locks of its files: it looks alive then, but can't write, and nobody would
-      # notice before READY (docs/ARCHITECTURE.md, "Data on EFS"). (restarted: the services have just started at a boot)
+      # notice before READY (docs/ARCHITECTURE.md, "Data on EFS"). (restarted: the services have just started at a boot.
+      # efs-recover first: if the EFS is away at this very moment, MariaDB can't stop, and this script would wait with it)
       if [ -f $state ]; then
+        systemctl start --no-block efs-recover
         [ "$user_rc" = restarted ] || systemctl stop mariadb
         start_services
       fi
