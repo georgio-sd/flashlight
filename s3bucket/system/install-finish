@@ -399,8 +399,8 @@ failed() {
   # install log is uploaded, so the upload shows how it went. An older instance waiting for this one then finds the
   # data at its own release and resumes service.
   rollback_upgrade
-  # AWS takes this Spot instance back in the middle of its install (its notice is there, 2 minutes before the end). The install
-  # hasn't failed: the group starts another instance by itself, and that one installs the server. Also in a stack
+  # AWS takes this Spot instance back in the middle of its install (its notice is there, 2 minutes before the end). That
+  # is no failure: the group starts another instance by itself, and that one installs the server. Also in a stack
   # operation, whose timeout has room for a second install; FAILURE would end it for nothing. It's no failed attempt either
   notice=$(imds spot/instance-action)
   if [ -n "$notice" ]; then

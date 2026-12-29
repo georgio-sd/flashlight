@@ -115,7 +115,7 @@ def main():
 
     ec2 = boto3.client('ec2', region_name=region)
     now = datetime.datetime.now(datetime.timezone.utc)
-    # age from the EC2 launch time (uptime restarts at the install's reboot and at any manual reboot)
+    # age from the EC2 launch time (uptime restarts at the install's restart and at any later one)
     launched = ec2.describe_instances(InstanceIds=[instance_id])['Reservations'][0]['Instances'][0]['LaunchTime']
     # with StartTime = now, AWS returns the price in effect now of every pool
     records = []
