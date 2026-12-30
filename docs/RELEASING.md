@@ -421,10 +421,12 @@ The release fixes what was done on `develop` and builds the bridge from the prev
       its databases: the new one ends after 3 minutes, a second update at once ends too, and neither asks for the lock of
       the databases; when the connection is back, the previous server is in service again by itself with the address, it
       didn't restart, and no data are lost;
-    - the same break of 20 minutes without an update: the server restarts itself once the connection is back, once, with a
-      `REBOOT` line and an email, and no data are lost. A break of 4 minutes: no restart;
-    - the EFS can't be reached when the server starts after that restart (port 2049 closed in the security group), for 10
-      minutes: once it is open again, the server mounts it, restarts once more and works;
+    - the same break of 20 minutes without an update: the email that the storage doesn't answer is there 10 minutes after its
+      beginning, not only once it is over (a newer AWS CLI might look at a file on the EFS, and wait); then the server
+      restarts itself once the connection is back, once, with a `REBOOT` line and an email, and no data are lost. A break of
+      4 minutes: no restart;
+    - the EFS can't be reached when the server starts after that restart (port 2049 closed in the security group), for 15
+      minutes: the same email comes while it lasts; once it is open again, the server mounts it, restarts once more and works;
     - the connection to the EFS broken by hand a few times on a server in service (`ss -K dport = 2049`): ports 25, 587
       and 993 go on answering;
     - an instance of the old group replaced during an update (terminate it by hand): CloudTrail has no `SignalResource`

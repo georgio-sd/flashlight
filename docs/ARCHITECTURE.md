@@ -574,7 +574,9 @@ of the mount in `/proc/self/mountstats` counts the seconds since the lease of th
 (`lease_time`) after the last answer, and is 0 as long as the EFS answers. The service reads it every 15 seconds and touches
 nothing on the EFS, or it would hang with the others. During the break it does nothing to the server. After 10 minutes it
 sends an alert email, one for each break, as nothing else says that mail is down: AWS sees an instance that runs. An
-instance whose services are stopped, as another one has the EFS, sends none. Once the EFS answers again:
+instance whose services are stopped, as another one has the EFS, sends none. (The AWS CLI looks at every entry of `/etc` when
+it starts, and `crontab` and `letsencrypt` there are links to the EFS. `install-finish` keeps it out of that folder with
+`UNIXCONFDIR`, or the email would wait for the EFS too.) Once the EFS answers again:
 
 | The break | What it does |
 |---|---|

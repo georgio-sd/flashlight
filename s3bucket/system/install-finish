@@ -127,6 +127,10 @@ event() {
   fi
 }
 
+# At its start the AWS CLI looks at every entry of /etc (python3-distro, for its User-Agent). Two of them are links to the
+# EFS, crontab and letsencrypt, so it would hang while the EFS doesn't answer, and the email that says so with it. This
+# sends it to an empty folder instead
+export UNIXCONFDIR=/usr/share/empty
 exec 3>&1
 aws_do() {
   if [ "$DRY_RUN" = 1 ]; then echo "DRY RUN: aws $*" >&3; else aws "$@"; fi
