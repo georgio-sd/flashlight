@@ -222,6 +222,7 @@ after a failure, and the new instance installs itself. With AlertEmail you get a
 | check the server's public address | The new server works, but taking the public address once more, to be sure, failed. The email says how to check it |
 | server is DOWN, its data belong to a newer release | A stack update to a newer release failed, and the data couldn't be brought back, so the previous server can't use them. See [UPGRADING](UPGRADING.md#if-the-upgrade-fails) |
 | server is DOWN, it can't reach its mail storage | A new server is installed, but after its restart it couldn't reach the mail storage (Amazon EFS) for 5 to 10 minutes. It goes on trying every minute, and works once the storage is there; in some cases "the server restarted itself after a long break of its storage" follows then. The email says what to look at meanwhile |
+| server is DOWN, its mail storage doesn't answer | The mail storage (Amazon EFS) hasn't answered the server for 10 minutes. Nothing on the server can work without it. Once it answers, the server restarts itself, and "the server restarted itself after a long break of its storage" follows. The email says what to look at meanwhile |
 | a planned replacement failed, the server goes on | The scheduled rebuild or the price check wanted a new server, and it couldn't be installed. The server works as before, and the next weekly check tries it again. If the email comes every week, look for the cause in the install log it names |
 | a server that isn't needed any more may still run | The new server works after a planned replacement, but the previous one couldn't be terminated. It is idle and goes by itself within a quarter of an hour. The email says where to look if it doesn't |
 | server is down, installing it on a new instance | A newer server was gone before it was finished, and left the data in a state only a new install can put right. The previous server asked for one; nothing to do unless its install fails |
@@ -238,10 +239,10 @@ A failed stack create or update sends no email: the stack rolls back, and you se
 emails about a server that works but needs your help, or a previous server that can't take over again, come during a
 stack operation too.
 
-**What sends no email:** a server that runs, but whose mail doesn't work. AWS checks only that the instance runs. Let a
-monitoring service outside check it every few minutes: ports 25 and 587 (the answer starts with `220`) and 993. A check
-that also signs in to a mailbox sees more: a port can answer while the database behind it doesn't work. What to do
-then: [Troubleshooting](#troubleshooting).
+**What sends no email:** a server that runs, but whose mail doesn't work, unless its mail storage is the cause. AWS
+checks only that the instance runs. Let a monitoring service outside check it every few minutes: ports 25 and 587 (the
+answer starts with `220`) and 993. A check that also signs in to a mailbox sees more: a port can answer while the
+database behind it doesn't work. What to do then: [Troubleshooting](#troubleshooting).
 
 - **Use outside addresses.** When the server is down, it can't receive mail, so an address on one of its own
   domains would never get the alert. AdminEmail stays as it is; AlertEmail can be the same outside address or

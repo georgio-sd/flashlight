@@ -312,7 +312,8 @@ log, whose last lines say why, to the config bucket (`install-logs/`).
 
 The connection can also break between the end of the install and `READY`. After 5 minutes or more `efs-recover` restarts the
 server, and the check is made again; if `READY` had just been written, it is in the event log twice. An EFS that is mounted
-but doesn't answer isn't reported before it answers again: whoever looks at it waits with it.
+but doesn't answer has no line in the event log before it answers again: the log is on it. After 10 minutes there is an email
+(see [After a long break](#after-a-long-break)).
 
 ### Alert emails
 
@@ -335,6 +336,7 @@ with it subscribes it again. The server never subscribes anyone itself.
 | The newer instance is gone, but the older one can't read which release the data belong to for 6 minutes | `services-shutdown` | One, and one more ("up again") when it is back |
 | The newer instance is gone, but the older one can't use the data | `services-shutdown` | One, when no stack operation runs any more: "its data belong to a newer release" (the admin acts), or "installing it on a new instance" (it asked for one) |
 | An older instance is taking over again after a newer one is gone, but its services or the Elastic IP aren't back after 6 minutes | `services-shutdown` | One, and one more ("up again") when everything is back |
+| The EFS hasn't answered the server in service for 10 minutes, or couldn't be mounted for so long after a boot | `efs-recover` | One for each break, while it lasts |
 | The server restarted itself after a long break of the connection to EFS, or once the EFS could be mounted after a boot without it | `efs-recover` | One, after the restart |
 | The install can't start | UserData | One per attempt, about every 35 minutes, also during a stack create or update (which then fails). No "up again" afterwards: without the bucket and EFS the instance has nowhere to record the failure |
 | No instance for 15 minutes | CloudWatch alarm `<stack>-no-mail-server-instance` on the group's `GroupInServiceInstances` metric (collected only with AlertEmail, at no cost) | ALARM once, OK when an instance runs again. AWS has no capacity for the instance types (Spot or On-Demand); a normal replacement leaves the group empty for a few minutes only. A new alarm goes from INSUFFICIENT_DATA to OK and sends one OK email: when AlertEmail is set on an existing stack and when maintenance ends (the alarm is made again). A stack update keeps the alarm and its state |
@@ -570,7 +572,9 @@ connection is back, about 7 minutes at most.
 The `efs-recover` service brings such a server back. The kernel tells it how long the EFS hasn't answered: `lease_expired`
 of the mount in `/proc/self/mountstats` counts the seconds since the lease of the NFS client ran out, 90 seconds
 (`lease_time`) after the last answer, and is 0 as long as the EFS answers. The service reads it every 15 seconds and touches
-nothing on the EFS, or it would hang with the others. During the break it does nothing. Once the EFS answers again:
+nothing on the EFS, or it would hang with the others. During the break it does nothing to the server. After 10 minutes it
+sends an alert email, one for each break, as nothing else says that mail is down: AWS sees an instance that runs. An
+instance whose services are stopped, as another one has the EFS, sends none. Once the EFS answers again:
 
 | The break | What it does |
 |---|---|
@@ -588,19 +592,21 @@ connection back: during the break nothing can end it. When it ends, its locks go
 would keep them for the old boot for up to 90 seconds more, and logins and incoming mail would wait for MariaDB. Measured:
 after 6 minutes without the EFS it was ready 45 seconds after the connection instead of 93.
 
-The connection can be gone again, or still, when the server starts. Then the mount of the EFS fails at the boot (`systemd`
-gives up after 90 seconds and doesn't try again), and none of the services that need it start. The service then asks
-for the mount every minute. Once it works, the server restarts again in the ordinary way, so that all services start
-as at any boot, with a `REBOOT` line and an email after it. If another instance has taken the EFS over meanwhile, there is
-no restart: `services-shutdown` sees its flag and waits. An EFS that was mounted since the boot and isn't any more is left
+The connection can be gone again, or still, when the server starts. Then the mount of the EFS fails at the boot
+(`systemd` gives up after 90 seconds and doesn't try again), and none of the services that need it start. The service
+then asks for the mount every minute, and after 10 minutes it sends the same email. (Before `READY` that is left to
+`install-finish`.) Once the mount works, the server restarts again in the ordinary way, so that all services start as at
+any boot, with a `REBOOT` line and an email after it. If another instance has taken the EFS over meanwhile, there is no
+restart: `services-shutdown` sees its flag and waits. An EFS that was mounted since the boot and isn't any more is left
 alone, as somebody has unmounted it.
 
-`install-finish` enables the service after a good install, so it is there from the end of the install on, also for a new server whose
-EFS can't be mounted then (see [When a new server can't reach the EFS](#when-a-new-server-cant-reach-the-efs)). If it
-can't see the mount any more, or its lease, for 5 minutes, there is one `WARN` line. It acts only if
-`/usr/local/etc/efs-recover-mode` says `restart`, as `base.sh` writes it. With anything else, or without the file, it only
-watches: a `WARN` line says what it would have done. The file is made anew on every new instance, so to keep it from
-acting put the line `echo watch > /usr/local/etc/efs-recover-mode` into `user-script.sh`.
+`install-finish` enables the service after a good install, so it is there from the end of the install on, also for a new
+server whose EFS can't be mounted then (see
+[When a new server can't reach the EFS](#when-a-new-server-cant-reach-the-efs)). If it can't see the mount any more, or its
+lease, for 5 minutes, there is one `WARN` line. It acts only if `/usr/local/etc/efs-recover-mode` says `restart`, as
+`base.sh` writes it. With anything else, or without the file, it only watches: a `WARN` line says what it would have done,
+and the email asks for a reboot by hand. The file is made anew on every new instance, so to keep it from acting put the
+line `echo watch > /usr/local/etc/efs-recover-mode` into `user-script.sh`.
 
 ### What "NFS: lost N locks" means
 
@@ -687,7 +693,7 @@ every install; lines outside belong to the admin.
 | fail2ban | Bans after failed logins | |
 | cron, timers | Scheduled jobs, log rotation, certificate renewal | |
 | double-inst-prot | Only one instance at a time | |
-| efs-recover | A restart after a long break of the connection to EFS | |
+| efs-recover | An email during a long break of the connection to EFS, and a restart after it | |
 | flashlight-install | The second part of an install, after the restart in the middle of it; off once it is done | |
 | flashlight-ready | The check of a new server when its services have started, then `READY`; off once it is done | |
 | autoshutdown | Spot interruption watcher (Spot) | |

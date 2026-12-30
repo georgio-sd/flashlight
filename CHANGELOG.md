@@ -24,6 +24,11 @@ folder is frozen.
 | SabreDAV (CalDAV/CardDAV server) | 4.7.1 | 4.7.1 |
 | libphonenumber (phone numbers) | 9.0.46 | 9.0.46 |
 
+### Added
+
+- An email when the mail storage (EFS) doesn't answer for 10 minutes: mail is down then, and until now you only learned it
+  afterwards, when the storage was back and the server had restarted itself.
+
 ### Changed
 
 - Less time without mail when settings change: about half a minute instead of one and a half to two minutes. The new server
