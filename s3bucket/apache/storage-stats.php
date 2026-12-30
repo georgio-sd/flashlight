@@ -402,8 +402,9 @@ if ($csv && $last) {
   /* two blocks in one half */
   .column { display: grid; gap: 22px; min-width: 0; align-content: start; }
   /* the price: a bar for now and one for all in Standard, on one scale */
-  .cost { display: grid; gap: 8px; font-size: 13px; }
-  .cost > div { display: grid; grid-template-columns: 11.8em minmax(0, 1fr) 3.6em; gap: 4px 12px; align-items: center; }
+  .cost { display: grid; grid-template-columns: max-content minmax(0, 1fr) max-content; gap: 8px 12px; align-items: center;
+          font-size: 13px; }
+  .cost > div { display: contents; }
   .cost .sum { font-weight: 650; font-size: 15px; font-variant-numeric: tabular-nums; text-align: right; }
   .cost svg.bar { height: 16px; border-radius: 4px; }
   .cost-now { font-size: 22px; font-weight: 650; line-height: 1.2; font-variant-numeric: tabular-nums; }
@@ -471,7 +472,9 @@ if ($csv && $last) {
   footer { display: flex; flex-wrap: wrap; gap: 8px 24px; justify-content: space-between; padding-top: 16px;
            border-top: 1px solid var(--line); color: var(--muted); font-size: 13px; }
   @media (max-width: 720px) { .pair { grid-template-columns: 1fr; } body { padding-top: 24px; } h1 { font-size: 24px; }
-    .cost > div { grid-template-columns: minmax(0, 1fr) max-content; } .cost svg.bar { grid-area: 2 / 1 / 3 / 3; } }
+    .cost { grid-template-columns: minmax(0, 1fr); }
+    .cost > div { display: grid; grid-template-columns: minmax(0, 1fr) max-content; gap: 4px 12px; align-items: center; }
+    .cost svg.bar { grid-area: 2 / 1 / 3 / 3; } }
 </style>
 </head>
 <body>
