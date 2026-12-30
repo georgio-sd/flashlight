@@ -99,7 +99,7 @@ function csv_cell($v)
     return $v;
 }
 
-// a line chart as inline SVG: $series = [[name, css class, [date => bytes|null, ...]], ...]
+// a line chart as inline SVG: $series = [[name, css class, [date => bytes|null, ...]], ...]; the first one lies on top
 function chart(array $series, string $label): string
 {
     $dates = [];
@@ -152,7 +152,7 @@ function chart(array $series, string $label): string
         }
     }
     $index = array_flip($dates);
-    foreach ($series as [$name, $class, $points]) {
+    foreach (array_reverse($series) as [$name, $class, $points]) {
         $pts = [];
         foreach ($points as $d => $v) {
             if ($v !== null) {
@@ -348,7 +348,7 @@ if ($csv && $last) {
     --bg: #eef1f5; --surface: #ffffff; --fg: #17202b; --muted: #5b6675; --line: #d6dce4;
     --accent: #b86f00; --accent-soft: #fff1d6; --row-off: #f6f8fa;
     --flag-bg: #fef3c7; --flag-fg: #8a3a00;
-    --std: #1e40af; --ia: #93c5fd; --mail: #2563eb; --trash: #d97706; --other: #9ca3af;
+    --total: #f97316; --std: #1e40af; --ia: #93c5fd; --mail: #2563eb; --trash: #d97706; --other: #9ca3af;
     --web: #0d9488; --db: #7c3aed; --bk: #be185d;
     --d1: #2563eb; --d2: #ea580c; --d3: #059669; --d4: #7c3aed; --d5: #db2777; --d6: #6b7280;
     --font: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
@@ -360,7 +360,7 @@ if ($csv && $last) {
       --bg: #10151c; --surface: #18202a; --fg: #e6ebf1; --muted: #93a0af; --line: #273240;
       --accent: #f0a73a; --accent-soft: #2b2316; --row-off: #1d2632;
       --flag-bg: #3a2a10; --flag-fg: #fbbf24;
-      --std: #93c5fd; --ia: #1d4ed8; --mail: #60a5fa; --trash: #f59e0b; --other: #6b7280;
+      --total: #fb923c; --std: #93c5fd; --ia: #1d4ed8; --mail: #60a5fa; --trash: #f59e0b; --other: #6b7280;
       --web: #2dd4bf; --db: #a78bfa; --bk: #f472b6;
       --d1: #60a5fa; --d2: #fb923c; --d3: #34d399; --d4: #a78bfa; --d5: #f472b6; --d6: #9ca3af;
       color-scheme: dark;
@@ -416,7 +416,7 @@ if ($csv && $last) {
   .grid { stroke: var(--line); stroke-width: 1; }
   .axis { fill: var(--muted); font-size: 11px; font-family: var(--font); }
   .line { fill: none; stroke-width: 2.5; stroke-linejoin: round; }
-  .c-total { fill: var(--fg); stroke: var(--fg); } .c-std { fill: var(--std); stroke: var(--std); }
+  .c-total { fill: var(--total); stroke: var(--total); } .c-std { fill: var(--std); stroke: var(--std); }
   .c-ia { fill: var(--ia); stroke: var(--ia); } .c-mail { fill: var(--mail); } .c-trash { fill: var(--trash); }
   .c-other { fill: var(--other); } .c-web { fill: var(--web); } .c-db { fill: var(--db); } .c-bk { fill: var(--bk); }
   /* the "?" of a legend entry and its note (a popover in the top layer; hidden where the browser has no popover) */
