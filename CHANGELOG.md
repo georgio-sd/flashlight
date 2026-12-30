@@ -28,6 +28,9 @@ folder is frozen.
 
 - An email when the mail storage (EFS) doesn't answer for 10 minutes: mail is down then, and until now you only learned it
   afterwards, when the storage was back and the server had restarted itself.
+- The page "Mail storage statistics" shows what the storage costs a month by AWS's list prices of your region, and what it
+  would cost without Infrequent Access. It appears after the first night. For this the server may read the metrics of AWS
+  CloudWatch (`cloudwatch:GetMetricStatistics`) and reads AWS's public price list once a night.
 
 ### Changed
 

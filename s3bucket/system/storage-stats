@@ -17,7 +17,8 @@ Only what Dovecot doesn't know is counted from the Maildir file names (sizes are
 The web applications, the database and the backups are measured with du (about 25,000 files, seconds, the same
 every night: their number follows upgrades, not mail).
 A source that fails (Dovecot, AWS...) leaves its fields unknown (NULL); the rest is still written, and the errors go
-to storage_day and to a WARN line in /mnt/mailserver/log/instance.log.
+to storage_day and to a WARN line in /mnt/mailserver/log/instance.log. Not for what only the price on the page needs (AWS's
+price list, the rounding of small files): the page does without it.
 """
 import fcntl
 import json
@@ -26,15 +27,21 @@ import re
 import subprocess
 import sys
 import time
-from datetime import date, datetime
+import urllib.request
+from datetime import date, datetime, timedelta, timezone
 
 MAIL = '/mnt/mailserver/mail'
 TRASH = MAIL + '/.deleted'
-SCHEMA = '2'
+SCHEMA = '3'
 # the other folders of the "By content" bar (column: folder); the rest of the storage is EFS's per-file overhead
 # (4 KB blocks, metadata), Dovecot indexes, logs and the spam filter's data
 OTHER = {'webapps_bytes': '/mnt/mailserver/www', 'database_bytes': '/mnt/mailserver/mysql',
          'backup_bytes': '/mnt/mailserver/backup'}
+# AWS's public price list of EFS in one region (about 20 KB, no AWS rights needed): the usage types that the page needs, by
+# column. In the list a prefix of the region comes before them (USW2-, not in us-east-1)
+PRICE_LIST = 'https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonEFS/current/%s/index.json'
+PRICES = {'price_standard': 'TimedStorage-ByteHrs', 'price_ia': 'IATimedStorage-ByteHrs',
+          'price_ia_access': 'IADataAccess-Bytes'}
 DU_SECONDS = 300         # one folder measurement stops after this long
 WALK_SECONDS = 600       # one folder count stops after this long
 WALK_ATTEMPTS = 3        # nights a trash folder is tried; then it counts as too large
@@ -44,16 +51,18 @@ STATUS_FOLDERS = {'Trash': 'trash_bytes', 'Junk': 'junk_bytes', 'Sent': 'sent_by
 errors = []
 
 
-def note(message):
-    errors.append(message)
+def note(message, quiet=False):
+    if not quiet:
+        errors.append(message)
     print('storage-stats: ' + message, file=sys.stderr)
 
 
-def run(cmd):
-    """stdout of a command, or None (and an error) when it fails"""
+def run(cmd, quiet=False):
+    """stdout of a command, or None (and an error, unless quiet) when it fails"""
     r = subprocess.run(cmd, capture_output=True, text=True)
     if r.returncode != 0:
-        note('%s failed (%d): %s' % (' '.join(cmd[:3]), r.returncode, (r.stderr.strip().splitlines() or [''])[-1][:200]))
+        note('%s failed (%d): %s' % (' '.join(cmd[:3]), r.returncode, (r.stderr.strip().splitlines() or [''])[-1][:200]),
+             quiet)
         return None
     return r.stdout
 
@@ -75,7 +84,7 @@ def sql_value(v):
         return 'NULL'
     if isinstance(v, bool):
         return '1' if v else '0'
-    if isinstance(v, int):
+    if isinstance(v, (int, float)):
         return str(v)
     if isinstance(v, (date, datetime)):
         v = v.isoformat(sep=' ') if isinstance(v, datetime) else v.isoformat()
@@ -125,6 +134,42 @@ def disk_usage(path):
         note('du %s failed (%d): %s' % (path, r.returncode, (r.stderr.strip().splitlines() or [''])[-1][:200]))
         return None
     return int(r.stdout.split()[0])
+
+
+def list_prices(region):
+    """today's list prices of the storage in USD per GB (PRICES), or None. Of a price with several entries (reads and
+    writes) the highest"""
+    try:
+        with urllib.request.urlopen(PRICE_LIST % region, timeout=20) as answer:
+            offer = json.load(answer)
+        found = {}
+        for sku, product in offer['products'].items():
+            for column, usage in PRICES.items():
+                if re.fullmatch('(?:[A-Z0-9]+-)?' + usage, product['attributes'].get('usagetype', '')):
+                    for term in offer['terms']['OnDemand'][sku].values():
+                        for tier in term['priceDimensions'].values():
+                            found[column] = max(found.get(column, 0), float(tier['pricePerUnit']['USD']))
+        if set(found) == set(PRICES) and min(found.values()) > 0:
+            return found
+        note('the price list of %s has only: %s' % (region, found), quiet=True)
+    except (OSError, ValueError, KeyError, AttributeError) as e:
+        note('the price list of %s: %s' % (region, e), quiet=True)
+    return None
+
+
+def ia_rounding(file_system, region):
+    """how many of the bytes that AWS bills in Infrequent Access are only the rounding of small files to 128 KB
+    (CloudWatch, a value every 15 minutes), or None"""
+    now = datetime.now(timezone.utc)
+    out = run(['aws', 'cloudwatch', 'get-metric-statistics', '--region', region, '--namespace', 'AWS/EFS',
+               '--metric-name', 'StorageBytes', '--dimensions', 'Name=FileSystemId,Value=' + file_system,
+               'Name=StorageClass,Value=IASizeOverhead', '--start-time', (now - timedelta(hours=6)).isoformat(),
+               '--end-time', now.isoformat(), '--period', '900', '--statistics', 'Maximum',
+               '--query', 'sort_by(Datapoints, &Timestamp)[-1].Maximum', '--output', 'json'], quiet=True)
+    try:
+        return int(float(out))
+    except (TypeError, ValueError):
+        return None
 
 
 def main():
@@ -235,14 +280,27 @@ def main():
                             'deleted_mailboxes': len(trash), 'deleted_bytes': summed(trash, 'bytes')})
 
     # the storage as AWS bills it
-    efs = {}
+    efs, mode = {}, None
     out = run(['aws', 'efs', 'describe-file-systems', '--file-system-id', file_system, '--region', region,
-               '--query', 'FileSystems[0].SizeInBytes', '--output', 'json'])
+               '--query', 'FileSystems[0].[SizeInBytes, ThroughputMode]', '--output', 'json'])
     if out is not None:
         try:
-            efs = json.loads(out) or {}
-        except ValueError:
+            efs, mode = json.loads(out)
+        except (TypeError, ValueError):
             note('aws efs: unreadable answer')
+
+    # and what it costs by AWS's list prices: today's, else the last known ones. Not in the elastic mode, which has other
+    # prices and bills every read and write
+    prices = {}
+    if mode == 'bursting':
+        prices = list_prices(region) or {}
+        if prices:
+            prices['price_date'] = today
+        else:
+            columns = ['price_date'] + list(PRICES)
+            known = query('flashlight', 'SELECT %s FROM storage_day WHERE price_date IS NOT NULL ORDER BY snapshot DESC '
+                          'LIMIT 1' % ', '.join(columns))
+            prices = dict(zip(columns, known[0])) if known else {}
 
     statements = ['START TRANSACTION;']
     for table in ('mailbox_day', 'deleted_day', 'domain_day', 'storage_day'):
@@ -259,8 +317,10 @@ def main():
         statements.append('DELETE FROM %s WHERE snapshot < CURDATE() - INTERVAL %d MONTH;' % (table, keep))
     storage = {'snapshot': today, 'efs_bytes': efs.get('Value'), 'efs_standard_bytes': efs.get('ValueInStandard'),
                'efs_ia_bytes': efs.get('ValueInIA'), 'efs_archive_bytes': efs.get('ValueInArchive'),
+               'efs_ia_rounding_bytes': ia_rounding(file_system, region) if efs.get('ValueInIA') else 0,
                'mailbox_bytes': summed(list(boxes.values()), 'bytes'), 'deleted_bytes': summed(deleted, 'bytes'),
                **{column: disk_usage(folder) for column, folder in OTHER.items()},
+               **{column: prices.get(column) for column in ['price_date'] + list(PRICES)},
                'started': started, 'duration_seconds': int(time.monotonic() - clock),
                'errors': '; '.join(errors)[:4000] or None}
     statements += inserts('storage_day', list(storage), [storage])

@@ -448,6 +448,10 @@ Resources:
           - Effect: Allow
             Action: 'elasticfilesystem:DescribeFileSystems'
             Resource: !GetAtt MailStorage.Arn
+          # and how much of it is the rounding of small files (metrics can't be limited to one file system; reading only)
+          - Effect: Allow
+            Action: 'cloudwatch:GetMetricStatistics'
+            Resource: '*'
           # install-finish: alert emails, and the check that the AlertEmail addresses are subscribed
           - !If
             - Alerts

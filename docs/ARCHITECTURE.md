@@ -1098,8 +1098,8 @@ Times are in the server's time zone (TimeZone).
 | `mailbox_day` | mailbox and night: name, created, active, quota, size, messages, unread in the Inbox, Trash, Junk and Sent | 13 months |
 | `deleted_day` | trash folder of a deleted mailbox and night: size, when it was deleted | 13 months |
 | `domain_day` | domain and night: active, mailboxes, size, messages, deleted mailboxes | 5 years |
-| `storage_day` | night: the EFS size as AWS bills it (Standard, Infrequent Access, Archive), the mail and trash totals, the disk usage of `www/`, `mysql/` and `backup/`, the run's start, length and errors | 5 years |
-| `meta` | the schema version (2 since 1.3; `storage-stats.sql` brings an older database up with `ADD COLUMN IF NOT EXISTS`) | |
+| `storage_day` | night: the EFS size as AWS bills it (Standard, Infrequent Access, Archive) and how much of it is only the rounding of small files, AWS's list prices, the mail and trash totals, the disk usage of `www/`, `mysql/` and `backup/`, the run's start, length and errors | 5 years |
+| `meta` | the schema version (3 since 1.7; `storage-stats.sql` brings an older database up with `ADD COLUMN IF NOT EXISTS`) | |
 
 Sizes are Dovecot's own totals (`doveadm quota get -A`, `doveadm mailbox status -A`), read from its indexes:
 nothing is recounted, and a run takes about 5 minutes for 2,500 mailboxes. Trash, Junk and Sent are the folders
@@ -1114,6 +1114,14 @@ file and folder; a file in Infrequent Access counts as at least 128 KB, so old s
 each once they move there), Dovecot's indexes, logs and the spam filter's data. A source that fails leaves its fields
 empty; its error goes to `storage_day` and to a `WARN` line. A snapshot without the folder sizes (from before
 1.3) shows them as one "Other".
+
+The price on the page is the size of each class by AWS's list prices of the region: Standard + Infrequent Access. "Without
+Infrequent Access" is the same files, all at the price of Standard, without the rounding to 128 KB that only Infrequent
+Access has (`IASizeOverhead` of the CloudWatch metric `StorageBytes`; for this the instance role may read CloudWatch's
+metrics). The prices come every night from AWS's public price list
+(`https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonEFS/current/<region>/index.json`, about 20 KB, no keys needed).
+If it can't be read, the last known prices stay, with their date; without any, the page shows no price. Neither is an error of
+the snapshot. The `elastic` throughput mode has other prices and bills every read and write: no price is shown there.
 
 The page (`www/admin/storage_stats/index.php`, rewritten at every install) only reads. The thresholds of its
 amber marks come from the admin's `etc/storage-stats/custom.ini`, read at every visit. It connects as the `apache`
