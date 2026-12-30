@@ -359,7 +359,12 @@ mailboxes](#outgoing-mail-and-compromised-mailboxes)).
 | Stack update that changes the launch template (image, instance type, a parameter the install uses) | A new Auto Scaling group with a new instance; the old one is removed after the new one's success |
 
 The times are in the server's time zone (TimeZone). In each case the new instance goes through the same install.
-@@TIMES@@
+How long mail is down, from the stop of the old server's services until those of the new one run:
+
+- In a stack update and a planned replacement about half a minute: 24 to 40 seconds on t3.small. With the antivirus 30 to 45
+  seconds for reading, and 50 to 70 for sending, as Postfix waits for the scanner.
+- When the old server is gone before the new one is installed (a Spot interruption, a failed instance), for the whole
+  install, 6 to 10 minutes. Less if a stack update or a planned replacement was under way already.
 
 **A planned replacement** (`replace-instance --planned`) installs the new server first:
 

@@ -595,7 +595,7 @@ and spam folders of both kinds after 30 days and learns from both, but a program
 
 Most stage 2 parameters can be changed with a stack update (**Use current template**): the instance type,
 Spot or On-Demand, the spam filter, the antivirus and the others. The update replaces the server with a new
-one that has the same data; mail is down for about half a minute, a little longer with the antivirus. The old
+one that has the same data; mail is down for about half a minute, with the antivirus for about a minute. The old
 server works until the new one has all its packages and files and has restarted. If the new one fails to install, the stack rolls back and
 the old one goes on working, without any break if the new one hadn't taken over yet. In one case it needs your help:
 [If the previous server didn't stop](UPGRADING.md#if-the-previous-server-didnt-stop).

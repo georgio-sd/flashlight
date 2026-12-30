@@ -43,6 +43,29 @@ folder is frozen.
 - When AWS took the previous Spot instance back during a stack update, the instance that replaced it could take over from the
   update's new server, which worked already, and mail was down a second time. Now it waits and goes.
 
+### How it was tested
+
+Replacing a mail server is the moment when the most can go wrong. So this release was tested with real failures on a server of
+its own: mail was asked for from outside every second, and a program wrote to the database all the time. After every failure
+one whole server had to be left, by itself: all services up, every message and every database row still there.
+
+The tests ran for 17 hours. In that time 94 servers were started, and 62 times it was checked that the one in service was
+whole.
+
+- **The new server fails**: it breaks off, hangs, restarts, or is terminated without a word. Before it has taken over, mail
+  isn't interrupted at all. After that the previous server comes back by itself, in 1 to 2 minutes (if the new one hangs, once
+  its time limit is reached; if it was upgrading the data, they go back first, which takes about 5 minutes more).
+- **AWS takes a Spot instance back**, with real interruptions at bad moments: the previous server or the new one, just before
+  the takeover, in the middle of a data upgrade. The next instance goes on with the work.
+- **The mail storage (EFS) can't be reached** for 3 to 6 minutes, by the previous server or the new one, even at the very
+  moment of the takeover. The databases stay undamaged, and the server goes on once the storage answers.
+- **The upgrade from 1.6** was broken off three times in a row: a failure after the data had been upgraded, a Spot
+  interruption and a terminated server in the middle of the upgrade. The next instance finished it, and the data were the same
+  as before.
+- **Other trouble**: AWS has no capacity for a new server, a stack update begins during a planned replacement, `user-script.sh`
+  fails, hangs or restarts the server.
+- **17 random failures**: one of the two servers was hit at a moment nobody had chosen.
+
 ## [1.6] - 2026-12-28
 
 The server gets over trouble with the mail storage (EFS) by itself: it connects again at once after a short break, restarts
