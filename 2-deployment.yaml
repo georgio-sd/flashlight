@@ -671,6 +671,17 @@ Resources:
             say "Flashlight $FLASHLIGHT_TEMPLATE, stack $STACK: installing the AWS CLI, at most 5 minutes"
             timeout -k 1m 5m dnf install -y awscli2
             command -v aws > /dev/null || give_up "the AWS CLI couldn't be installed"
+            # From here on every aws of root (services, sudo, cron) goes through /usr/sbin/aws: that folder is searched before
+            # /usr/bin. At its start the AWS CLI looks at every entry of /etc (python3-distro). Two of them, crontab and
+            # letsencrypt, are links to the EFS after the takeover, and while the EFS doesn't answer, aws would hang there.
+            # UNIXCONFDIR sends it to an empty folder instead
+            if [ /usr/sbin -ef /usr/bin ]; then
+              say "WARNING: /usr/sbin and /usr/bin are one folder, so there is no /usr/sbin/aws: aws hangs while the EFS doesn't answer"
+            else
+              printf '%s\n' '#!/bin/sh' "# Flashlight (2-deployment.yaml): keeps the AWS CLI out of /etc, where links to the EFS are" \
+                'UNIXCONFDIR=/usr/share/empty exec /usr/bin/aws "$@"' > /usr/sbin/aws
+              chmod 755 /usr/sbin/aws
+            fi
             say "downloading install-start from the config bucket $BUCKET_CONFIG"
             timeout 1m aws s3 cp s3://$BUCKET_CONFIG/install-start /root/ || give_up "install-start can't be downloaded from the config \
             bucket $BUCKET_CONFIG. If stage 2 has just been updated to Flashlight $FLASHLIGHT_TEMPLATE, stage 1 must be updated to it first"

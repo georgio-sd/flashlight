@@ -86,7 +86,9 @@ associations, SNS subscriptions), short-lived Spot requests, and the network obj
 
 1. **UserData** (in the launch template) holds the stack's parameters and starts the install: it makes the AWS CLI retry
    temporary errors and `dnf` leave slow mirrors (`minrate=100k`; with its own limit of 1 KB/s a download at 6 KB/s once
-   made an install take 40 minutes), installs the AWS CLI, downloads `install-start` from
+   made an install take 40 minutes), installs the AWS CLI with a wrapper, `/usr/sbin/aws` (without it `aws` hangs
+   while the EFS doesn't answer: at its start it looks at every entry of `/etc`, and `crontab` and `letsencrypt` there are
+   links to the EFS), downloads `install-start` from
    the config bucket to `/root`, runs it and deletes it. It also reports the failure when nothing else can (see
    [When an install fails](#when-an-install-fails)).
 2. **`install-start`** is the course of the install, in two parts with a restart between them. So the server in service works
@@ -574,9 +576,7 @@ of the mount in `/proc/self/mountstats` counts the seconds since the lease of th
 (`lease_time`) after the last answer, and is 0 as long as the EFS answers. The service reads it every 15 seconds and touches
 nothing on the EFS, or it would hang with the others. During the break it does nothing to the server. After 10 minutes it
 sends an alert email, one for each break, as nothing else says that mail is down: AWS sees an instance that runs. An
-instance whose services are stopped, as another one has the EFS, sends none. (The AWS CLI looks at every entry of `/etc` when
-it starts, and `crontab` and `letsencrypt` there are links to the EFS. `install-finish` keeps it out of that folder with
-`UNIXCONFDIR`, or the email would wait for the EFS too.) Once the EFS answers again:
+instance whose services are stopped, as another one has the EFS, sends none. Once the EFS answers again:
 
 | The break | What it does |
 |---|---|
