@@ -166,8 +166,8 @@ Don't change the network settings after the install.
 |---|---|---|
 | InstanceType | t3.small | Main instance type: t3.small, t3.medium, t3.xlarge, c7i.large, c7i.xlarge, m7i.large or m7i.xlarge. t3.small (2 GB) is enough for a small company with the spam filter; t3.medium (4 GB) or larger for the antivirus. See [Choosing the instance type](#choosing-the-instance-type) |
 | InstanceType2 | t3a.small | The pair of InstanceType, of the same size and memory: t3a for t3, c6a for c7i, m6a for m7i (t3.medium with t3a.medium; the template checks it). With Spot it gives the Auto Scaling group more capacity pools to choose from: a single type is sometimes unavailable on Spot for a while. With On-Demand the server runs on InstanceType, and on this one only when AWS has no capacity of the first. `None`: only InstanceType; when AWS has no capacity of it, the server waits without an instance until capacity returns |
-| InstanceLifecycle | On-Demand | `On-Demand`: the regular price, and the instance is never taken back. `Spot` costs much less, if you accept a short break in mail now and then: AWS may take the instance back when it needs the capacity, with a two-minute notice. The server watches for that notice: it stops its services cleanly and asks for a new instance, which installs itself and continues with the same mail storage (EFS). Mail is down for about 6 to 10 minutes; other mail servers deliver what they couldn't meanwhile, and no mail or data are lost. A weekly price check also moves the server to a cheaper Spot pool when its own has become expensive |
-| RebuildAfterDays | 30 | The server is rebuilt from scratch on current packages once it is this old, on the next Saturday-to-Sunday night at 03:15 (6 to 10 minutes without mail). This is how it gets security fixes and updates: the operating system, and the programs installed from its repositories (Postfix, Dovecot, Rspamd, ClamAV and others). The web applications (Roundcube, PostfixAdmin, phpMyAdmin) come with the Flashlight release and are updated by [upgrades](UPGRADING.md). Every new server starts from Flashlight's base image (its AlmaLinux version is in the [CHANGELOG](../CHANGELOG.md) of each release) and updates it to the current packages at the install. 0 turns it off |
+| InstanceLifecycle | On-Demand | `On-Demand`: the regular price, and the instance is never taken back. `Spot` costs much less, if you accept a short break in mail now and then: AWS may take the instance back when it needs the capacity, with a two-minute notice. The server watches for that notice: it stops its services cleanly and asks for a new instance, which installs itself and continues with the same mail storage (EFS). Mail is down for about 6 to 10 minutes; other mail servers deliver what they couldn't meanwhile, and no mail or data are lost. A weekly price check also moves the server to a cheaper Spot pool when its own has become expensive, with about half a minute without mail |
+| RebuildAfterDays | 30 | The server is rebuilt from scratch on current packages once it is this old, on the next Saturday-to-Sunday night at 03:15 (about half a minute without mail: the old server works until the new one is ready to take over, and goes on if it fails). This is how it gets security fixes and updates: the operating system, and the programs installed from its repositories (Postfix, Dovecot, Rspamd, ClamAV and others). The web applications (Roundcube, PostfixAdmin, phpMyAdmin) come with the Flashlight release and are updated by [upgrades](UPGRADING.md). Every new server starts from Flashlight's base image (its AlmaLinux version is in the [CHANGELOG](../CHANGELOG.md) of each release) and updates it to the current packages at the install. 0 turns it off |
 | DiskVolumeSize | 10 | The server's disk in GiB: the system plus a swap file for short memory peaks, sized automatically (half the memory, at most 4 GB). 10 for types with 2-4 GB of memory, at least 12 for 8 GB and more |
 
 **Lower prices without Spot.** A 1- or 3-year Reserved Instance or Savings Plan, bought in the AWS console,
@@ -190,7 +190,7 @@ or a disk too small for the swap file are refused with an explanation.
 ### What happens next
 
 CloudFormation creates the network and the storage, then the server. The server updates its operating system,
-installs and configures everything, gets its certificate, and reboots. When its services are up, it reports
+installs its programs, restarts, sets up the data and gets its certificate. When its services are up, it reports
 to CloudFormation and the stack becomes **CREATE_COMPLETE**, usually 10 to 15 minutes after you started.
 
 If the installation fails, the stack rolls back, usually within a quarter of an hour of its start. Each
@@ -221,13 +221,16 @@ after a failure, and the new instance installs itself. With AlertEmail you get a
 | one command is needed on the server | The new server works, but the end of the data's upgrade couldn't be recorded. Run the command in the email soon: otherwise the next install brings back the data from before the upgrade |
 | check the server's public address | The new server works, but taking the public address once more, to be sure, failed. The email says how to check it |
 | server is DOWN, its data belong to a newer release | A stack update to a newer release failed, and the data couldn't be brought back, so the previous server can't use them. See [UPGRADING](UPGRADING.md#if-the-upgrade-fails) |
-| server is DOWN, it can't reach its mail storage | A new server is installed, but after its restart it couldn't reach the mail storage (Amazon EFS) for 10 minutes. It goes on trying every minute; "the server restarted itself after a long break of its storage" follows when it worked. The email says what to look at meanwhile |
+| server is DOWN, it can't reach its mail storage | A new server is installed, but after its restart it couldn't reach the mail storage (Amazon EFS) for 5 to 10 minutes. It goes on trying every minute, and works once the storage is there; in some cases "the server restarted itself after a long break of its storage" follows then. The email says what to look at meanwhile |
+| server is DOWN, its mail storage doesn't answer | The mail storage (Amazon EFS) hasn't answered the server for 10 minutes. Nothing on the server can work without it. Once it answers, the server restarts itself, and "the server restarted itself after a long break of its storage" follows. The email says what to look at meanwhile |
+| a planned replacement failed, the server goes on | The scheduled rebuild or the price check wanted a new server, and it couldn't be installed. The server works as before, and the next weekly check tries it again. If the email comes every week, look for the cause in the install log it names |
+| a server that isn't needed any more may still run | The new server works after a planned replacement, but the previous one couldn't be terminated. It is idle and goes by itself within a quarter of an hour. The email says where to look if it doesn't |
 | server is down, installing it on a new instance | A newer server was gone before it was finished, and left the data in a state only a new install can put right. The previous server asked for one; nothing to do unless its install fails |
 | server is down, the state of its data can't be read | After a failed stack update the previous server would take over again, but can't read which release the data belong to. It looks again every minute; "server is up again" follows when it worked |
 | the previous server can't take over again | After a failed stack update the previous server is taking over again, but its services or the public address aren't back after 6 minutes. It goes on trying; "server is up again" follows when it worked |
 | the server restarted itself after a long break of its storage | The connection to the mail storage (Amazon EFS) was gone for 5 minutes or more, or it couldn't be reached when the server started. Once it was back, the server restarted itself. Nothing to do if mail works |
 | the DNS records weren't checked | The install of the new server went on, but Amazon Route 53 didn't answer when it checked the SPF, DKIM and DMARC records of your domains, or refused. Records that were there stay as they are. Run the command in the email, soon if you have just added a domain: other servers may refuse its mail until its records are there |
-| the new server couldn't be checked | The instance metadata of AWS didn't answer for 3 minutes after the reboot. The email has the command that makes the check later |
+| the new server couldn't be checked | The instance metadata of AWS didn't answer for 3 minutes at the end of the install. The email has the command that makes the check later |
 | the install can't start on a new instance | The new instance can't even begin the install; the email says why (the AWS CLI or the config bucket isn't available, or stage 2 was updated to a new release before stage 1). It repeats about every 35 minutes until an install works; a stack create or update fails at once instead. No "up again" email follows here: the instance can't record the failure anywhere, so when these emails stop, check that mail works |
 | ALARM: "...-no-mail-server-instance" | For 15 minutes AWS couldn't start any instance: no free capacity of the instance types. AWS keeps trying; for a server sooner, update the stack with On-Demand or a second instance type |
 | OK: "...-no-mail-server-instance" | An instance runs again (the install itself is reported by the emails above). One OK email also comes right after the alarm is made: when you first set AlertEmail on a running server and when you switch maintenance off. It only shows the emails arrive |
@@ -236,10 +239,10 @@ A failed stack create or update sends no email: the stack rolls back, and you se
 emails about a server that works but needs your help, or a previous server that can't take over again, come during a
 stack operation too.
 
-**What sends no email:** a server that runs, but whose mail doesn't work. AWS checks only that the instance runs. Let a
-monitoring service outside check it every few minutes: ports 25 and 587 (the answer starts with `220`) and 993. A check
-that also signs in to a mailbox sees more: a port can answer while the database behind it doesn't work. What to do
-then: [Troubleshooting](#troubleshooting).
+**What sends no email:** a server that runs, but whose mail doesn't work, unless its mail storage is the cause. AWS
+checks only that the instance runs. Let a monitoring service outside check it every few minutes: ports 25 and 587 (the
+answer starts with `220`) and 993. A check that also signs in to a mailbox sees more: a port can answer while the
+database behind it doesn't work. What to do then: [Troubleshooting](#troubleshooting).
 
 - **Use outside addresses.** When the server is down, it can't receive mail, so an address on one of its own
   domains would never get the alert. AdminEmail stays as it is; AlertEmail can be the same outside address or
@@ -593,8 +596,8 @@ and spam folders of both kinds after 30 days and learns from both, but a program
 
 Most stage 2 parameters can be changed with a stack update (**Use current template**): the instance type,
 Spot or On-Demand, the spam filter, the antivirus and the others. The update replaces the server with a new
-one that has the same data; mail is down for one and a half to two minutes, a little longer with the antivirus. The old
-server works until the new one has all its packages and files. If the new one fails to install, the stack rolls back and
+one that has the same data; mail is down for about half a minute, with the antivirus for about a minute. The old
+server works until the new one has all its packages and files and has restarted. If the new one fails to install, the stack rolls back and
 the old one goes on working, without any break if the new one hadn't taken over yet. In one case it needs your help:
 [If the previous server didn't stop](UPGRADING.md#if-the-previous-server-didnt-stop).
 
@@ -603,22 +606,25 @@ the old one goes on working, without any break if the new one hadn't taken over 
 The server is rebuilt on schedule (RebuildAfterDays). You can have a new one at once too, for an urgent security fix or a new
 `user-script.sh`, for example. The data stay in both ways below.
 
-**The server works: with a stack update.** Update the stage 2 stack in the CloudFormation console (**Use current template**)
-and change only RebuildAfterDays by one day, from 30 to 31 for example. Every change of a parameter makes a new server, and
-this one changes nothing else. If the value is 0 (no rebuild on schedule), don't take 1, which means a rebuild every week,
-but a number that is never reached, 3650 for example.
+**The server works: the new one first.** Run on the server:
 
-Mail is down for one and a half to two minutes, and if the new server fails to install, the old one goes on working (see
-[Changing the install settings](#changing-the-install-settings)). An update that changes no parameter doesn't replace the
-server.
+```
+sudo /mnt/mailserver/automation/replace-instance --planned "a security fix"
+```
 
-**The server is broken, or you can't update the stack: with a command.** Run on the server:
+The text goes to the event log (`/mnt/mailserver/log/instance.log`). A new server is installed while this one works, takes
+over after 5 to 8 minutes, and this one is deleted. Mail is down for about half a minute. If the new server fails to install, this one
+goes on working, and with AlertEmail you get an email. If the command can't begin now, while a stack update runs for example,
+the event log has a line `REPLACE ... not now` with the reason. In the CloudFormation console an update that changes only
+RebuildAfterDays by one day does the same.
+
+**The server is broken: at once.** The same command without `--planned`:
 
 ```
 sudo /mnt/mailserver/automation/replace-instance "the server is broken"
 ```
 
-The text goes to the event log. Mail is down for 6 to 10 minutes: this server is deleted first, then the new one is
+Mail is down for 6 to 10 minutes: this server is deleted first, then the new one is
 installed. So there is no way back to it if that install fails.
 
 The command first stops the services, usually within seconds. If it hangs for more than 5 minutes, or you can't log in,
@@ -667,7 +673,8 @@ shows who uses the mail storage. The server takes a snapshot every night at 04:1
 the state of that morning; a new server shows it from its first night on.
 
 - **Storage (EFS):** how much the server stores, as AWS bills it, and how that grew over 7 and 30 days, 3, 6 and 12
-  months; how much of it is in the cheaper Infrequent Access class; and what it holds: mail, deleted mailboxes,
+  months; how much of it is in the cheaper Infrequent Access class; what it costs a month by AWS's list prices, and what it
+  would cost without Infrequent Access; and what it holds: mail, deleted mailboxes,
   the web applications, the database, upgrade backups and dumps, and file overhead. A (?) next to each part
   explains it.
 - **Domains:** each domain's size, messages and mailboxes, its share and growth over 30 days, its deleted
@@ -693,8 +700,9 @@ the state of that morning; a new server shows it from its first night on.
 - **Infrequent Access minimum**: AWS counts every file in Infrequent Access as at least 128 KB. When mail nobody
   opened moves there (MailStorageLifecyclePolicy, 30 days by default), the storage grows by up to 128 KB per
   message in the statistics, at once: a mailbox of 5,000 small messages can count over 600 MB instead of 100 MB.
-  It still costs less than in Standard: Infrequent Access is about a twelfth of the Standard price per GB, small
-  file rounding included.
+  The bill still gets smaller, as a GB there costs about a twelfth of a GB in Standard: 100 GB of old mail with
+  messages of 33 KB on average count as about 410 GB, but cost about $12 a month instead of $34 (US West (Oregon)).
+  The larger the messages, the more you save; only messages up to 8 KB cost more there than in Standard.
 
 The first two stay the same as the mail grows, so their share shrinks: on a server with tens of GB of mail they
 are a few percent.
@@ -886,7 +894,10 @@ The function returns an empty string for a good password, or the message the for
 `user-script.sh` to the config bucket: every new server runs it once after a good install. It has 10 minutes, then it
 is stopped and the server goes on without the rest of it; put longer work in a cron job. If it fails or is stopped,
 the event log has a `USER` line. To run a new one now, [replace the server](#replacing-the-server-now). The template with
-instructions is `s3bucket/system/user-script.sh` in the repository.
+instructions is `s3bucket/system/user-script.sh` in the repository. The server isn't restarted after it: the services start
+then, and so does what the script has enabled (`systemctl enable`). So mail stands still while it runs: keep it short. If
+something takes effect only with a restart, a kernel parameter for example, make `reboot` the last command of the script: the
+install goes on after it, and the script isn't run again.
 
 ### fail2ban
 

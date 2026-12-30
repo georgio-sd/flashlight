@@ -13,6 +13,8 @@
 # Nothing in the loop below may touch the EFS, or this script would wait with the others: it reads that file only, and
 # whatever needs the EFS runs apart from it. It lives on the instance and doesn't depend on the mount either.
 #
+# While it lasts, nothing but this script can say that mail is down: after 10 minutes an email goes out, one for each break.
+#
 # What happens after a long break:
 # - The services are stopped here (services-shutdown waits while another instance has the EFS): nothing. A restart would
 #   start them, before services-shutdown looks for the other one's flag.
@@ -42,7 +44,9 @@ restarted=/usr/local/etc/efs-restarted
 # (gone at each boot) the EFS was mounted; it wasn't, and the mount is being tried
 mounted=/run/flashlight-efs-mounted
 trying=/run/flashlight-efs-trying
+# seconds without an answer: from "long" on the server restarts once the EFS is back; at "silent" an email says it is gone
 long=300
+silent=600
 until id=$(imds instance-id) && [ -n "$id" ]; do sleep 5; done
 
 # lease: "LEASE_EXPIRED LEASE_TIME" of the EFS; "none" if it isn't mounted, "unknown" if the kernel doesn't say it
@@ -100,6 +104,20 @@ kill_mariadb() {
 mark() {
   echo "$1 $2 $(date '+%F %T')" >> $restarted
   sync $restarted
+}
+
+# tell SECONDS: the EFS hasn't answered for so long, and mail is down: an email. It needs AWS and nothing of the EFS, but it
+# may take minutes (no network at all), so it goes out apart from the loop
+tell() {
+  local next="Once it answers, the server restarts itself, and another email follows"
+  acts || next="Once it answers, reboot the server: it doesn't do that itself, as efs-recover only watches here"
+  echo "the EFS hasn't answered for $1 seconds: an email goes out"
+  install-finish alert "server is DOWN, its mail storage doesn't answer" \
+    "The mail storage (Amazon EFS) hasn't answered for $(($1 / 60)) minutes. Mail is down: other servers keep it in their queues for a few days.
+
+$next.
+Next: look at Amazon EFS in the AWS Health Dashboard, and whether the security group of the file system still lets the server in (port 2049). If only this instance has the trouble, terminate it: the Auto Scaling group starts a new one, maybe in another zone." \
+    > /dev/null 2>&1 < /dev/null &
 }
 
 # recover SECONDS: after a break of so many seconds. Fails if it isn't known yet what to do: the next round asks again
@@ -176,7 +194,7 @@ Mail was down in that time. It works again a minute or two after the restart: th
   rm -f $restarted
 }
 
-longest=0 missing=0 reported="" rounds=0
+longest=0 missing=0 told="" reported="" rounds=0
 while sleep 15; do
   [ $((rounds++ % 5760)) = 0 ] && ! acts && echo "watching (a line a day)"
   read -r expired lease_time < <(lease)
@@ -185,6 +203,8 @@ while sleep 15; do
     if [ "$expired" = none ] && [ ! -f $mounted ]; then
       # not mounted yet: the boot, or its mount has failed
       [ $((missing % 4)) = 0 ] && try_mount
+      # (a new server before its READY: install-finish sends that email)
+      [ $((missing * 15)) = $silent ] && ! timeout 10 systemctl is-enabled -q flashlight-ready && tell $silent
     elif [ $missing = 20 ]; then
       # not mounted any more: the shutdown at first; after 5 minutes the server runs without this protection
       event WARN "efs-recover can't see whether the EFS answers (/proc/self/mountstats: ${expired:-no answer}): the server won't restart by itself after a long break of the connection"
@@ -200,12 +220,18 @@ while sleep 15; do
   if [ "$expired" -gt 0 ]; then
     echo "the EFS doesn't answer: lease_expired=$expired"
     [ "$expired" -gt $longest ] && longest=$expired
+    # (with its services stopped it isn't the server in service: another instance has the EFS)
+    if [ -z "$told" ] && [ $((expired + lease_time)) -ge $silent ]; then
+      told=1
+      services_run && tell $((expired + lease_time))
+    fi
     continue
   fi
   if [ -f $restarted ] && [ -z "$reported" ]; then
     reported=1
     report > /dev/null 2>&1 < /dev/null &
   fi
+  told=""
   if [ $longest -gt 0 ]; then
     seconds=$((longest + lease_time))
     if [ $seconds -lt $long ] || recover $seconds; then longest=0; fi

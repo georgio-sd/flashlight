@@ -27,6 +27,9 @@
 # way, and one more would take the EFS from it. If the versions file can't be read, it isn't known yet: it goes on
 # looking, with a WARN line and an email after 6 minutes.
 #
+# A planned replacement (replace-instance --planned) that this instance has begun: the group has two instances then. The new
+# one ends it at its READY: this one is terminated. Every other end is made here, as this one is the server that is left.
+#
 # imds and instance-log live in /usr/local/sbin
 export PATH=/usr/local/sbin:$PATH
 # an empty ID would make our own flag look foreign, so wait until the metadata answers
@@ -41,6 +44,45 @@ services_running="mariadb postfix dovecot httpd php-fpm opendkim crond"
 # On the instance: it is coming back into service after the instance named in it, and isn't done yet. The flag of that
 # instance goes first, so after a restart in the middle nothing else tells. (Second line: an email said it is down)
 coming_back=/usr/local/etc/coming-back
+
+# On the instance: a planned replacement runs, since when and why
+planned=/usr/local/etc/planned-replacement
+
+# end_planned: it is over without a new server ($over says why). The group is to have this instance only
+over=""
+end_planned() {
+  local since reason left=""
+  read -r since reason < $planned
+  # (Two tries only, as nobody looks at the flags meanwhile. If the group can't be changed now, it is tried again in a
+  # minute, for 3 hours)
+  if ! install-finish alone 2 > /dev/null; then
+    [ $(($(date +%s) - since)) -ge 10800 ] || return
+    left="
+The Auto Scaling group couldn't be made to have this server only. Look at it in the EC2 console (Instance management): terminate the other instance, if there is one, and set the desired capacity to 1."
+  fi
+  rm -f $planned
+  instance-log REPLACE "the planned replacement is over without a new server: $over. This server goes on (reason of the replacement: $reason)"
+  install-finish alert "a planned replacement failed, the server goes on" "The mail server was to be replaced by a new one ($reason). That didn't work: $over. The server goes on as before, and the next weekly check tries it again.
+$left
+Why it failed is in the event log, and the install log of the new server is in the config bucket, in install-logs/ (planned-...). Without such a log AWS may not have started a new server at all: the Activity tab of the Auto Scaling group says why (EC2 console; no capacity, for example). If it fails every week, the server gets no updates of its programs: look into it then."
+  over=""
+}
+
+# planned_check: this instance is in service. Has the attempt come to an end?
+planned_check() {
+  local since reason others now
+  read -r since reason < $planned
+  now=$(date +%s)
+  # (looked at once a minute; the group needs some seconds to start the new one)
+  [ $((now - since)) -ge 120 ] && [ $((now - looked)) -ge 60 ] || return
+  looked=$now
+  if [ -n "$over" ]; then :
+  elif [ $((now - since)) -ge 3600 ]; then over="no new server took over within an hour"
+  elif others=$(install-finish others) && [ -z "$others" ]; then over="the install of the new server failed"
+  fi
+  [ -z "$over" ] || end_planned
+}
+looked=0
 
 # down SERVICE...: those that don't run
 down() { local s; for s in "$@"; do systemctl is-active -q $s || echo -n "$s "; done; }
@@ -142,6 +184,12 @@ while true; do
       if [ -n "$taker" ] && ! gone "$taker"; then
         # (after a restart, services still running: back to the top, which stops them)
         [ -n "$stopped" ] || continue 2
+        # A planned replacement is done, and the new server should have terminated this one at its READY. 10 minutes after it
+        # this one goes by itself. (Not by turning itself off: the group would start another one, which would take over)
+        if [ -f $planned ]; then
+          ready=$(sed -n "s/^\([^ ]* [^ ]*\) $taker .* READY .*/\1/p" /mnt/mailserver/log/instance.log | tail -1)
+          if [ -n "$ready" ] && [ $(($(date +%s) - $(date -d "$ready" +%s))) -ge 600 ]; then install-finish leave > /dev/null; fi
+        fi
         continue
       fi
       [ -n "$taker" ] && last=$taker
@@ -194,6 +242,11 @@ Another email follows only if that install fails."
     instance-log RESUME "instance ${last:-?} is gone (terminated): EFS, services and the Elastic IP are back on this instance"
     [ -z "$alerted" ] || install-finish alert "server is up again" "The mail server is back in service, with all of its services and its public address."
     rm -f $coming_back
+    if [ -f $planned ]; then
+      over="the new server was gone before it was ready"
+      end_planned
+    fi
   fi
+  [ ! -f $planned ] || planned_check
   sleep 15
 done

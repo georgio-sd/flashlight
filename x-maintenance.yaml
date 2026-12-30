@@ -158,7 +158,8 @@ Parameters:
     Type: Number
     Description: >-
       Rebuild the server from scratch on current packages once it is this many days old: it is replaced on
-      the first Saturday-to-Sunday night (03:15) after that age; mail is down for 6 to 10 minutes. 0 turns it off
+      the first Saturday-to-Sunday night (03:15) after that age; the old server works until the new one is ready
+      to take over, and mail is down for about half a minute. 0 turns it off
     Default: 30
     MinValue: 0
   DiskVolumeSize:
@@ -432,9 +433,10 @@ Resources:
           - Effect: Allow
             Action: [ 'autoscaling:DescribeAutoScalingInstances', 'autoscaling:DescribeAutoScalingGroups' ]
             Resource: '*'
-          # replace-instance: the instance may only ask its own stack's ASG (old or new one during an update) to replace it
+          # replace-instance: the instance may only ask its own stack's ASG (old or new one during an update) to replace it,
+          # and to start a second one for a planned replacement (never more than MaxSize)
           - Effect: Allow
-            Action: 'autoscaling:TerminateInstanceInAutoScalingGroup'
+            Action: [ 'autoscaling:TerminateInstanceInAutoScalingGroup', 'autoscaling:SetDesiredCapacity' ]
             Resource: '*'
             Condition:
               StringEquals:
@@ -446,6 +448,10 @@ Resources:
           - Effect: Allow
             Action: 'elasticfilesystem:DescribeFileSystems'
             Resource: !GetAtt MailStorage.Arn
+          # and how much of it is the rounding of small files (metrics can't be limited to one file system; reading only)
+          - Effect: Allow
+            Action: 'cloudwatch:GetMetricStatistics'
+            Resource: '*'
           # install-finish: alert emails, and the check that the AlertEmail addresses are subscribed
           - !If
             - Alerts

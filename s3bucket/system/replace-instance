@@ -2,13 +2,77 @@
 # Copyright 2020-2026 Samson (https://github.com/georgio-sd)
 # SPDX-License-Identifier: LicenseRef-PolyForm-Shield-1.0.0 (see LICENSE)
 #
-# Stops the mail services cleanly and asks the Auto Scaling group to replace this instance.
-# The ASG keeps its desired capacity (1) and launches the new instance by its own allocation strategy.
-# usage: replace-instance "<reason>"        DRY_RUN=1 replace-instance "..." only logs what it would do
+# Replaces this server by a new one.
+# usage: replace-instance "<reason>"             at once: stops the mail services cleanly and asks the Auto Scaling group for
+#                                                a new instance in place of this one. Mail is down until that one is
+#                                                installed. For a server that goes anyway (the notice of a Spot interruption)
+#        replace-instance --planned "<reason>"   the new server first: the group starts a second instance, and this one works
+#                                                until it takes over (the price check, the scheduled rebuild)
+#        DRY_RUN=1 replace-instance ...          only logs what it would do
+# The group launches the new instance by its own allocation strategy.
+#
+# The course of a planned replacement, and what ends it:
+# - It is written down on this instance ($planned: since when, and why), and the group is asked to have two instances.
+# - The new one installs itself, takes the EFS over (this one stops its services then, services-shutdown), and at its READY
+#   makes the group have itself only: this one goes. Mail was down for about as long as in a change of settings.
+# - If it fails, it goes, and the group doesn't replace it. If it is gone without a word, the group starts one more. In both
+#   cases, and if none has taken over within an hour, services-shutdown on this instance ends the attempt: this one works
+#   (again), the group has it only, and an email says so. The next attempt is made by the next weekly check.
 #
 # imds and instance-log live in /usr/local/sbin, which is not in cron's PATH
 export PATH=/usr/local/sbin:$PATH
+planned=/usr/local/etc/planned-replacement
+mode=$1
+if [ "$mode" = --planned ]; then shift; fi
 reason=$1
+
+# not_now TEXT: no replacement this time, the server goes on
+not_now() {
+  instance-log REPLACE "reason=$reason; not now: $1. The next weekly check tries again"
+  exit 0
+}
+
+if [ "$mode" = --planned ]; then
+  [ -f /usr/local/etc/install-finish.env ] && . /usr/local/etc/install-finish.env
+  region=$(imds placement/region) id=$(imds instance-id)
+  [ -n "$region" ] && [ -n "$id" ] || not_now "the instance metadata don't answer"
+  [ ! -f $planned ] || not_now "another planned replacement runs"
+  install-finish busy
+  case $? in
+    0) not_now "a stack operation runs, and it may install a server of its own" ;;
+    2) not_now "CloudFormation doesn't say whether a stack operation runs" ;;
+  esac
+  read -r group max < <(aws autoscaling describe-auto-scaling-groups --region "$region" --output text \
+    --query "AutoScalingGroups[?Instances[?InstanceId=='$id']].[AutoScalingGroupName,MaxSize] | [0]" 2> /dev/null)
+  [[ "$max" =~ ^[0-9]+$ ]] || not_now "the Auto Scaling group can't be read"
+  # (a stage 2 template up to 1.6: the group has room for one instance only, so it is done the other way)
+  if [ $max -gt 1 ]; then
+    others=$(install-finish others) || not_now "the Auto Scaling group can't be read"
+    [ -z "$others" ] || not_now "the Auto Scaling group has another instance already (${others//$'\n'/, })"
+    # Between the stage 1 and the stage 2 update to a new release a new server would be of the new one, installed by the
+    # template of the old, and it would upgrade the data: this one couldn't come back then
+    theirs=$(timeout 1m aws s3 cp "s3://$BUCKET_CONFIG/upgrade-data" - --region "$region" 2> /dev/null |
+      sed -n 's/^this_release=\([0-9.]*\)$/\1/p')
+    ours=$(upgrade-data release)
+    [ -n "$theirs" ] || not_now "the installer in the config bucket can't be read"
+    [ "$theirs" = "$ours" ] || not_now "the installer in the config bucket is of Flashlight $theirs, this server of $ours: update stage 2 to $theirs first"
+    if [ "$DRY_RUN" = 1 ]; then
+      instance-log REPLACE "reason=$reason; dry run: a new server would be installed first, and this one work until it takes over"
+      exit 0
+    fi
+    # (written down first, so that the attempt has an end whatever happens next)
+    echo "$(date +%s) $reason" > $planned
+    sync $planned
+    if ! err=$(aws autoscaling set-desired-capacity --auto-scaling-group-name "$group" --desired-capacity 2 \
+        --region "$region" 2>&1 > /dev/null); then
+      rm -f $planned
+      not_now "the group didn't take the request for a second instance (${err//$'\n'/ })"
+    fi
+    instance-log REPLACE "reason=$reason; a new server is installed first, this one works until it takes over"
+    exit 0
+  fi
+fi
+
 instance-log REPLACE "reason=$reason"
 if [ "$DRY_RUN" = 1 ]; then
   instance-log REPLACE "dry run: services would be stopped and the ASG asked to replace this instance"
@@ -20,6 +84,15 @@ fi
 services_efs="mariadb postfix dovecot httpd php-fpm opendkim"
 [ -f /usr/local/etc/flashlight-services ] && . /usr/local/etc/flashlight-services
 systemctl stop $(printf '%s\n' $services_efs | grep -vxE 'crond|autoshutdown')
+# In the middle of a planned replacement (AWS takes this Spot instance back while the new server is being installed) the new
+# one is on its way already: one more would only take the EFS from it
+if [ -f $planned ]; then
+  others=$(install-finish others)
+  if [ -n "$others" ]; then
+    instance-log STOP "services stopped; the new server of the planned replacement is on its way (${others//$'\n'/, }), so the ASG isn't asked for another one"
+    install-finish leave > /dev/null && exit 0
+  fi
+fi
 instance-log STOP "services stopped, asking the ASG to replace this instance"
 if ! aws autoscaling terminate-instance-in-auto-scaling-group --instance-id "$(imds instance-id)" \
      --no-should-decrement-desired-capacity --region "$(imds placement/region)"; then

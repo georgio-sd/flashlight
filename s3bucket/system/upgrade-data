@@ -55,8 +55,8 @@
 # to migrations (configs that Flashlight owns are simply replaced, web applications are updated by version). A user
 # can skip releases: all steps from the data's release up to this one run in a row.
 #
-this_release=1.6
-releases="1.1 1.2 1.3 1.4 1.5 1.6"
+this_release=1.7
+releases="1.1 1.2 1.3 1.4 1.5 1.6 1.7"
 # Data older than the first of them are refused (check): bridge is the last release that upgrades those
 bridge=1.4
 # the steps that have a migration script, e.g. "1.1-1.2 1.4-1.5"
@@ -557,7 +557,7 @@ case "$1" in
     # closes nothing.
     # While this instance has the EFS, the open upgrade is its own: no install gets past run with another one open (run
     # brings it back, or stops the install), run alone opens one, and only the instance that has the EFS runs it.
-    # Another install's can be there only after that instance took the EFS over (after our reboot, base.sh's guard has
+    # Another install's can be there only after that instance took the EFS over (at READY, when base.sh's guard has just
     # ended): it is left to it. If one was there all the same, it is closed too, with a warning: from READY on the
     # server works on these data, and with the upgrade left open the next install would bring back its old backup.
     # A short failure of the EFS is waited out (25 seconds). If the mark stays, the upgrade is still open, and the next
@@ -641,7 +641,7 @@ case "$1" in
       exit 2
     fi
     [ -n "$pending" ] || exit 0
-    # This instance's own upgrade: its install was good (it reboots only then), only READY is missing. But another
+    # This instance's own upgrade: its install was good (services-shutdown runs only then), only READY is missing. But another
     # install that found the upgrade open may have begun to bring its backup back (restore: failed/, restored/)
     if ! own $pending; then
       echo "another instance's upgrade isn't finished ($pending), the data may be changed in part"

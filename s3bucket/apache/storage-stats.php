@@ -77,6 +77,19 @@ function pct(?float $part, ?float $whole, int $dec = 1): ?string
     return number_format(100 * $part / $whole, $dec) . '%';
 }
 
+// an amount of dollars: cents below $10
+function usd(float $v): string
+{
+    return '$' . number_format($v, $v < 10 ? 2 : 0);
+}
+
+// a price per GB: all its digits, at least the cents ($0.30, $0.025)
+function unit_price($v): string
+{
+    [$whole, $rest] = explode('.', number_format((float)$v, 6, '.', ''));
+    return '$' . $whole . '.' . str_pad(rtrim($rest, '0'), 2, '0');
+}
+
 // a CSV cell that a spreadsheet won't read as a formula
 function csv_cell($v)
 {
@@ -86,7 +99,7 @@ function csv_cell($v)
     return $v;
 }
 
-// a line chart as inline SVG: $series = [[name, css class, [date => bytes|null, ...]], ...]
+// a line chart as inline SVG: $series = [[name, css class, [date => bytes|null, ...]], ...]; the first one lies on top
 function chart(array $series, string $label): string
 {
     $dates = [];
@@ -139,7 +152,7 @@ function chart(array $series, string $label): string
         }
     }
     $index = array_flip($dates);
-    foreach ($series as [$name, $class, $points]) {
+    foreach (array_reverse($series) as [$name, $class, $points]) {
         $pts = [];
         foreach ($points as $d => $v) {
             if ($v !== null) {
@@ -158,8 +171,23 @@ function chart(array $series, string $label): string
     return $svg . '</div>';
 }
 
-// a horizontal bar of shares: $parts = [[name, css class, bytes], ...]
-function bar(array $parts, string $label): string
+// the bar itself: $parts = [[css class, value], ...]. It is as long as their sum is of $whole, so both its ends are round
+function segments(array $parts, float $whole, string $label): string
+{
+    $sum = array_sum(array_map(fn($p) => max(0, (float)$p[1]), $parts));
+    $svg = '<svg class="bar" width="' . round(100 * $sum / $whole, 3) . '%" viewBox="0 0 100 10" preserveAspectRatio="none" '
+        . 'role="img" aria-label="' . h($label) . '">';
+    $at = 0.0;
+    foreach ($parts as [$class, $v]) {
+        $w = 100 * max(0, (float)$v) / $sum;
+        $svg .= '<rect class="' . h($class) . '" x="' . round($at, 3) . '" width="' . round($w, 3) . '" height="10"/>';
+        $at += $w;
+    }
+    return $svg . '</svg>';
+}
+
+// a horizontal bar of shares: $parts = [[name, css class, bytes], ...]. $list: its legend with a line for each part
+function bar(array $parts, string $label, bool $list = false): string
 {
     $total = 0;
     foreach ($parts as $p) {
@@ -168,14 +196,8 @@ function bar(array $parts, string $label): string
     if ($total <= 0) {
         return '';
     }
-    $svg = '<svg class="bar" viewBox="0 0 100 10" preserveAspectRatio="none" role="img" aria-label="' . h($label) . '">';
-    $at = 0.0;
-    foreach ($parts as [$name, $class, $v]) {
-        $w = 100 * max(0, (float)$v) / $total;
-        $svg .= '<rect class="' . h($class) . '" x="' . round($at, 3) . '" width="' . round($w, 3) . '" height="10"/>';
-        $at += $w;
-    }
-    $svg .= '</svg><div class="legend">';
+    $svg = segments(array_map(fn($p) => [$p[1], $p[2]], $parts), $total, $label)
+        . '<div class="legend' . ($list ? ' list' : '') . '">';
     foreach ($parts as $p) {
         [$name, $class, $v] = $p;
         $svg .= '<span><svg class="key" viewBox="0 0 10 10" aria-hidden="true"><rect class="' . h($class)
@@ -326,7 +348,7 @@ if ($csv && $last) {
     --bg: #eef1f5; --surface: #ffffff; --fg: #17202b; --muted: #5b6675; --line: #d6dce4;
     --accent: #b86f00; --accent-soft: #fff1d6; --row-off: #f6f8fa;
     --flag-bg: #fef3c7; --flag-fg: #8a3a00;
-    --std: #1e40af; --ia: #93c5fd; --mail: #2563eb; --trash: #d97706; --other: #9ca3af;
+    --total: #f97316; --std: #1e40af; --ia: #93c5fd; --mail: #2563eb; --trash: #d97706; --other: #9ca3af;
     --web: #0d9488; --db: #7c3aed; --bk: #be185d;
     --d1: #2563eb; --d2: #ea580c; --d3: #059669; --d4: #7c3aed; --d5: #db2777; --d6: #6b7280;
     --font: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
@@ -338,7 +360,7 @@ if ($csv && $last) {
       --bg: #10151c; --surface: #18202a; --fg: #e6ebf1; --muted: #93a0af; --line: #273240;
       --accent: #f0a73a; --accent-soft: #2b2316; --row-off: #1d2632;
       --flag-bg: #3a2a10; --flag-fg: #fbbf24;
-      --std: #93c5fd; --ia: #1d4ed8; --mail: #60a5fa; --trash: #f59e0b; --other: #6b7280;
+      --total: #fb923c; --std: #93c5fd; --ia: #1d4ed8; --mail: #60a5fa; --trash: #f59e0b; --other: #6b7280;
       --web: #2dd4bf; --db: #a78bfa; --bk: #f472b6;
       --d1: #60a5fa; --d2: #fb923c; --d3: #34d399; --d4: #a78bfa; --d5: #f472b6; --d6: #9ca3af;
       color-scheme: dark;
@@ -377,15 +399,25 @@ if ($csv && $last) {
   .pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 32px; }
   .block { display: grid; gap: 8px; min-width: 0; align-content: start; }
   .block .title { font-size: 13px; font-weight: 650; }
-  svg.bar { width: 100%; height: 26px; border-radius: 6px; display: block; }
+  /* two blocks in one half */
+  .column { display: grid; gap: 22px; min-width: 0; align-content: start; }
+  /* the price: a bar for now and one for all in Standard, on one scale */
+  .cost { display: grid; grid-template-columns: max-content minmax(0, 1fr) max-content; gap: 8px 12px; align-items: center;
+          font-size: 13px; }
+  .cost > div { display: contents; }
+  .cost .sum { font-weight: 650; font-size: 15px; font-variant-numeric: tabular-nums; text-align: right; }
+  .cost svg.bar { height: 16px; border-radius: 4px; }
+  .cost-now { font-size: 22px; font-weight: 650; line-height: 1.2; font-variant-numeric: tabular-nums; }
+  svg.bar { height: 26px; border-radius: 6px; display: block; }
   svg.chart { width: 100%; height: auto; display: block; }
   .legend { display: flex; flex-wrap: wrap; gap: 6px 20px; font-size: 13px; color: var(--muted); }
   .legend > span { display: inline-flex; align-items: center; gap: 6px; }
+  .legend.list { flex-direction: column; }
   svg.key { width: 14px; height: 10px; }
   .grid { stroke: var(--line); stroke-width: 1; }
   .axis { fill: var(--muted); font-size: 11px; font-family: var(--font); }
   .line { fill: none; stroke-width: 2.5; stroke-linejoin: round; }
-  .c-total { fill: var(--fg); stroke: var(--fg); } .c-std { fill: var(--std); stroke: var(--std); }
+  .c-total { fill: var(--total); stroke: var(--total); } .c-std { fill: var(--std); stroke: var(--std); }
   .c-ia { fill: var(--ia); stroke: var(--ia); } .c-mail { fill: var(--mail); } .c-trash { fill: var(--trash); }
   .c-other { fill: var(--other); } .c-web { fill: var(--web); } .c-db { fill: var(--db); } .c-bk { fill: var(--bk); }
   /* the "?" of a legend entry and its note (a popover in the top layer; hidden where the browser has no popover) */
@@ -439,7 +471,10 @@ if ($csv && $last) {
                   background: var(--surface); color: var(--fg); }
   footer { display: flex; flex-wrap: wrap; gap: 8px 24px; justify-content: space-between; padding-top: 16px;
            border-top: 1px solid var(--line); color: var(--muted); font-size: 13px; }
-  @media (max-width: 720px) { .pair { grid-template-columns: 1fr; } body { padding-top: 24px; } h1 { font-size: 24px; } }
+  @media (max-width: 720px) { .pair { grid-template-columns: 1fr; } body { padding-top: 24px; } h1 { font-size: 24px; }
+    .cost { grid-template-columns: minmax(0, 1fr); }
+    .cost > div { display: grid; grid-template-columns: minmax(0, 1fr) max-content; gap: 4px 12px; align-items: center; }
+    .cost svg.bar { grid-area: 2 / 1 / 3 / 3; } }
 </style>
 </head>
 <body>
@@ -492,19 +527,82 @@ if ($csv && $last) {
     </div>
 <?php if ($efs === null): ?>
     <p class="muted">The size AWS bills wasn't available in this snapshot (see the errors above).</p>
-<?php else: ?>
+<?php else:
+    // The price by AWS's list prices that storage-stats has written down. $files: what the files in Infrequent Access really
+    // take, in 4 KB blocks as in Standard. AWS counts each of them as at least 128 KB, and only there
+    $std = (float)$last['efs_standard_bytes'];
+    $ia = (float)$last['efs_ia_bytes'];
+    $priced = $last['price_date'] !== null;
+    $files = $last['efs_ia_rounding_bytes'] === null ? null : max(0, $ia - (float)$last['efs_ia_rounding_bytes']);
+    $per_gb = $priced ? [unit_price($last['price_standard']), unit_price($last['price_ia'])] : null;
+    $moved = 'Files nobody opened for the period of the MailStorageLifecyclePolicy setting (30 days by default) move here';
+    if ($ia <= 0) {
+        $ia_note = $moved . ($priced ? ", where a GB costs $per_gb[1] a month instead of $per_gb[0]" : ': cheaper storage')
+            . '. Zero while the storage is younger than that period, or if the setting is off.';
+    } else {
+        $ia_note = $moved . ' and return to Standard on their first read. '
+            . ($priced ? "A GB costs $per_gb[1] a month here, $per_gb[0] in Standard."
+                : 'A GB costs much less here than in Standard.')
+            . ' But AWS counts every file as at least 128 KB' . ($files === null ? '.'
+                : ': these files take ' . bytes($files) . ' and count as ' . bytes($ia) . '.');
+    }
+?>
     <div class="pair">
+      <div class="column">
       <div class="block"><span class="title">By storage class</span>
         <?= bar([['Standard', 'c-std', $last['efs_standard_bytes'], 'New files and files read recently, billed at the '
                 . 'full rate.'],
-            ['Infrequent Access', 'c-ia', $last['efs_ia_bytes'], 'Files nobody opened for the period of the '
-                . 'MailStorageLifecyclePolicy setting (30 days by default) move here: cheaper storage, with a small fee '
-                . 'per read. A file returns to Standard on its first read. Zero while the storage is younger than that '
-                . 'period. AWS counts every file here as at least 128 KB, so small messages count several times their '
-                . 'size, still for less than in Standard (about a twelfth of its price per GB).']]
+            ['Infrequent Access', 'c-ia', $last['efs_ia_bytes'], $ia_note]]
             + ((float)$last['efs_archive_bytes'] > 0 ? [2 => ['Archive', 'c-other', $last['efs_archive_bytes'],
                 'Files nobody opened for a long time: the cheapest storage, with a higher fee per read.']] : []),
             'Storage by class') ?>
+      </div>
+<?php if ($priced):
+    $gb = 1073741824;
+    $parts = [['c-std', $std / $gb * (float)$last['price_standard']], ['c-ia', $ia / $gb * (float)$last['price_ia']]];
+    $now = $parts[0][1] + $parts[1][1];
+    $note = 'AWS\'s list price' . ($ia > 0 ? 's' : '') . " for this region ($last[price_date]), before taxes: "
+        . "$per_gb[0] per GB a month" . ($ia > 0 ? " in Standard, $per_gb[1] in Infrequent Access." : '.');
+    if ($ia > 0 && $files !== null) {
+        $note .= ' "Without Infrequent Access" is the price of the same files if all of them were in Standard, where they '
+            . 'take ' . bytes($std + $files) . '.';
+    }
+    if ($ia > 0) {
+        $note .= ' Not included: the fees for reading files in Infrequent Access and moving them there ('
+            . unit_price($last['price_ia_access']) . ' per GB).';
+    }
+?>
+      <div class="block"><div><span class="title">Price per month</span><?= tip('the price', $note) ?></div>
+<?php if ($ia <= 0 || $files === null): ?>
+        <span class="cost-now"><?= h(usd($now)) ?></span>
+<?php if ($ia <= 0): ?>
+        <p class="muted">Nothing is in Infrequent Access now.</p>
+<?php endif ?>
+<?php else:
+    $without = ($std + $files) / $gb * (float)$last['price_standard'];
+    $share = pct(abs($without - $now), $without, 0);
+    // the difference of the two amounts as they are shown
+    $digits = $without < 10 ? 2 : 0;
+    $saved = $now < 10 && $without >= 10 ? $without - $now : round($without, $digits) - round($now, $digits);
+    if (usd($without) === usd($now) || abs($saved) < 0.005) {
+        $result = 'makes no difference to the price now.';
+    } elseif ($saved > 0) {
+        $result = 'saves about ' . usd($saved) . ' a month (' . $share . ').';
+    } else {
+        $result = 'costs about ' . usd(-$saved) . ' more a month: most of the files there are very small.';
+    }
+?>
+        <div class="cost">
+          <div><span>Now</span><?= segments($parts, max($now, $without), 'The price now') ?>
+            <span class="sum"><?= h(usd($now)) ?></span></div>
+          <div><span>Without Infrequent Access</span>
+            <?= segments([['c-std', $without]], max($now, $without), 'The price without Infrequent Access') ?>
+            <span class="sum"><?= h(usd($without)) ?></span></div>
+        </div>
+        <p class="muted">Infrequent Access <?= h($result) ?></p>
+<?php endif ?>
+      </div>
+<?php endif ?>
       </div>
       <div class="block"><span class="title">By content</span>
 <?php
@@ -534,7 +632,7 @@ else:
         . 'logs and spam filter data.']];
 endif;
 ?>
-        <?= bar($parts, 'Storage by content') ?>
+        <?= bar($parts, 'Storage by content', true) ?>
       </div>
     </div>
 <?php endif ?>

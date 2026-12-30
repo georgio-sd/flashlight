@@ -158,7 +158,8 @@ Parameters:
     Type: Number
     Description: >-
       Rebuild the server from scratch on current packages once it is this many days old: it is replaced on
-      the first Saturday-to-Sunday night (03:15) after that age; mail is down for 6 to 10 minutes. 0 turns it off
+      the first Saturday-to-Sunday night (03:15) after that age; the old server works until the new one is ready
+      to take over, and mail is down for about half a minute. 0 turns it off
     Default: 30
     MinValue: 0
   DiskVolumeSize:
@@ -451,9 +452,10 @@ Resources:
           - Effect: Allow
             Action: [ 'autoscaling:DescribeAutoScalingInstances', 'autoscaling:DescribeAutoScalingGroups' ]
             Resource: '*'
-          # replace-instance: the instance may only ask its own stack's ASG (old or new one during an update) to replace it
+          # replace-instance: the instance may only ask its own stack's ASG (old or new one during an update) to replace it,
+          # and to start a second one for a planned replacement (never more than MaxSize)
           - Effect: Allow
-            Action: 'autoscaling:TerminateInstanceInAutoScalingGroup'
+            Action: [ 'autoscaling:TerminateInstanceInAutoScalingGroup', 'autoscaling:SetDesiredCapacity' ]
             Resource: '*'
             Condition:
               StringEquals:
@@ -465,6 +467,10 @@ Resources:
           - Effect: Allow
             Action: 'elasticfilesystem:DescribeFileSystems'
             Resource: !GetAtt MailStorage.Arn
+          # and how much of it is the rounding of small files (metrics can't be limited to one file system; reading only)
+          - Effect: Allow
+            Action: 'cloudwatch:GetMetricStatistics'
+            Resource: '*'
           # install-finish: alert emails, and the check that the AlertEmail addresses are subscribed
           - !If
             - Alerts
@@ -576,12 +582,12 @@ Resources:
           - |
             #!/bin/bash
             # The release of this template. Every release changes this line, so a stage 2 update to it replaces the instance
-            export FLASHLIGHT_TEMPLATE=1.6
+            export FLASHLIGHT_TEMPLATE=1.7
             #
             # The stack. STACK_TIMEOUT: the minutes of the CreationPolicy of the group below, change the two together
             export STACK=${AWS::StackName}
             export AWS_REGION=${AWS::Region}
-            export STACK_TIMEOUT=100
+            export STACK_TIMEOUT=105
             export BUCKET_CONFIG=${bucketconfig}
             export MAIL_STORAGE=${MailStorage}
             export EIP_ID=${eipid}
@@ -663,11 +669,23 @@ Resources:
               exit 1
             }
             #
-            # The AWS CLI, then the course of the install (system/install-start) from the config bucket
+            # The AWS CLI, then the course of the install (system/install-start) from the config bucket. It restarts the server in
+            # the middle; the second part runs without this script, by a service (flashlight-install)
             cd /root
             say "Flashlight $FLASHLIGHT_TEMPLATE, stack $STACK: installing the AWS CLI, at most 5 minutes"
             timeout -k 1m 5m dnf install -y awscli2
             command -v aws > /dev/null || give_up "the AWS CLI couldn't be installed"
+            # From here on every aws of root (services, sudo, cron) goes through /usr/sbin/aws: that folder is searched before
+            # /usr/bin. At its start the AWS CLI looks at every entry of /etc (python3-distro). Two of them, crontab and
+            # letsencrypt, are links to the EFS after the takeover, and while the EFS doesn't answer, aws would hang there.
+            # UNIXCONFDIR sends it to an empty folder instead
+            if [ /usr/sbin -ef /usr/bin ]; then
+              say "WARNING: /usr/sbin and /usr/bin are one folder, so there is no /usr/sbin/aws: aws hangs while the EFS doesn't answer"
+            else
+              printf '%s\n' '#!/bin/sh' "# Flashlight (2-deployment.yaml): keeps the AWS CLI out of /etc, where links to the EFS are" \
+                'UNIXCONFDIR=/usr/share/empty exec /usr/bin/aws "$@"' > /usr/sbin/aws
+              chmod 755 /usr/sbin/aws
+            fi
             say "downloading install-start from the config bucket $BUCKET_CONFIG"
             timeout 1m aws s3 cp s3://$BUCKET_CONFIG/install-start /root/ || give_up "install-start can't be downloaded from the config \
             bucket $BUCKET_CONFIG. If stage 2 has just been updated to Flashlight $FLASHLIGHT_TEMPLATE, stage 1 must be updated to it first"
@@ -675,7 +693,7 @@ Resources:
             bash /root/install-start
             rc=$?
             rm -f /root/install-start
-            # 0: a good install. 10: it failed, and install-finish has reported it
+            # 0: the first part is done. 10: it failed, and install-finish has reported it
             case $rc in 0 | 10) exit $rc ;; esac
             #
             # It stopped (3, its last line says why) or broke off. What it started may still run and goes first. Then install-finish
@@ -715,15 +733,17 @@ Resources:
     # together
     CreationPolicy:
       ResourceSignal:
-        Timeout: PT100M
+        Timeout: PT105M
     Properties:
       DesiredCapacity: 1
       MinSize: 1
-      # one mail server per storage: replacements (spot, price check, scheduled rebuild) terminate first,
-      # then the ASG launches the new instance; a stack update creates a separate ASG
-      MaxSize: 1
+      # one mail server per storage. A second instance is there only during a planned replacement (price check, scheduled
+      # rebuild): the new one installs itself, takes over, and the old one goes (replace-instance). A Spot interruption
+      # terminates first, then the ASG launches the new instance; a stack update creates a separate ASG
+      MaxSize: 2
       VPCZoneIdentifier: [ !Ref PubSubnetA, !Ref PubSubnetB, !If [ ThreeAZoneConf, !Ref PubSubnetC, !Ref 'AWS::NoValue' ] ]
-      TerminationPolicies: [ OldestInstance ]
+      # (if the group ever chooses by itself which one goes, it isn't the one that works)
+      TerminationPolicies: [ NewestInstance ]
       # the count of running instances, for the NoInstanceAlarm (group metrics cost nothing)
       MetricsCollection: !If
       - Alerts

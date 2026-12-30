@@ -2,10 +2,18 @@
 # Copyright 2020-2026 Samson (https://github.com/georgio-sd)
 # SPDX-License-Identifier: LicenseRef-PolyForm-Shield-1.0.0 (see LICENSE)
 #
+# The install of the server, in two parts with a restart between them (install-start):
+#   base.sh prepare    all that doesn't need the data: the system, the packages, the programs' settings. The server in service
+#                      works on meanwhile
+#   base.sh takeover   takes the EFS over from it, then the data and what is made from them. Mail stands still meanwhile, and
+#                      nothing is left that needs a restart: the new kernel and all settings of the system are there already
+#   base.sh            both, one after the other (a stage 2 template up to 1.4 runs it so, and restarts the server at the end)
+#
 # A systemd unit of its own for this script and all it starts, flashlight-base.scope: the install guard (below) stops it by
 # this name, which means nothing else once it has ended. systemd-run --scope only moves the process there, so the
 # environment, the time limit and the exit code are as without it.
-[ "$1" = in-scope ] || exec systemd-run --scope --quiet --collect --unit=flashlight-base "$0" in-scope
+[ "$1" = in-scope ] || exec systemd-run --scope --quiet --collect --unit=flashlight-base "$0" in-scope "$@"
+part=$2
 #
 # The stack's variables come from UserData. Without them some steps would act on empty values (an empty
 # domain list, for example, would delete every DKIM key), so stop before touching anything.
@@ -13,6 +21,9 @@ for var in EIP_ID EIP AWS_REGION STACK MAIL_STORAGE BUCKET_CONFIG TIMEZONE ADMIN
     DOMAIN_NAMES DOMAIN_ZONE_IDS ADMIN_DOMAIN MAIL_DOMAIN REBUILD_AFTER_DAYS ANTISPAM ATTACHMENT_POLICY ANTIVIRUS; do
   [ -n "${!var}" ] || { echo "base.sh: $var is not set, nothing done"; exit 1; }
 done
+#
+# The first install on this EFS has been finished (install-finish writes it)
+flag=/mnt/mailserver/flag
 #
 # EC2 instance metadata (IMDSv2: get a token, then ask with it)
 imds() {
@@ -60,6 +71,12 @@ restart_unit() {
   systemctl daemon-reload
 }
 #
+# A service that starts at the boot. It is only remembered here: all of them are enabled together at the end of the install.
+# Until then a restart of this server starts none of them, half configured, or on the data of the server in service
+# usage: at_boot UNIT ...
+boot_units=""
+at_boot() { boot_units="$boot_units $*"; }
+#
 # The admin's own settings file of a program, on EFS: created once with an explanation, then never changed
 # (our files are rewritten at every install; settings that must survive upgrades go to these files)
 # usage: custom_file PATH "comment line" ...
@@ -86,6 +103,8 @@ stop_install() { echo "base.sh stopped itself: $1"; exit 1; }
 # A file that the script uses must be in this list (and in the stage 1 Files list). upgrade-data takes the migrations
 # and the applications' packages from the folder too (FLASHLIGHT_FILES). It is deleted at the end of the script.
 export FLASHLIGHT_FILES=/root/flashlight-files
+# (the calendar's programs as they are to be, put together from their packages: both parts use them)
+cal_files=$FLASHLIGHT_FILES/calendar
 efs_rpm=amazon-efs-utils-4.0.2-1.fl2.el10.x86_64.rpm
 rspamd_rpm=rspamd-4.3.5-1.el10.x86_64.rpm
 pfa_tar=postfixadmin-v4.0.7-php74.tar.gz
@@ -130,24 +149,81 @@ get_files() {
 # job of the previous server is just running from the EFS)
 put() { install -m 644 $FLASHLIGHT_FILES/$1 $2; }
 #
+# files_state FOLDER NAME...: what FOLDER/NAME has, a line for each file, folder and link (its path, kind, rights, owner, a
+# link's target) and one more for each file, with the checksum of its content. An answer of the EFS takes some milliseconds,
+# so 16 files are read at the same time: 1800 of them take two seconds, one after the other 12
+files_state() {
+  (
+    cd $1
+    shift
+    find "$@" -printf '%p\t%y\t%m %U:%G %l\n' || true
+    find "$@" -type f -print0 | xargs -0 -r -P 16 -n 10 md5sum | sed -E 's/^([0-9a-f]+) [ *](.*)$/\2\tmd5\t\1/' || true
+  ) 2> /dev/null | LC_ALL=C sort
+}
+# same_files FROM TO NAME...: makes TO/NAME, on the EFS, the same as FROM/NAME, on the instance's disk. What differs or is
+# missing is written, 16 files at the same time, what isn't in FROM is deleted, and the rest stays as it is
+same_files() {
+  local from=$1 to=$2 new=$FLASHLIGHT_FILES/state-new old=$FLASHLIGHT_FILES/state-old todo=$FLASHLIGHT_FILES/state-todo
+  shift 2
+  files_state $from "$@" > $new
+  # (with an empty list everything would be deleted, and without a checksum a difference isn't seen)
+  if [ ! -s $new ] || [ "$(grep -c $'\tf\t' $new)" != "$(grep -c $'\tmd5\t' $new)" ]; then
+    stop_install "$from can't be read, so $to wasn't changed"
+  fi
+  files_state $to "$@" > $old
+  # gone, or of another kind now (a folder in place of a file)
+  LC_ALL=C comm -13 <(grep -v $'\tmd5\t' $new | cut -f 1,2) <(grep -v $'\tmd5\t' $old | cut -f 1,2) | cut -f 1 > $todo-gone
+  sed "s|^|$to/|" $todo-gone | xargs -r -d '\n' rm -rf
+  LC_ALL=C comm -23 $new $old | cut -f 1 | uniq > $todo
+  # the folders first (two copies at the same time could both want to make one); all of them have the same rights
+  LC_ALL=C comm -12 $todo <(grep $'\td\t' $new | cut -f 1) | sed "s|^|$to/|" | xargs -r -d '\n' install -d -m 755 -o root -g root
+  LC_ALL=C comm -23 $todo <(grep $'\td\t' $new | cut -f 1) > $todo-files
+  (cd $from; xargs -r -d '\n' -P 16 -n 10 cp -d --preserve=mode,ownership --parents -t $to < $todo-files)
+  echo "same_files: $to: $(wc -l < $todo-files) files written, $(wc -l < $todo-gone) things deleted"
+}
+#
+# rspamd_conf FILE LINE...: a file of our Rspamd settings (local.d is merged into Rspamd's defaults)
+rspamd_conf() {
+  local file=/etc/rspamd/local.d/$1
+  shift
+  printf '%s\n' "# Flashlight's Rspamd settings. DON'T EDIT: rewritten at every install from the Flashlight release." \
+    "# Your own settings go to /mnt/mailserver/etc/rspamd/override.d (see the README there)." "$@" > $file
+}
+#
+# signatures FOLDER: are the virus signatures there? get_signatures: downloads them onto the instance's disk
+signatures() { ls $1/main.c[lv]d $1/daily.c[lv]d > /dev/null 2>&1; }
+get_signatures() {
+  local try rc
+  for try in 1 2 3; do
+    rc=0
+    freshclam --quiet || rc=$?
+    # (1: they are up to date)
+    if [ $rc -le 1 ]; then return; fi
+    if [ $try -lt 3 ]; then sleep 30; fi
+  done
+  stop_install "the virus signatures can't be downloaded (freshclam, exit $rc)"
+}
+#
 # later EVENT TEXT: a line for the event log from the time before this instance has the EFS (see "Taking the EFS over"):
 # it is written with the BOOT line
 later() { printf '%s\t%s\n' "$1" "$2" >> /root/events-later; }
 #
 # ---------------------------------------------------------------------------------------------------------------------
+# The first part (not indented: it goes down to "Taking the EFS over")
+if [ "$part" != takeover ]; then
+#
 # The preparation. A server that is in service must not notice it: nothing of it is changed here, and nothing on the EFS.
 # Whatever comes from outside (packages, files of the config bucket) belongs in this part
 #
 # Setting up system settings
 timedatectl set-timezone $TIMEZONE
 hostnamectl set-hostname $MAIL_DOMAIN
-flag=/mnt/mailserver/flag
 systemctl stop crond
 #
 # root's shell doesn't ask at every rm, mv and cp (the image's aliases; an image without these files is fine too)
 sed -i 's/^alias/#alias/' /root/.*hrc || true
 #
-# Disabling IPv6 (the VPC has no IPv6; the kernel parameter takes effect after the final reboot)
+# Disabling IPv6 (the VPC has no IPv6; the kernel parameter takes effect after the restart)
 grubby --update-kernel ALL --args ipv6.disable=1
 sed -i "s/^udp6\(.*\)/#udp6\1/; s/^tcp6\(.*\)/#tcp6\1/" /etc/netconfig
 #
@@ -158,7 +234,7 @@ systemctl disable amazon-ssm-agent
 # every key login that the key files don't settle, as user ec2-instance-connect, which the metadata rule below
 # refuses (root only). Overriding its setting with "AuthorizedKeysCommand none" only traded that error for another
 # ("AuthorizedKeysCommand path is not absolute"). The server is entered with the stack's key pair; a removed package
-# doesn't come back with updates. The install reboots at the end, so sshd reads its config without it.
+# doesn't come back with updates. The restart follows, so sshd reads its config without it.
 dnf remove -y ec2-instance-connect
 #
 # Disabling nm-cloud-setup: it sets up extra private IPs and network interfaces from the instance metadata, and the
@@ -457,24 +533,671 @@ sysctl -p /etc/sysctl.d/90-flashlight-inotify.conf
 # The virus signatures (stack parameter Antivirus), if the EFS doesn't have them yet, as the scanner has just been switched
 # on: 100+ MB, onto the instance's disk for now. Not before the swap is there: checking them takes about 1 GB of memory.
 # clamd doesn't start without them, so if they can't be had, the install ends here. If the EFS has them, nothing is
-# downloaded: clamav-freshclam updates them after the reboot, and clamd takes the new ones by itself.
-# signatures FOLDER: are they there?
-signatures() { ls $1/main.c[lv]d $1/daily.c[lv]d > /dev/null 2>&1; }
-get_signatures() {
-  local try rc
-  for try in 1 2 3; do
-    rc=0
-    freshclam --quiet || rc=$?
-    # (1: they are up to date)
-    if [ $rc -le 1 ]; then return; fi
-    if [ $try -lt 3 ]; then sleep 30; fi
-  done
-  stop_install "the virus signatures can't be downloaded (freshclam, exit $rc)"
-}
+# downloaded: clamav-freshclam updates them once the services run, and clamd takes the new ones by itself.
 if [ "$ANTISPAM" = 'ENABLED' ] && [ "$ANTIVIRUS" = 'ENABLED' ] && ! signatures /mnt/mailserver/clamav; then get_signatures; fi
 #
 # ---------------------------------------------------------------------------------------------------------------------
-# Taking the EFS over
+# The programs' settings: what lies on the instance's own disk. The server in service still works, so nothing here touches
+# the EFS. What does need the EFS comes after the takeover, program by program: the passwords (root/secrets), the admin's own
+# settings files, the data. They may still change until then, and a first install has none yet
+#
+# MariaDB. The package's config stays as it is (/etc/my.cnf.d); our settings are in flashlight.cnf, rewritten at every install
+# All clients are local (unix socket), so don't listen on the network. log_warnings 1 instead of MariaDB's
+# default 2: Postfix's proxymap ends its database connections without a goodbye when it exits (after 100
+# clients, as every Postfix process), and level 2 logs each of them as "Aborted connection" (dozens an hour
+# under load). Real errors and warnings are still logged; set 2 in custom.cnf to see these again.
+printf '%s\n' "# Flashlight's MariaDB settings. DON'T EDIT: rewritten at every install from the Flashlight release." \
+  "# Your own settings go to /mnt/mailserver/etc/mariadb/custom.cnf (zz-custom.cnf here, read last)." \
+  "[mysqld]" "bind-address = 127.0.0.1" "log_warnings = 1" > /etc/my.cnf.d/flashlight.cnf
+efs_unit mariadb
+# (variables the package's unit uses without setting them; reported at every start)
+unit_env mariadb "MYSQLD_OPTS= _WSREP_NEW_CLUSTER="
+# if memory runs out anyway, the kernel stops other processes first (Rspamd and the PHP workers come back by
+# themselves; without the database, logins and mail lookups fail)
+printf '[Service]\nOOMScoreAdjust=-500\n' > /etc/systemd/system/mariadb.service.d/oom.conf
+# the package restarts it only after a crash signal (on-abort); an exit on an error (the locks of its files still taken
+# after a forced restart of the server, for example) left it stopped and the server without logins
+restart_unit mariadb
+# Its log can fill the disk within minutes: a MariaDB that has lost the locks of its files writes hundreds of MB a minute
+# (docs/ARCHITECTURE.md, "Data on EFS"), and logrotate looks once a day. So before each start of MariaDB a log over 500 MB
+# is cut to its last megabyte. "-": whatever goes wrong with that, MariaDB starts; "+": as root
+# (On a full disk this start still fails: systemd has made no private /tmp for it. Its next try, 30 seconds later, works)
+cat > /usr/local/sbin/mariadb-log-trim <<'EOF'
+#!/bin/bash
+# Flashlight (base.sh; rewritten on every new instance), run by systemd before each start of MariaDB: a mariadb.log over
+# 500 MB is cut to its last megabyte. That needs no room, so it works on a full disk too: the last megabyte is copied over
+# the beginning of the file, then the rest is cut off.
+log=/var/log/mariadb/mariadb.log
+size=$(stat -c %s $log 2> /dev/null) && [ "$size" -gt $((500 * 1024 * 1024)) ] || exit 0
+tail -c 1M $log | dd of=$log conv=notrunc status=none && truncate -s 1M $log &&
+  echo "$log had $((size / 1024 / 1024)) MB: only its last megabyte is kept"
+EOF
+chmod 755 /usr/local/sbin/mariadb-log-trim
+printf '[Service]\nExecStartPre=-+/usr/bin/timeout -k 5 60 /usr/local/sbin/mariadb-log-trim\n' \
+  > /etc/systemd/system/mariadb.service.d/log.conf
+# Stopping it takes a minute at most. A MariaDB that has lost the locks of its files doesn't end by itself (measured: it ran
+# for 65 minutes more, until it was killed), and mail stands still as long as something waits for that: a replacement, the
+# takeover by a new instance, a restart of the server. The package's own limit, 5 minutes, doesn't help: MariaDB may ask
+# systemd for more time while it ends (EXTEND_TIMEOUT_USEC), and SendSIGKILL=no forbids systemd to use force. So a script of
+# ours stops it. systemd's limit is there for the rest: a stop while MariaDB is still starting, when ExecStop isn't run. That
+# one isn't firm: MariaDB's requests for more time put it off too.
+# (The notice of a Spot interruption comes 2 minutes before the end: all of this has to fit)
+cat > /usr/local/sbin/mariadb-stop <<'EOF'
+#!/bin/bash
+# Flashlight (base.sh; rewritten on every new instance), run by systemd to stop MariaDB: asks it to end, which takes
+# seconds, and after a minute ends it by force. No data are lost by that: MariaDB recovers at its next start, as after a
+# power failure.
+# usage: mariadb-stop PID (without a PID it has ended already)
+pid=$1
+[ -n "$pid" ] || exit 0
+# ended SECONDS: does it end within this time?
+ended() {
+  local try
+  for ((try = 0; try < $1 * 5; try++)); do
+    kill -0 $pid 2> /dev/null || return 0
+    sleep 0.2
+  done
+  return 1
+}
+kill -TERM $pid 2> /dev/null
+ended 60 && exit 0
+kill -KILL $pid 2> /dev/null
+if ended 5; then
+  text="MariaDB didn't stop within a minute and was ended by force. No data are lost: it recovers at its next start"
+else
+  text="MariaDB didn't stop within a minute, and force doesn't end it either, as long as the EFS doesn't answer"
+fi
+echo "$text"
+# (the event log is on the EFS, which may not answer)
+timeout -s KILL 5 /usr/local/sbin/instance-log WARN "$text" > /dev/null
+exit 0
+EOF
+chmod 755 /usr/local/sbin/mariadb-stop
+printf '%s\n' '[Service]' 'ExecStop=-+/usr/local/sbin/mariadb-stop $MAINPID' 'TimeoutStopSec=90' 'SendSIGKILL=yes' \
+  > /etc/systemd/system/mariadb.service.d/stop.conf
+systemctl daemon-reload
+at_boot mariadb
+#
+# Postfix. The package's own files stay in /etc/postfix (dynamicmaps.cf, for one, registers the lmdb and mysql table types);
+# our main.cf and master.cf come from the release at every install. The admin's own main.cf settings are applied over ours
+# after the takeover (main.local.cf on EFS)
+put main.cf /etc/postfix
+put master.cf /etc/postfix
+# milters: the Rspamd spam check first (stack parameter Antispam), then the OpenDKIM signature
+milters="inet:127.0.0.1:8891"
+[ "$ANTISPAM" = 'ENABLED' ] && milters="inet:127.0.0.1:11332, $milters"
+sed -i "s/{MainDomain}/$(echo "$DOMAIN_NAMES" | cut -d',' -f 1)/; s/{MailDomain}/$MAIL_DOMAIN/; \
+  s/{SmtpdMilters}/$milters/" /etc/postfix/main.cf
+restart_unit postfix
+# its lookups go to the PostfixAdmin database; with the spam filter it also waits for Rspamd (and Rspamd for the
+# virus scanner), so mail isn't taken before it can be checked. Ordering only: if Rspamd fails, Postfix still starts
+postfix_after="mariadb.service"
+[ "$ANTISPAM" = 'ENABLED' ] && postfix_after="$postfix_after rspamd.service"
+start_after postfix $postfix_after
+at_boot postfix
+#
+# Dovecot. Our dovecot.conf comes from the release at every install (the package's own config isn't used); it includes the
+# admin's settings on EFS (custom.conf) at its end
+# (the package's folder goes, with its config: only our files are to be in there)
+rm -rf /etc/dovecot
+mkdir /etc/dovecot
+put dovecot.conf /etc/dovecot
+# DH parameters for ssl_dh: the standard ffdhe2048 group (written out at once, nothing is computed)
+openssl genpkey -genparam -algorithm DH -pkeyopt group:ffdhe2048 -out /etc/dovecot/dh.pem
+# With fail2ban (Fail2ban=ENABLED) fail2ban guards the logins, and Dovecot's own slow-down after failed logins is
+# off: Dovecot counts failures per address, so one old password on a phone slowed every login (webmail most: it signs
+# in at every click) of an office behind one address, which fail2ban's ignoreip leaves alone. With mode 0 Dovecot
+# doesn't make the socket of its penalty counter, and the auth process runs without the penalty. A socket left from
+# a running Dovecot would make auth log an error and wait 5 s at its start, hence the rm. Without fail2ban it stays on.
+if [ "$FAIL2BAN" = 'ENABLED' ]; then
+  cat > /etc/dovecot/flashlight-penalty.conf <<'EOF'
+# Flashlight: fail2ban guards the logins (stack parameter Fail2ban=ENABLED), so Dovecot's own slow-down after
+# failed logins is off. DON'T EDIT: base.sh rewrites it at every install.
+service anvil {
+  unix_listener anvil-auth-penalty {
+    mode = 0
+  }
+}
+EOF
+  rm -f /run/dovecot/anvil-auth-penalty
+fi
+# Mail that Rspamd marked as spam goes to the Junk folder; "stop" also keeps the user's own filters (vacation
+# replies, for one) away from it. Without Antispam no message is marked, and the script does nothing.
+mkdir /etc/dovecot/sieve
+cat > /etc/dovecot/sieve/spam-to-junk.sieve <<'EOF'
+require ["fileinto", "mailbox"];
+if header :is "X-Spam" "Yes" {
+  fileinto :create "Junk";
+  stop;
+}
+EOF
+# compiled now: Dovecot delivers as vmail, which can't write the compiled script next to it. An empty config:
+# compiling needs no users or mail folders (with ours, sievec looks up root in the not yet configured userdb)
+sievec -c /dev/null /etc/dovecot/sieve/spam-to-junk.sieve
+# A letter about a meeting from someone outside (iMIP: an invitation, its change or cancellation, an answer) is handed
+# to the CalDAV server, which puts it into the calendar if the letter is genuine and the admin's settings let it
+# (FlashlightLetters in caldav-server.php). The letter is delivered as always, also if the hand-over fails. The
+# key is written with the CalDAV server's config.
+mkdir /etc/dovecot/sieve/bin
+cat > /etc/dovecot/sieve/imip.sieve <<'EOF'
+require ["mime", "copy", "vnd.dovecot.pipe"];
+if header :mime :anychild :contains "Content-Type" "text/calendar" {
+  pipe :copy :try "imip";
+}
+EOF
+cat > /etc/dovecot/sieve/bin/imip <<'EOF'
+#!/bin/sh
+# Flashlight: hands a letter about a meeting to the CalDAV server:
+#   imip                 a delivered one (Dovecot; $USER: the mailbox)
+#   imip sent <address>  a user's answer to an invitation, on its way out (Postfix, master.cf). Ten seconds later: an answer
+#                        given in the webmail or on a phone is in the calendar by then, and nothing is left to do
+path="imip/$USER"
+if [ "$1" = sent ]; then
+  path=imip-sent
+  sleep 10
+fi
+curl -s -o /dev/null -m 20 -H "X-Flashlight-Key: $(cat /etc/dovecot/sieve/imip.key)" -H 'Content-Type: message/rfc822' \
+  -H "X-Flashlight-Sender: $2" --data-binary @- "http://127.0.0.1:8008/dav/$path"
+exit 0
+EOF
+chmod 755 /etc/dovecot/sieve/bin/imip
+printf '%s\n' 'plugin {' '  sieve_plugins = sieve_extprograms' '  sieve_global_extensions = +vnd.dovecot.pipe' '}' \
+  > /root/sievec.conf
+sievec -c /root/sievec.conf /etc/dovecot/sieve/imip.sieve
+rm /root/sievec.conf
+# the places dovecot.conf reserves for Flashlight's future scripts (sieve_before3-10): a script that does nothing
+echo '# Flashlight: holds a reserved place in the order of the global scripts (dovecot.conf)' \
+  > /etc/dovecot/sieve/reserved.sieve
+sievec -c /dev/null /etc/dovecot/sieve/reserved.sieve
+imap_sieve=""
+[ "$ANTISPAM" = 'ENABLED' ] && imap_sieve=" imap_sieve"
+# IMAP connections the memory holds: ~2 MB each (1.5-1.6 MB measured in load tests), after the services (about
+# 1.5 GB, 2.5 GB with ClamAV; its second copy while loading new signatures goes to swap) and 512 MB left for the
+# page cache. Never below Dovecot's default of 1024: 2-4 GB servers keep it (too many connections there means
+# swapping, which is better than refused mail programs); 8 GB with ClamAV gets ~2350, 16 GB ~6350.
+services_mb=1536
+[ "$ANTIVIRUS" = 'ENABLED' ] && services_mb=2560
+imap_limit=$(( (mem_mb - services_mb - 512) / 2 ))
+[ $imap_limit -lt 1024 ] && imap_limit=1024
+sed -i "s/{MainDomain}/$(echo "$DOMAIN_NAMES" | cut -d',' -f 1)/; s/{MailDomain}/$MAIL_DOMAIN/; s/{ImapSievePlugin}/$imap_sieve/" \
+  /etc/dovecot/dovecot.conf
+sed -i "s/{ImapProcessLimit}/$imap_limit/; s/{ServiceClientLimit}/$(( imap_limit + 1000 ))/g" /etc/dovecot/dovecot.conf
+efs_unit dovecot
+restart_unit dovecot
+# logins are checked against the PostfixAdmin database
+start_after dovecot mariadb.service
+at_boot dovecot
+#
+# PHP settings, rewritten at every install (the package's php.ini stays untouched):
+# time zone, and attachments up to the 25 MB message limit of Postfix (an 18 MB file is about 25 MB once encoded).
+# The two PHP-FPM pools share one opcache: without validate_permission, Roundcube's pool could include a script of
+# the admin site from the cache (PostfixAdmin's config with the database password, tested) that it can't read
+cat > /etc/php.d/99-flashlight.ini <<EOF
+date.timezone = $TIMEZONE
+upload_max_filesize = 18M
+post_max_size = 25M
+opcache.validate_permission = 1
+EOF
+#
+# Apache. The package's own config (httpd.conf, ssl.conf, modules) stays, so it always matches the installed Apache. Our
+# sites (sites.conf) come from the release at every install; they include the admin's own settings on EFS
+put sites.conf /etc/httpd/conf.d/sites.conf
+sed -i "s/{AdminEmail}/$ADMIN_EMAIL/g; s/{AdminDomain}/$ADMIN_DOMAIN/g; s/{MailDomain}/$MAIL_DOMAIN/g" \
+  /etc/httpd/conf.d/sites.conf
+# a self-signed certificate for "localhost", for the catch-all HTTPS site of sites.conf that refuses requests to
+# other names (with our real certificate, Apache warns that it doesn't match "localhost")
+openssl req -x509 -newkey rsa:2048 -nodes -days 3650 -subj /CN=localhost -addext subjectAltName=DNS:localhost \
+  -addext basicConstraints=critical,CA:FALSE \
+  -keyout /etc/pki/tls/private/flashlight-localhost.key -out /etc/pki/tls/certs/flashlight-localhost.crt
+chmod 600 /etc/pki/tls/private/flashlight-localhost.key
+# the package loads every load balancer method (00-proxy.conf), but no balancer is used here (only proxy_fcgi to
+# PHP-FPM and proxy_http to the Rspamd web interface); without mod_heartmonitor, the heartbeat method logs
+# "AH02282: No slotmem from mod_heartmonitor" at every start
+sed -i 's/^LoadModule lbmethod_heartbeat_module/#&/' /etc/httpd/conf.modules.d/00-proxy.conf
+#
+# PHP-FPM pools (local files, rewritten at every install). Roundcube runs in its own pool as the webmail user, so a
+# hole in Roundcube doesn't reach the admin site's configs (PostfixAdmin's database of all mailboxes); only Apache
+# can connect to its socket, and the admin site's pool (www, the package's) refuses the webmail user. Processes
+# are started on demand and exit when idle, so a pool reserves no memory: max_children is only its ceiling.
+# Webmail: sized by memory, about 10 PHP processes per 2 GB (the package default of up to 50 could run a small
+# server out of memory). Its PHP errors go to Roundcube's errors.log on EFS, where Roundcube sends them anyway
+# (the webmail user can't write to /var/log/php-fpm). The admin site: 3, a few admins at a time.
+php_children=$(awk '/^MemTotal/ {n = int($2 / 1024 / 200); print (n < 5 ? 5 : n)}' /proc/meminfo)
+cat > /etc/php-fpm.d/webmail.conf <<EOF
+; Flashlight: Roundcube's pool. DON'T EDIT: rewritten at every install from the Flashlight release.
+[webmail]
+user = webmail
+group = webmail
+listen = /run/php-fpm/webmail.sock
+listen.acl_users = apache
+pm = ondemand
+pm.max_children = $php_children
+php_admin_flag[log_errors] = on
+php_value[error_log] = /var/www/webmail/logs/errors.log
+EOF
+# The CalDAV server (calendars of the webmail and of mail programs and phones) in its own pool as the dav user: it
+# reads its config and database only, and the other pools' files stay closed to it. Sized like webmail's.
+cat > /etc/php-fpm.d/dav.conf <<EOF
+; Flashlight: the CalDAV server's pool. DON'T EDIT: rewritten at every install from the Flashlight release.
+[dav]
+user = dav
+group = dav
+listen = /run/php-fpm/dav.sock
+listen.acl_users = apache
+pm = ondemand
+pm.max_children = $php_children
+php_admin_flag[log_errors] = on
+php_value[error_log] = /var/www/dav/logs/errors.log
+EOF
+sed -i "s/^pm = .*/pm = ondemand/; s/^pm.max_children = .*/pm.max_children = 3/" /etc/php-fpm.d/www.conf
+efs_unit httpd
+efs_unit php-fpm
+restart_unit httpd
+restart_unit php-fpm
+unit_env httpd "OPTIONS="
+# the web applications use the database; Apache passes their requests to PHP-FPM
+start_after php-fpm mariadb.service
+start_after httpd php-fpm.service
+at_boot httpd
+#
+# The calendar's programs: Kolab's plugins for Roundcube (built with our patches, build/calendar.md), the "Colleagues" address
+# book of the user's domain (domain_directory), and Flashlight's own CalDAV server (SabreDAV). They lie on the EFS with the
+# webmail, but come from the release and hold no user data. Here they are put together on the instance's disk, so that after
+# the takeover only what differs is written (same_files): unpacking all of it on the EFS took 38 seconds of every install
+mkdir -p $cal_files/plugins/domain_directory $cal_files/plugins/client_address $cal_files/dav
+tar xzf $FLASHLIGHT_FILES/$cal_tar -C $cal_files/plugins --no-same-owner
+put domain_directory.php $cal_files/plugins/domain_directory/
+put domain_directory_book.php $cal_files/plugins/domain_directory/
+# tells Dovecot the address of the person signing in to the webmail (login_trusted_networks in dovecot.conf)
+put client_address.php $cal_files/plugins/client_address/
+# the plugins' settings: their own defaults, then ours (which include the admin's custom.inc.php again at the end,
+# as a plugin's config is read after Roundcube's)
+for p in calendar libkolab; do
+  dir=$cal_files/plugins/$p
+  { cat $dir/config.inc.php.dist; tail -n +2 $FLASHLIGHT_FILES/$p-config.inc.php; } > $dir/config.inc.php
+done
+tar xzf $FLASHLIGHT_FILES/$dav_tar -C $cal_files/dav --no-same-owner
+put caldav-server.php $cal_files/dav/
+#
+# Spam filtering (stack parameter Antispam): Rspamd checks incoming mail as the first Postfix milter (main.cf);
+# spam gets an "X-Spam: Yes" header and goes to Junk (Dovecot's sieve_before), obvious spam is rejected. Valkey
+# (Redis) keeps what Rspamd learns, on EFS; Unbound is Rspamd's own DNS resolver (blocklists refuse queries that
+# come through the big shared resolvers, AWS's included). Our settings in /etc/rspamd/local.d are rewritten at
+# every install; the admin's own live on EFS in /mnt/mailserver/etc/rspamd/override.d, and are read after ours.
+rspamd_after=""
+if [ "$ANTISPAM" = 'ENABLED' ]; then
+  # Valkey: its data are on EFS, so learned spam survives instance replacements
+  sed -i 's|^dir .*|dir /mnt/mailserver/valkey|' /etc/valkey/valkey.conf
+  # IPv4 only: IPv6 is off, and the package's optional ::1 logs a bind warning at every start
+  sed -i 's|^bind .*|bind 127.0.0.1|' /etc/valkey/valkey.conf
+  # Memory cap. At the cap Valkey drops first the keys that expire soonest (volatile-ttl); keys without an expiry
+  # are never dropped. Expiring: rate limit counters, caches, and Bayes words that are rare or common
+  # to spam and ham (bayes_expiry, see classifier-bayes.conf below); without an expiry: the Bayes words that
+  # clearly mark spam or ham, and the Bayes counters. valkey-check warns at 85% of the cap.
+  printf '%s\n' "# Flashlight: memory cap; at the cap the keys that expire soonest go first" "maxmemory 256mb" \
+    "maxmemory-policy volatile-ttl" "# written to disk at most 5 minutes after a change, and when it stops" \
+    "save 300 1 60 10000" >> /etc/valkey/valkey.conf
+  #
+  # Our Rspamd settings (rspamd_conf)
+  # (task_timeout: the most one message's checks may take, so a slow answer, of a virus scanner on a big attachment
+  # say, isn't cut off; a usual message takes milliseconds. The settings changed in the web interface, the
+  # statistics and the graphs live on EFS, so they survive instance replacements.)
+  rspamd_conf options.inc 'dns { nameserver = ["127.0.0.1:53"]; }' "task_timeout = 60s;" \
+    'dynamic_conf = "/mnt/mailserver/rspamd/rspamd_dynamic";' 'rrd = "/mnt/mailserver/rspamd/rspamd.rrd";' \
+    'stats_file = "/mnt/mailserver/rspamd/stats.ucl";'
+  # The settings changed in the web interface (dynconf, from Rspamd 4.3.1; its default file is on the instance's
+  # disk). The older file above (dynamic_conf) is imported into it once and renamed to rspamd_dynamic.imported.
+  rspamd_conf dynconf.conf 'path = "/mnt/mailserver/rspamd/rspamd_dynconf.json";'
+  rspamd_conf redis.conf 'servers = "127.0.0.1:6379";'
+  # no greylisting: it delays legitimate mail by minutes or hours (the sender retries later)
+  rspamd_conf actions.conf "reject = 15;" "add_header = 6;" "greylist = null;"
+  rspamd_conf greylist.conf "enabled = false;"
+  # Mail sent by logged-in users: 30 messages an hour and 300 a day per user to the outside. Each is a bucket: 30
+  # (300) messages can go in a row, then it refills at that rate, so the first hour allows about 60 and the first day
+  # 600 (a spam bot on a stolen mailbox hits this within minutes; outbound-alert tells the admin); over it, a
+  # temporary refusal. Mail to the user's own domain only has limits of its own, 200 and 1000: the webmail sends a
+  # letter to each participant of a meeting. The selectors user_outside and user_inside are Flashlight's
+  # (flashlight.lua). skip_recipients: count messages, not recipients (those are limited per message in Postfix).
+  # The admin can change the numbers in override.d/ratelimit.conf. Their mail gets no spam header: it is sent as it
+  # is, or refused from 15 points.
+  put flashlight.lua /etc/rspamd/lua.local.d/
+  chmod 644 /etc/rspamd/lua.local.d/flashlight.lua
+  rspamd_conf ratelimit.conf "rates {" "  # to people outside the user's mail domain" \
+    "  user_hour {" '    selector = "user_outside";' \
+    '    bucket = { burst = 30; rate = "30 / 1h"; skip_recipients = true; }' "  }" \
+    "  user_day {" '    selector = "user_outside";' \
+    '    bucket = { burst = 300; rate = "300 / 1d"; skip_recipients = true; }' "  }" \
+    "  # to colleagues only (the user's own mail domain)" \
+    "  inside_hour {" '    selector = "user_inside";' \
+    '    bucket = { burst = 200; rate = "200 / 1h"; skip_recipients = true; }' "  }" \
+    "  inside_day {" '    selector = "user_inside";' \
+    '    bucket = { burst = 1000; rate = "1000 / 1d"; skip_recipients = true; }' "  }" "}"
+  rspamd_conf settings.conf "outbound {" "  authenticated = true;" '  apply { actions { "add header" = null; } }' "}"
+  # the Bayes filter also learns by itself from mail that scores very high or very low. expire turns on
+  # bayes_expiry (without it the learned words never expire). Its cycle gives a rare word 180 days; if by then the
+  # word clearly marks spam or ham (seen more often than average, over 3/4 in one of them), a later cycle keeps it
+  # for good, otherwise it is deleted. Words common to spam and ham go after 10 days. A shorter expire
+  # takes effect by itself; a longer one needs "expire = -1" for one full expiry cycle first (Rspamd docs).
+  rspamd_conf classifier-bayes.conf "autolearn = true;" "expire = 15552000;"
+  rspamd_conf milter_headers.conf 'use = ["authentication-results", "x-spamd-bar"];'
+  # OpenDKIM signs our mail
+  rspamd_conf dkim_signing.conf "enabled = false;"
+  # its workers take messages only as data over the network (Postfix sends them so), not as paths to files or
+  # shared memory, which Rspamd warns is unsafe on a TCP listener
+  # (the controller, with the web interface's password, is set up further down)
+  rspamd_conf worker-normal.inc "allow_file_and_shm_inputs = false;"
+  # (the proxy waits for a message's checks longer than task_timeout)
+  rspamd_conf worker-proxy.inc "allow_file_and_shm_inputs = false;" "timeout = 120s;"
+  rspamd_conf arc.conf "enabled = false;"
+  # Junk to addresses that forward outside (off unless the admin turns it on, INSTALL "The spam filter"): mail to an
+  # address on forwarding-list's list that would go to Junk is refused instead, whatever the Junk threshold is
+  # (require_action), so Junk isn't forwarded to the outside mailbox. An empty list changes nothing.
+  multimap=("FORWARDING_RCPT {" '  type = "rcpt";' '  map = "/mnt/mailserver/rspamd/forwarding.map";' \
+    "  score = 0.0;" '  description = "Recipient forwards outside (forwarding-list)";' "}")
+  force_actions=("  FORWARDING_JUNK_REJECT {" '    action = "reject";' '    expression = "FORWARDING_RCPT";' \
+    '    require_action = ["add header", "rewrite subject"];' \
+    '    message = "Looks like spam, and this address forwards mail elsewhere, so it is not accepted";' "  }")
+  # Attachments of risky file types (stack parameter AttachmentPolicy). Score: Rspamd's own rules only add points
+  # (mime_types). Gmail: mail with an attachment of a type Gmail blocks is rejected, also when the file is inside an
+  # archive (multimap finds it, force_actions rejects with a message to the sender), and encrypted archives, archives
+  # inside archives and those whose list of files can't be read (crafted to hide it, or damaged) go at least to Junk.
+  # Strict: Gmail plus more Windows code types from Outlook's list.
+  # The lists come with the release (attachments-*.map, sources in their headers).
+  rm -f /etc/rspamd/local.d/maps.d/attachments-*.map
+  if [ -n "$attachment_lists" ]; then
+    mkdir -p /etc/rspamd/local.d/maps.d
+    maps=""
+    for list in $attachment_lists; do
+      put attachments-$list.map /etc/rspamd/local.d/maps.d/
+      maps="$maps${maps:+, }\"/etc/rspamd/local.d/maps.d/attachments-$list.map\""
+    done
+    multimap+=("BLOCKED_ATTACHMENT {" '  type = "filename";' '  filter = "extension";' \
+      "  map = [$maps];" "  skip_archives = false;" "  score = 10.0;" \
+      '  description = "Attachment of a blocked file type (stack parameter AttachmentPolicy)";' "}")
+    force_actions+=("  BLOCKED_ATTACHMENT_REJECT {" '    action = "reject";' \
+      '    expression = "BLOCKED_ATTACHMENT";' \
+      '    message = "Attachments of this file type are not accepted here; share the file as a link instead";' \
+      "  }" "  RISKY_ARCHIVE_JUNK {" '    action = "add header";' \
+      '    expression = "MIME_ENCRYPTED_ARCHIVE | MIME_ARCHIVE_IN_ARCHIVE | MIME_UNREADABLE_ARCHIVE";' "    least = true;" \
+      "  }")
+  fi
+  rspamd_conf multimap.conf "${multimap[@]}"
+  rspamd_conf force_actions.conf "rules {" "${force_actions[@]}" "}"
+  rspamd_conf whitelist.conf "rules {" "  FLASHLIGHT_WHITELIST_SPF {" "    valid_spf = true;" \
+    '    domains = ["/mnt/mailserver/rspamd/whitelist-domains.map"];' "    score = -6.0;" \
+    '    description = "Sender domain on the whitelist, confirmed by SPF";' "  }" "  FLASHLIGHT_WHITELIST_DKIM {" \
+    "    valid_dkim = true;" '    domains = ["/mnt/mailserver/rspamd/whitelist-domains.map"];' "    score = -6.0;" \
+    '    description = "Sender domain on the whitelist, confirmed by DKIM";' "  }" "}"
+  # The web interface in the admin site, behind the site's password and Rspamd's own (set after the takeover). Apache passes
+  # the browser's address on (its own copy: a browser can't forge it), so Rspamd asks for the password; only requests from
+  # the server itself (Dovecot's learning) don't
+  cat > /etc/httpd/flashlight-rspamd.conf <<'EOF'
+# Flashlight: the Rspamd web interface in the admin site (included by sites.conf). DON'T EDIT: rewritten at every
+# install from the Flashlight release.
+<Location "/rspamd/">
+    AuthType Basic
+    AuthName "Restricted Content"
+    AuthUserFile /var/www/admin/.htpasswd
+    Require valid-user
+    # the browser's own address headers are dropped; Apache adds the real one
+    RequestHeader unset X-Forwarded-For
+    RequestHeader unset X-Real-IP
+    ProxyPass "http://127.0.0.1:11334/"
+    ProxyPassReverse "http://127.0.0.1:11334/"
+</Location>
+EOF
+  #
+  # Learning from the users: moving a message into a spam folder teaches Rspamd it is spam, moving it out of one
+  # (not to a trash folder) that it isn't, from any mail program (Dovecot's imapsieve; dovecot.conf includes the
+  # file below). The folders go by name, also the names other programs use (Outlook: Junk Email, Deleted Items).
+  cat > /etc/dovecot/flashlight-antispam.conf <<'EOF'
+# Flashlight: learning of the spam filter (included by dovecot.conf). DON'T EDIT: rewritten at every install.
+plugin {
+  # (dovecot.conf sets the programs' extensions and folder)
+  sieve_plugins = sieve_imapsieve sieve_extprograms
+  # into a spam folder (Junk, or the name another mail program uses: Spam, Junk E-mail, Outlook's Junk Email): spam
+  imapsieve_mailbox1_name = Junk
+  imapsieve_mailbox1_causes = COPY APPEND
+  imapsieve_mailbox1_before = file:/etc/dovecot/sieve/learn-spam.sieve
+  imapsieve_mailbox2_name = Spam
+  imapsieve_mailbox2_causes = COPY APPEND
+  imapsieve_mailbox2_before = file:/etc/dovecot/sieve/learn-spam.sieve
+  imapsieve_mailbox3_name = Junk E-mail
+  imapsieve_mailbox3_causes = COPY APPEND
+  imapsieve_mailbox3_before = file:/etc/dovecot/sieve/learn-spam.sieve
+  imapsieve_mailbox4_name = Junk Email
+  imapsieve_mailbox4_causes = COPY APPEND
+  imapsieve_mailbox4_before = file:/etc/dovecot/sieve/learn-spam.sieve
+  # out of a spam folder: not spam (the script skips the trash and spam folders)
+  imapsieve_mailbox5_name = *
+  imapsieve_mailbox5_from = Junk
+  imapsieve_mailbox5_causes = COPY
+  imapsieve_mailbox5_before = file:/etc/dovecot/sieve/learn-ham.sieve
+  imapsieve_mailbox6_name = *
+  imapsieve_mailbox6_from = Spam
+  imapsieve_mailbox6_causes = COPY
+  imapsieve_mailbox6_before = file:/etc/dovecot/sieve/learn-ham.sieve
+  imapsieve_mailbox7_name = *
+  imapsieve_mailbox7_from = Junk E-mail
+  imapsieve_mailbox7_causes = COPY
+  imapsieve_mailbox7_before = file:/etc/dovecot/sieve/learn-ham.sieve
+  imapsieve_mailbox8_name = *
+  imapsieve_mailbox8_from = Junk Email
+  imapsieve_mailbox8_causes = COPY
+  imapsieve_mailbox8_before = file:/etc/dovecot/sieve/learn-ham.sieve
+  # 9-20: reserved for Flashlight's future rules. Dovecot reads the rules in order and stops at the first missing
+  # number, so these hold the place: each matches no folder (a name of its own: Dovecot warns about duplicates) and
+  # runs nothing. The admin's own rules start at 21.
+  imapsieve_mailbox9_name = Flashlight reserved 9
+  imapsieve_mailbox10_name = Flashlight reserved 10
+  imapsieve_mailbox11_name = Flashlight reserved 11
+  imapsieve_mailbox12_name = Flashlight reserved 12
+  imapsieve_mailbox13_name = Flashlight reserved 13
+  imapsieve_mailbox14_name = Flashlight reserved 14
+  imapsieve_mailbox15_name = Flashlight reserved 15
+  imapsieve_mailbox16_name = Flashlight reserved 16
+  imapsieve_mailbox17_name = Flashlight reserved 17
+  imapsieve_mailbox18_name = Flashlight reserved 18
+  imapsieve_mailbox19_name = Flashlight reserved 19
+  imapsieve_mailbox20_name = Flashlight reserved 20
+  # moving out of a spam folder into one of these doesn't teach "not spam" (learn-ham.sieve). The admin's own
+  # names, folders in another language for example, go to custom_no_ham in custom.conf (INSTALL.md)
+  sieve_env_flashlight_no_ham = Trash|Deleted Messages|Deleted Items|Junk|Spam|Junk E-mail|Junk Email
+}
+EOF
+  mkdir -p /etc/dovecot/sieve/bin
+  cat > /etc/dovecot/sieve/learn-spam.sieve <<'EOF'
+require ["vnd.dovecot.pipe", "copy", "imapsieve"];
+pipe :copy "rspamd-learn" ["spam"];
+EOF
+  cat > /etc/dovecot/sieve/learn-ham.sieve <<'EOF'
+require ["vnd.dovecot.pipe", "copy", "imapsieve", "environment", "vnd.dovecot.environment", "variables"];
+if environment :matches "imap.mailbox" "*" { set "mailbox" "${1}"; }
+if environment :matches "vnd.dovecot.config.flashlight_no_ham" "*" { set "ours" "${1}"; }
+if environment :matches "vnd.dovecot.config.custom_no_ham" "*" { set "yours" "${1}"; }
+if string :contains "|${ours}|${yours}|" "|${mailbox}|" { stop; }
+pipe :copy "rspamd-learn" ["ham"];
+EOF
+  printf '%s\n' '#!/bin/sh' '# Flashlight: passes a message moved into or out of Junk to Rspamd ($1: spam or ham)' \
+    'exec /usr/bin/rspamc -h 127.0.0.1:11334 "learn_$1"' > /etc/dovecot/sieve/bin/rspamd-learn
+  chmod 755 /etc/dovecot/sieve/bin/rspamd-learn
+  # compiled now, with just the plugins the scripts need (Dovecot can't write next to them)
+  printf '%s\n' 'plugin {' '  sieve_plugins = sieve_imapsieve sieve_extprograms' \
+    '  sieve_global_extensions = +vnd.dovecot.pipe +vnd.dovecot.environment' '}' > /root/sievec.conf
+  for script in learn-spam learn-ham; do
+    sievec -c /root/sievec.conf /etc/dovecot/sieve/$script.sieve
+  done
+  rm /root/sievec.conf
+fi
+#
+# Macros in Office documents: oletools (not a virus scanner: it looks at what a document's macros do) through the
+# olefy service (Heinlein Support; olefy.py comes with the release). A macro that runs by itself when the document
+# is opened and does suspicious things (starts programs, writes files, Excel 4.0 macros) adds 7 points: the mail
+# goes to Junk. oletools isn't packaged for AlmaLinux: pip installs exactly the versions and files (hashes) of
+# olefy-requirements.txt into its own environment (with the packages, above). If that failed, the server works without
+# the macro check.
+if [ -n "$oletools" ]; then
+  put olefy.py /opt/olefy/olefy.py
+  id olefy > /dev/null 2>&1 || useradd -r -M -d /nonexistent -s /sbin/nologin olefy
+  printf '%s\n' "# Flashlight's olefy settings (written at every install)" "OLEFY_BINDADDRESS=127.0.0.1" \
+    "OLEFY_BINDPORT=10050" "OLEFY_TMPDIR=/tmp" "OLEFY_PYTHON_PATH=/opt/olefy/bin/python" \
+    "OLEFY_OLEVBA_PATH=/opt/olefy/bin/olevba" "OLEFY_LOGLVL=30" "OLEFY_MINLENGTH=500" "OLEFY_DEL_TMP=1" \
+    "OLEFY_DEL_TMP_FAILED=1" > /etc/olefy.conf
+  cat > /etc/systemd/system/olefy.service <<'EOF'
+[Unit]
+Description=olefy: macros in Office documents (oletools) for Rspamd
+After=network.target
+
+[Service]
+Type=simple
+User=olefy
+Group=olefy
+EnvironmentFile=/etc/olefy.conf
+# (-W: a regular expression in olefy.py makes Python 3.12 warn at every start)
+ExecStart=/opt/olefy/bin/python -W ignore::SyntaxWarning /opt/olefy/olefy.py
+Restart=always
+RestartSec=3
+MemoryMax=512M
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+
+[Install]
+WantedBy=multi-user.target
+EOF
+  systemctl daemon-reload
+  at_boot olefy
+  rspamd_conf external_services.conf "oletools {" '  type = "oletools";' '  servers = "127.0.0.1:10050";' \
+    "  extended = false;" "  timeout = 20.0;" "  max_size = 26214400;" "}"
+  rspamd_conf groups.conf 'group "flashlight" {' "  symbols {" \
+    '    "OLETOOLS" { weight = 7.0; description = "Office document with a macro that runs by itself and does suspicious things"; }' \
+    "  }" "}"
+  rspamd_after=" olefy.service"
+fi
+#
+# Virus scanner (stack parameter Antivirus): ClamAV (EPEL) through Rspamd; a message with a virus is rejected.
+# It needs about 1 GB of memory, twice that for some seconds while it loads new signatures (a few times a day), so
+# the template allows it on medium instance types and larger. The signature database lives on EFS: a new instance
+# finds it there, instead of downloading 100+ MB again, and clamav-freshclam updates it once it runs. clamd
+# reloads it by itself after an update (SelfCheck).
+if [ "$ANTISPAM" = 'ENABLED' ] && [ "$ANTIVIRUS" = 'ENABLED' ]; then
+  sed -i 's|^#\?DatabaseDirectory .*|DatabaseDirectory /mnt/mailserver/clamav|; s|^#\?TCPSocket .*|TCPSocket 3310|;
+    s|^#\?TCPAddr .*|TCPAddr 127.0.0.1|' /etc/clamd.d/scan.conf
+  rspamd_conf antivirus.conf "clamav {" '  type = "clamav";' '  servers = "127.0.0.1:3310";' \
+    "  scan_mime_parts = true;" '  symbol = "CLAM_VIRUS";' '  action = "reject";' \
+    "  message = '\${SCANNER}: virus found: \"\${VIRUS}\"';" "  timeout = 20.0;" "  max_size = 26214400;" "}"
+  efs_unit clamd@scan
+  efs_unit clamav-freshclam
+  # clamd needs some time to load its database. It counts as started once it answers (up to 2 minutes; the "-"
+  # means a slow load doesn't fail or stop it: after 2 minutes it counts as started anyway and goes on loading),
+  # so Rspamd, and Postfix after it, don't take mail it can't scan yet. Rspamd connects for every message, so it
+  # uses clamd as soon as it answers, also after a slow start or a restart. A crash restarts it, at most 5 times
+  # in 10 minutes (then it stays down and mail goes on without the virus scan).
+  printf '%s\n' '[Unit]' 'StartLimitIntervalSec=600' 'StartLimitBurst=5' '[Service]' \
+    'ExecStartPost=-/usr/bin/clamdscan --config-file=/etc/clamd.d/scan.conf --ping=120:1' 'TimeoutStartSec=420' \
+    'Restart=on-failure' 'RestartSec=30' > /etc/systemd/system/clamd@scan.service.d/ready.conf
+  systemctl daemon-reload
+  rspamd_after="$rspamd_after clamd@scan.service"
+  at_boot clamd@scan clamav-freshclam
+fi
+#
+# Spamhaus through DQS with the stack's key (Spamhaus refuses queries from AWS without one)
+if [ "$ANTISPAM" = 'ENABLED' ] && [ -n "${DQS_KEY:+set}" ]; then
+  for f in rbl rbl_group; do
+    put spamhaus-dqs-$f.conf /etc/rspamd/local.d/$f.conf
+  done
+  secret_step write the Spamhaus DQS key into the Rspamd config
+  dqs_key=$(printf '%s' "$DQS_KEY" | sed 's/[&|\\]/\\&/g')
+  sed -i "s|your_DQS_key|$dqs_key|g" /etc/rspamd/local.d/rbl.conf /etc/rspamd/local.d/rbl_group.conf
+  set -x
+  # the key: readable by Rspamd only
+  chown root:_rspamd /etc/rspamd/local.d/rbl.conf /etc/rspamd/local.d/rbl_group.conf
+  chmod 640 /etc/rspamd/local.d/rbl.conf /etc/rspamd/local.d/rbl_group.conf
+fi
+#
+# Rspamd and its helpers as services
+if [ "$ANTISPAM" = 'ENABLED' ]; then
+  efs_unit valkey
+  efs_unit rspamd
+  restart_unit valkey
+  # the package restarts Rspamd always, but after 100 ms, so 5 quick failures stopped it for good
+  restart_unit rspamd always
+  # Unbound and Rspamd need the network up (Rspamd loads its lists from the internet when it starts); Rspamd also
+  # uses Valkey and Unbound. Its workers listen on 127.0.0.1 ("localhost" gave each socket twice here).
+  start_after unbound network-online.target
+  # IPv4 only: IPv6 is off, and Unbound would try it (a warning at every start, wasted queries to IPv6 servers)
+  printf '%s\n' 'server:' '    do-ip6: no' > /etc/unbound/conf.d/flashlight.conf
+  # Warm-up: with an empty cache, many queries at once (Rspamd when the mail queued during a replacement arrives)
+  # race to build the DNSSEC chain of trust, and a share of them fail (SERVFAIL, "validation failure ... no DS").
+  # The keys (DNSKEY) of the root and of net, com and org, where most blocklists live, are fetched one at a time
+  # first: they check the answers of those zones, also the proofs that a zone under them is unsigned. Unbound
+  # counts as started after that (well under a second), and Rspamd starts after Unbound. "-": without the
+  # internet Unbound still starts.
+  printf '%s\n' '[Service]' \
+    "ExecStartPost=-/bin/sh -c 'for q in . net. com. org.; do dig +time=3 +tries=2 @127.0.0.1 \$\$q DNSKEY > /dev/null; done'" \
+    > /etc/systemd/system/unbound.service.d/warmup.conf
+  start_after rspamd valkey.service unbound.service network-online.target$rspamd_after
+  # Rspamd counts as started once its controller answers (up to a minute, never a failure: see clamd above), and
+  # Postfix starts after it (see Postfix), so no mail comes in before it is checked ("$$": systemd's own "$")
+  printf '%s\n' '[Service]' \
+    "ExecStartPost=-/bin/sh -c 'for i in \$\$(seq 60); do curl -sf http://127.0.0.1:11334/ping > /dev/null && exit 0; sleep 1; done; exit 1'" \
+    > /etc/systemd/system/rspamd.service.d/ready.conf
+  systemctl daemon-reload
+  unit_env rspamd "RSPAMD_LOCAL_ADDR=127.0.0.1"
+  at_boot unbound valkey rspamd
+fi
+#
+# fail2ban (stack parameter Fail2ban): bans IP addresses after repeated failed logins (nftables).
+# Our jails (jail.local) come from the release at every install; the admin's own settings live on EFS in custom.local,
+# which fail2ban reads after ours (so they win) and upgrades never touch.
+if [ "$FAIL2BAN" = 'ENABLED' ]; then
+  put jail.local /etc/fail2ban/jail.local
+  # the filter of the calendar's jail (dav-auth): the CalDAV server's own log of failed sign-ins
+  put flashlight-dav.conf /etc/fail2ban/filter.d/flashlight-dav.conf
+  efs_unit fail2ban
+  # it reads the logs of these services and stops if a log file is missing: Apache's error_log appears only when
+  # Apache first starts (on the first boot of an instance)
+  start_after fail2ban httpd.service postfix.service dovecot.service
+  at_boot fail2ban
+fi
+#
+# cron: its jobs are on EFS (the crontab comes after the takeover). The local files (hourly runner, anacron daily/weekly jobs)
+# don't send mail
+efs_unit crond
+sed -i 's/^MAILTO=.*/MAILTO=""/' /etc/cron.d/0hourly /etc/anacrontab
+# (a variable that the renewal unit of certbot uses, but its /etc/sysconfig/certbot doesn't set; reported at every run)
+unit_env certbot-renew "RENEW_HOOK="
+#
+# Flashlight's own services. double-inst-prot stops this server's services when another one takes the EFS over
+put double-inst-prot.service /etc/systemd/system
+put services-shutdown /usr/bin
+chmod 700 /usr/bin/services-shutdown
+at_boot double-inst-prot
+#
+# After a long break of the connection to the EFS the server restarts by itself (efs-recover). install-finish enables the
+# service after a good install, together with the others. It acts only with "restart" in the file; with "watch" it
+# only writes to the event log what it would do
+put efs-recover.service /etc/systemd/system
+put efs-recover /usr/local/sbin/
+chmod 755 /usr/local/sbin/efs-recover
+echo restart > /usr/local/etc/efs-recover-mode
+# Only on Spot: the watcher of AWS's interruption notice (its script is on EFS)
+if [ "$INSTANCE_LIFECYCLE" = 'Spot' ]; then
+  put autoshutdown.service /etc/systemd/system
+  at_boot autoshutdown
+fi
+#
+# None of what works on the data may start at the restart that follows: the server in service still has them. Some of it is
+# enabled by its package or by the image. All of it is enabled again at the end of the second part (at_boot)
+at_boot crond logrotate.timer certbot-renew.timer
+systemctl disable --now $boot_units
+echo "$boot_units" > $FLASHLIGHT_FILES/boot-units
+fi
+if [ "$part" = prepare ]; then exit 0; fi
+#
+# ---------------------------------------------------------------------------------------------------------------------
+# Taking the EFS over: the second part
 #
 # Up to here the server in service hasn't noticed anything: the only traces on the EFS are lines in its event log. If a
 # package or a file couldn't be had, or a step hung, this install has ended and mail goes on. From the flag on mail stands
@@ -483,6 +1206,7 @@ if [ "$ANTISPAM" = 'ENABLED' ] && [ "$ANTIVIRUS" = 'ENABLED' ] && ! signatures /
 # the address), the certificate (a first install; CertificateMode changed from staging to production) and the DNS records.
 # On data that exist the install goes on without the last two.
 #
+boot_units=$(cat $FLASHLIGHT_FILES/boot-units)
 # The data again: minutes have passed, and another install may have taken them to a newer release
 /usr/local/sbin/upgrade-data check
 #
@@ -521,7 +1245,7 @@ mkdir -p /mnt/mailserver/log
 # one's: an Auto Scaling replacement started during a stack update, for example. Two installs on one EFS break each
 # other (two MariaDB servers on one database), so what this one runs is stopped at once: base.sh or user-script.sh,
 # and the services that write to the EFS. install-finish then sees the lost flag and changes nothing more on EFS. The
-# guard has a unit of its own and lives until the reboot (then double-inst-prot watches), so also on an instance whose
+# guard has a unit of its own and lives until READY (double-inst-prot watches by then), so also on an instance whose
 # install failed: MariaDB may still run there when a stack update installs the next one.
 systemd-run --quiet --collect --unit=flashlight-guard /usr/local/sbin/install-finish guard $instid ||
   /usr/local/sbin/instance-log WARN "the install guard couldn't be started: if another instance takes the EFS over before this one is READY, this install won't stop"
@@ -611,140 +1335,22 @@ while [ -n "$previous" ]; do
   if [ -n "$previous" ]; then sleep 3; fi
 done
 #
-# ---------------------------------------------------------------------------------------------------------------------
-# The data
-#
-if [ ! -f $flag ]; then
-  mkdir -p /mnt/mailserver/root /mnt/mailserver/automation /mnt/mailserver/log /mnt/mailserver/backup
-  mkdir -p /mnt/mailserver/www /mnt/mailserver/etc /mnt/mailserver/mail
-  mkdir -p /mnt/mailserver/mail/shared-folders /mnt/mailserver/mail/sieve /mnt/mailserver/spool
-  chmod 700 /mnt/mailserver/backup
-  chown -R vmail: /mnt/mailserver/mail
-fi
-# image of this instance and its OS before and after the OS update (information only)
-/usr/local/sbin/upgrade-data set image "$(imds ami-id) ${IMAGE_OS:-unknown OS}"
-/usr/local/sbin/upgrade-data set os "$(. /etc/os-release && echo "$PRETTY_NAME")"
-# SHUTDOWN / REBOOT lines when the instance goes down (started now, so the install's own reboot is logged too)
+# SHUTDOWN / REBOOT lines when the instance goes down (from the takeover on: before it, this server isn't the mail server)
 put shutdown-log.service /etc/systemd/system
 systemctl daemon-reload
 systemctl enable --now shutdown-log
 #
-# The admin's exceptions to webmail's network rule (webmail-firewall, above)
-custom_file /mnt/mailserver/etc/nftables/webmail.nft \
-  "# Your exceptions to the network rule of webmail (Roundcube): it may connect only to IMAP (143), sending (587)," \
-  "# ManageSieve (4190) and the calendar's CalDAV server (8008) on the server itself, which is all Roundcube needs." \
-  "# A plugin that connects elsewhere needs a line here. Flashlight upgrades never change this file. After editing," \
-  "# run:" \
-  "#   sudo /usr/local/sbin/webmail-firewall" \
-  "# Examples (remove the \"#\" and put in your ports and addresses):" \
-  "#   meta skuid webmail tcp dport 443 accept                                  (HTTPS anywhere)" \
-  "#   meta skuid webmail tcp dport { 80, 443 } accept                          (HTTP and HTTPS anywhere)" \
-  "#   meta skuid webmail ip daddr 203.0.113.10 tcp dport 8080 accept           (one port of one server)" \
-  "#   meta skuid webmail ip daddr 127.0.0.1 tcp dport 9000 accept              (a service of yours on the server)"
-/usr/local/sbin/webmail-firewall ||
-  /usr/local/sbin/instance-log WARN "webmail-firewall: error in etc/nftables/webmail.nft, your exceptions are left out (details in the install log)"
-#
-# Credentials file creating (the install trace goes to the root-only flashlight-install.log; the passwords
-# themselves are untraced, see secret_step)
-if [ ! -f $flag ]; then
-  chmod 700 /mnt/mailserver/root
-  touch /mnt/mailserver/root/credentials
-  chmod 600 /mnt/mailserver/root/credentials
-fi
-ln -s /mnt/mailserver/root/credentials /root/credentials
-# root-only folders and files stay root-only (checked at every install)
-chmod 700 /mnt/mailserver/root /mnt/mailserver/backup
-chmod 600 /mnt/mailserver/root/credentials
-# secrets our config files need, so any release can rebuild them
-/usr/local/sbin/secrets init
-#
-# Starting MariaDB. The data live on EFS; the package's config stays on the instance (/etc/my.cnf.d), with
-# our settings in flashlight.cnf (rewritten at every install) and the admin's in custom.cnf on EFS, read last.
+# Starting MariaDB. The data live on EFS, and so do the admin's settings (custom.cnf), which MariaDB reads after ours (above)
 if [ ! -f $flag ]; then
   mv /var/lib/mysql /mnt/mailserver
 fi
 rm -rf /var/lib/mysql
 ln -s /mnt/mailserver/mysql /var/lib/mysql
-# all clients are local (unix socket), so don't listen on the network. log_warnings 1 instead of MariaDB's
-# default 2: Postfix's proxymap ends its database connections without a goodbye when it exits (after 100
-# clients, as every Postfix process), and level 2 logs each of them as "Aborted connection" (dozens an hour
-# under load). Real errors and warnings are still logged; set 2 in custom.cnf to see these again.
-printf '%s\n' "# Flashlight's MariaDB settings. DON'T EDIT: rewritten at every install from the Flashlight release." \
-  "# Your own settings go to /mnt/mailserver/etc/mariadb/custom.cnf (zz-custom.cnf here, read last)." \
-  "[mysqld]" "bind-address = 127.0.0.1" "log_warnings = 1" > /etc/my.cnf.d/flashlight.cnf
 custom_file /mnt/mailserver/etc/mariadb/custom.cnf \
   "# Your MariaDB settings. MariaDB reads this file last (as /etc/my.cnf.d/zz-custom.cnf), so the values set" \
   "# here win; Flashlight upgrades never change this file. Restart MariaDB after editing it. Example:" \
   "#   [mysqld]" "#   max_connections = 200"
 ln -sf /mnt/mailserver/etc/mariadb/custom.cnf /etc/my.cnf.d/zz-custom.cnf
-efs_unit mariadb
-# (variables the package's unit uses without setting them; reported at every start)
-unit_env mariadb "MYSQLD_OPTS= _WSREP_NEW_CLUSTER="
-# if memory runs out anyway, the kernel stops other processes first (Rspamd and the PHP workers come back by
-# themselves; without the database, logins and mail lookups fail)
-printf '[Service]\nOOMScoreAdjust=-500\n' > /etc/systemd/system/mariadb.service.d/oom.conf
-# the package restarts it only after a crash signal (on-abort); an exit on an error (the locks of its files still taken
-# after a forced restart of the server, for example) left it stopped and the server without logins
-restart_unit mariadb
-# Its log can fill the disk within minutes: a MariaDB that has lost the locks of its files writes hundreds of MB a minute
-# (docs/ARCHITECTURE.md, "Data on EFS"), and logrotate looks once a day. So before each start of MariaDB a log over 500 MB
-# is cut to its last megabyte. "-": whatever goes wrong with that, MariaDB starts; "+": as root
-# (On a full disk this start still fails: systemd has made no private /tmp for it. Its next try, 30 seconds later, works)
-cat > /usr/local/sbin/mariadb-log-trim <<'EOF'
-#!/bin/bash
-# Flashlight (base.sh; rewritten on every new instance), run by systemd before each start of MariaDB: a mariadb.log over
-# 500 MB is cut to its last megabyte. That needs no room, so it works on a full disk too: the last megabyte is copied over
-# the beginning of the file, then the rest is cut off.
-log=/var/log/mariadb/mariadb.log
-size=$(stat -c %s $log 2> /dev/null) && [ "$size" -gt $((500 * 1024 * 1024)) ] || exit 0
-tail -c 1M $log | dd of=$log conv=notrunc status=none && truncate -s 1M $log &&
-  echo "$log had $((size / 1024 / 1024)) MB: only its last megabyte is kept"
-EOF
-chmod 755 /usr/local/sbin/mariadb-log-trim
-printf '[Service]\nExecStartPre=-+/usr/bin/timeout -k 5 60 /usr/local/sbin/mariadb-log-trim\n' \
-  > /etc/systemd/system/mariadb.service.d/log.conf
-# Stopping it takes a minute at most. A MariaDB that has lost the locks of its files doesn't end by itself (measured: it ran
-# for 65 minutes more, until it was killed), and mail stands still as long as something waits for that: a replacement, the
-# takeover by a new instance, a restart of the server. The package's own limit, 5 minutes, doesn't help: MariaDB may ask
-# systemd for more time while it ends (EXTEND_TIMEOUT_USEC), and SendSIGKILL=no forbids systemd to use force. So a script of
-# ours stops it. systemd's limit is there for the rest: a stop while MariaDB is still starting, when ExecStop isn't run. That
-# one isn't firm: MariaDB's requests for more time put it off too.
-# (The notice of a Spot interruption comes 2 minutes before the end: all of this has to fit)
-cat > /usr/local/sbin/mariadb-stop <<'EOF'
-#!/bin/bash
-# Flashlight (base.sh; rewritten on every new instance), run by systemd to stop MariaDB: asks it to end, which takes
-# seconds, and after a minute ends it by force. No data are lost by that: MariaDB recovers at its next start, as after a
-# power failure.
-# usage: mariadb-stop PID (without a PID it has ended already)
-pid=$1
-[ -n "$pid" ] || exit 0
-# ended SECONDS: does it end within this time?
-ended() {
-  local try
-  for ((try = 0; try < $1 * 5; try++)); do
-    kill -0 $pid 2> /dev/null || return 0
-    sleep 0.2
-  done
-  return 1
-}
-kill -TERM $pid 2> /dev/null
-ended 60 && exit 0
-kill -KILL $pid 2> /dev/null
-if ended 5; then
-  text="MariaDB didn't stop within a minute and was ended by force. No data are lost: it recovers at its next start"
-else
-  text="MariaDB didn't stop within a minute, and force doesn't end it either, as long as the EFS doesn't answer"
-fi
-echo "$text"
-# (the event log is on the EFS, which may not answer)
-timeout -s KILL 5 /usr/local/sbin/instance-log WARN "$text" > /dev/null
-exit 0
-EOF
-chmod 755 /usr/local/sbin/mariadb-stop
-printf '%s\n' '[Service]' 'ExecStop=-+/usr/local/sbin/mariadb-stop $MAINPID' 'TimeoutStopSec=90' 'SendSIGKILL=yes' \
-  > /etc/systemd/system/mariadb.service.d/stop.conf
-systemctl daemon-reload
-systemctl enable mariadb
 #
 # Two MariaDB servers on the same files would destroy them. A running one holds locks on two of them, ibdata1 (InnoDB)
 # and aria_log_control (Aria), and a second one doesn't start while they are taken. One of them is tried here before
@@ -792,6 +1398,49 @@ until answer=$(timeout 30 aws ec2 associate-address --instance-id $instid --allo
   fi
   sleep 10
 done
+#
+# ---------------------------------------------------------------------------------------------------------------------
+# The data
+#
+if [ ! -f $flag ]; then
+  mkdir -p /mnt/mailserver/root /mnt/mailserver/automation /mnt/mailserver/log /mnt/mailserver/backup
+  mkdir -p /mnt/mailserver/www /mnt/mailserver/etc /mnt/mailserver/mail
+  mkdir -p /mnt/mailserver/mail/shared-folders /mnt/mailserver/mail/sieve /mnt/mailserver/spool
+  chmod 700 /mnt/mailserver/backup
+  chown -R vmail: /mnt/mailserver/mail
+fi
+# image of this instance and its OS before and after the OS update (information only)
+/usr/local/sbin/upgrade-data set image "$(imds ami-id) ${IMAGE_OS:-unknown OS}"
+/usr/local/sbin/upgrade-data set os "$(. /etc/os-release && echo "$PRETTY_NAME")"
+#
+# The admin's exceptions to webmail's network rule (webmail-firewall, above)
+custom_file /mnt/mailserver/etc/nftables/webmail.nft \
+  "# Your exceptions to the network rule of webmail (Roundcube): it may connect only to IMAP (143), sending (587)," \
+  "# ManageSieve (4190) and the calendar's CalDAV server (8008) on the server itself, which is all Roundcube needs." \
+  "# A plugin that connects elsewhere needs a line here. Flashlight upgrades never change this file. After editing," \
+  "# run:" \
+  "#   sudo /usr/local/sbin/webmail-firewall" \
+  "# Examples (remove the \"#\" and put in your ports and addresses):" \
+  "#   meta skuid webmail tcp dport 443 accept                                  (HTTPS anywhere)" \
+  "#   meta skuid webmail tcp dport { 80, 443 } accept                          (HTTP and HTTPS anywhere)" \
+  "#   meta skuid webmail ip daddr 203.0.113.10 tcp dport 8080 accept           (one port of one server)" \
+  "#   meta skuid webmail ip daddr 127.0.0.1 tcp dport 9000 accept              (a service of yours on the server)"
+/usr/local/sbin/webmail-firewall ||
+  /usr/local/sbin/instance-log WARN "webmail-firewall: error in etc/nftables/webmail.nft, your exceptions are left out (details in the install log)"
+#
+# Credentials file creating (the install trace goes to the root-only flashlight-install.log; the passwords
+# themselves are untraced, see secret_step)
+if [ ! -f $flag ]; then
+  chmod 700 /mnt/mailserver/root
+  touch /mnt/mailserver/root/credentials
+  chmod 600 /mnt/mailserver/root/credentials
+fi
+ln -s /mnt/mailserver/root/credentials /root/credentials
+# root-only folders and files stay root-only (checked at every install)
+chmod 700 /mnt/mailserver/root /mnt/mailserver/backup
+chmod 600 /mnt/mailserver/root/credentials
+# secrets our config files need, so any release can rebuild them
+/usr/local/sbin/secrets init
 #
 # Data from an older Flashlight release: back up, run the migrations up to this release, restore all on a failure
 /usr/local/sbin/upgrade-data run
@@ -900,6 +1549,18 @@ if [ ! -f $flag ]; then
     --password $postfixadminpassword --password2 $postfixadminpassword
   set -x
 fi
+# MariaDB root password.
+# A fresh MariaDB 10.11 has no anonymous users or test database, so only root needs a password (for phpMyAdmin);
+# root on the server itself (shell, db-backup) keeps logging in through the unix socket without one.
+if [ ! -f $flag ]; then
+  secret_step set the MariaDB root password
+  db_root_password="$(pwgen 16 1)"
+  printf "MariaDB\n   Link: https://$ADMIN_DOMAIN/myadmin\n" >> /root/credentials
+  printf "   login: root\n   password: $db_root_password\n\n" >> /root/credentials
+  mysql -u root -e "ALTER USER root@localhost IDENTIFIED VIA unix_socket OR mysql_native_password USING PASSWORD('$db_root_password');"
+  set -x
+fi
+#
 rm -r /var/www
 ln -s /mnt/mailserver/www /var/www
 #
@@ -914,7 +1575,7 @@ for domain in ${DOMAIN_NAMES//,/ }; do
   fi
 done
 #
-# Getting SSL certificates (certbot) and preparing crontab
+# The SSL certificates (certbot), on EFS
 # Renewal runs from certbot-renew.timer (EPEL package, twice a day); the hooks below apply to it.
 # Domain validation is DNS-01 through Route 53: certbot adds a temporary _acme-challenge TXT record to the
 # domain's zone, waits until Route 53 has it on all its servers, and removes it after the check. No web server
@@ -927,21 +1588,11 @@ if [ ! -f $flag ]; then
   certbot certonly --dns-route53 $certbot_test --key-type rsa -d $MAIL_DOMAIN,$ADMIN_DOMAIN -m $ADMIN_EMAIL \
     --agree-tos --non-interactive
   mv /etc/letsencrypt /mnt/mailserver/etc
-  # no cron mail: jobs write their own logs to /mnt/mailserver/log (our jobs are added below, at every install)
-  sed -i 's/^MAILTO=.*/MAILTO=""/' /etc/crontab
-  mv /etc/crontab /mnt/mailserver/etc
 fi
-rm -f /etc/crontab
-efs_unit crond
-ln -s /mnt/mailserver/etc/crontab /etc/crontab
-# the local cron files (hourly runner, anacron daily/weekly jobs) don't send mail either
-sed -i 's/^MAILTO=.*/MAILTO=""/' /etc/cron.d/0hourly /etc/anacrontab
 rm -rf /etc/letsencrypt
 ln -s /mnt/mailserver/etc/letsencrypt /etc/letsencrypt
 # only when a new certificate was actually issued: services reload it, connections stay up (written at every install)
 printf '#!/bin/bash\nsystemctl try-reload-or-restart postfix dovecot httpd\n' > /etc/letsencrypt/renewal-hooks/deploy/srv-reload
-# (a variable the package's renewal unit uses, but its /etc/sysconfig/certbot doesn't set; reported at every run)
-unit_env certbot-renew "RENEW_HOOK="
 chmod 744 /etc/letsencrypt/renewal-hooks/deploy/srv-reload
 # CertificateMode can be switched from staging to production with a stack update: the next instance replaces
 # the test certificate on EFS with a trusted one (same names and key type; renewals then use production too).
@@ -957,6 +1608,58 @@ if [ "$CERT_MODE" = 'production' ] && \
   fi
 fi
 #
+# DKIM, SPF and DMARC. Run at every install, so the server follows the stack's domain list:
+# keys of removed domains are deleted, new domains get a key, and the DNS records are brought up to date.
+dkim=/mnt/mailserver/etc/postfix/dkim
+mkdir -p $dkim
+# our OpenDKIM config, rewritten at every install from the release (it stays next to the keys)
+put opendkim.conf $dkim
+# sign and verify; sign only when Rspamd verifies incoming mail (see opendkim.conf)
+dkim_mode=sv
+[ "$ANTISPAM" = 'ENABLED' ] && dkim_mode=s
+sed -i "s/{Mode}/$dkim_mode/" $dkim/opendkim.conf
+IFS=',' read -ra domains <<< "$DOMAIN_NAMES"
+# without a domain list every key would look unused: keep them all and stop
+[ ${#domains[@]} -gt 0 ] || { echo "base.sh: no mail domains, DKIM keys left as they are"; exit 1; }
+for dir in $(find $dkim -mindepth 1 -maxdepth 1 -type d -printf '%f\n'); do
+  [[ " ${domains[*]} " == *" $dir "* ]] || rm -r "$dkim/$dir"
+done
+: > $dkim/keytable
+: > $dkim/signingtable
+for domain in "${domains[@]}"; do
+  if [ ! -d $dkim/$domain ]; then
+    mkdir $dkim/$domain
+    opendkim-genkey -b 2048 -D $dkim/$domain -d $domain -s mail
+  fi
+  echo "mail._domainkey.$domain $domain:mail:$dkim/$domain/mail.private" >> $dkim/keytable
+  echo "*@$domain mail._domainkey.$domain" >> $dkim/signingtable
+done
+# the private keys are readable by OpenDKIM only
+chown -R root:opendkim $dkim
+find $dkim -type d -exec chmod 750 {} +
+find $dkim -type f -exec chmod 640 {} +
+put dnsupd.py /usr/local/sbin/dnsupd.py
+chmod 700 /usr/local/sbin/dnsupd.py
+# On data that exist the records are there from the installs before, so mail works also when Route 53 doesn't answer, and
+# the install goes on. But a domain that has just been added has none yet, so the admin must know, and gets the command.
+# A first install ends here: without its records the mail of every domain would fail the checks of other servers
+if ! timeout -k 10 2m /usr/local/sbin/dnsupd.py "$DOMAIN_NAMES" "$DOMAIN_ZONE_IDS" "$EIP" "$MAIL_DOMAIN"; then
+  if [ ! -f $flag ]; then stop_install "the DNS records can't be written to Route 53 (details in the install log)"; fi
+  dns_command="sudo /usr/local/sbin/dnsupd.py $DOMAIN_NAMES $DOMAIN_ZONE_IDS $EIP $MAIL_DOMAIN"
+  /usr/local/sbin/instance-log WARN "the DNS records of the mail domains (DKIM, SPF, DMARC) weren't all checked, Route 53 didn't answer or refused (details in the install log). Once it answers, run: $dns_command"
+  timeout 1m /usr/local/sbin/install-finish alert "the DNS records weren't checked" \
+    "The install of the new server goes on, but the DNS records of the mail domains (DKIM, SPF, DMARC) couldn't all be checked: Route 53 didn't answer or refused.
+
+Records that were there stay as they are. A domain that you have just added may have none yet: other servers may refuse its mail or take it for spam until it has.
+
+Once Route 53 answers again, run on the server: $dns_command
+Its last line names the domains that weren't done; without such a line everything is in order." || true
+fi
+# OpenDKIM reads our config on EFS (local file, rewritten at every install)
+echo "OPTIONS=\"-x $dkim/opendkim.conf\"" > /etc/sysconfig/opendkim
+efs_unit opendkim
+at_boot opendkim
+#
 # Flashlight's scripts on the EFS: those that the cron jobs below run, and replace-instance, which stops the services
 # and asks the Auto Scaling group for a new instance. Only on Spot: the watcher of AWS's interruption notice
 # (autoshutdown) and the weekly price check, which both call it. Events go to /mnt/mailserver/log/instance.log
@@ -969,14 +1672,19 @@ if [ "$INSTANCE_LIFECYCLE" = 'Spot' ]; then
     put $tool /mnt/mailserver/automation/
     chmod 700 /mnt/mailserver/automation/$tool
   done
-  put autoshutdown.service /etc/systemd/system
-  systemctl enable autoshutdown
 fi
 #
-# Our cron jobs: one block between markers, rewritten at every install, so a new release or a stack update
-# changes them. Lines outside the block are the admin's and stay as they are.
+# The crontab is on EFS. It has our cron jobs, one block between markers, rewritten at every install, so a new release or a
+# stack update changes them. Lines outside the block are the admin's and stay as they are.
 # (The block also stays on the instance: if a stack update with other parameters fails, services-shutdown puts it back)
 crontab=/mnt/mailserver/etc/crontab
+if [ ! -f $flag ]; then
+  # no cron mail: jobs write their own logs to /mnt/mailserver/log
+  sed -i 's/^MAILTO=.*/MAILTO=""/' /etc/crontab
+  mv /etc/crontab $crontab
+fi
+rm -f /etc/crontab
+ln -s $crontab /etc/crontab
 {
   echo '# Flashlight begin: our jobs, rewritten at every install (add your own jobs outside this block)'
   echo 'MAILTO=""'
@@ -1003,32 +1711,8 @@ crontab=/mnt/mailserver/etc/crontab
 } > $crontab.new
 mv $crontab.new $crontab
 #
-# Double instance service protection
-put double-inst-prot.service /etc/systemd/system
-put services-shutdown /usr/bin
-chmod 700 /usr/bin/services-shutdown
-systemctl enable double-inst-prot
-#
-# After a long break of the connection to the EFS the server restarts by itself (efs-recover). install-finish enables the
-# service after a good install, for the time from the reboot on. It acts only with "restart" in the file; with "watch" it
-# only writes to the event log what it would do
-put efs-recover.service /etc/systemd/system
-put efs-recover /usr/local/sbin/
-chmod 755 /usr/local/sbin/efs-recover
-echo restart > /usr/local/etc/efs-recover-mode
-#
-# Configuring postfix. The package's own files stay in /etc/postfix on the instance (dynamicmaps.cf, for one,
-# registers the lmdb and mysql table types); our main.cf, master.cf and database lookups come from the release at
-# every install. The admin's own main.cf settings live on EFS in main.local.cf and are applied over ours.
-# The mail queue and the DKIM keys stay on EFS.
-put main.cf /etc/postfix
-put master.cf /etc/postfix
-# milters: the Rspamd spam check first (stack parameter Antispam), then the OpenDKIM signature
-milters="inet:127.0.0.1:8891"
-[ "$ANTISPAM" = 'ENABLED' ] && milters="inet:127.0.0.1:11332, $milters"
-sed -i "s/{MainDomain}/$(echo "$DOMAIN_NAMES" | cut -d',' -f 1)/; s/{MailDomain}/$MAIL_DOMAIN/; \
-  s/{SmtpdMilters}/$milters/" /etc/postfix/main.cf
-# lookups in the PostfixAdmin database; the files hold its password: root and the postfix group only
+# Postfix: its lookups in the PostfixAdmin database, the admin's own settings, and the mail queue, which stays on EFS.
+# The lookups hold the database's password: root and the postfix group only
 # (the password is read in a separate assignment, so a missing secret stops the install)
 mkdir -p /etc/postfix/mysql
 for map in $postfix_maps; do
@@ -1054,7 +1738,7 @@ awk '/^[[:space:]]*(#|$)/ {next} /^[[:space:]]/ {setting = setting " " $0; next}
   while IFS= read -r setting; do
     postconf -e "$setting" || echo "main.local.cf: postconf rejected: $setting"
   done
-# DKIM keys and OpenDKIM's config stay on EFS in /mnt/mailserver/etc/postfix/dkim (see the DKIM part below),
+# DKIM keys and OpenDKIM's config stay on EFS in /mnt/mailserver/etc/postfix/dkim (see the DKIM part above),
 # used by that path everywhere: a link to it in /etc/postfix makes Postfix warn about the link's permissions.
 # Whatever else is in /mnt/mailserver/etc/postfix is the admin's: tables that main.local.cf names (INSTALL.md)
 # the mail queue lives on EFS
@@ -1074,101 +1758,9 @@ systemctl daemon-reload
 # (missing after an incomplete restore from a copy of the EFS, for example: Postfix makes the queue's other folders itself)
 mkdir -p /mnt/mailserver/spool/postfix/pid
 mount /mnt/mailserver/spool/postfix/pid
-restart_unit postfix
-# its lookups go to the PostfixAdmin database; with the spam filter it also waits for Rspamd (and Rspamd for the
-# virus scanner), so mail isn't taken before it can be checked. Ordering only: if Rspamd fails, Postfix still starts
-postfix_after="mariadb.service"
-[ "$ANTISPAM" = 'ENABLED' ] && postfix_after="$postfix_after rspamd.service"
-start_after postfix $postfix_after
-systemctl enable postfix
 #
-# Configuring dovecot. Our dovecot.conf and dovecot-mysql.conf come from the release at every install (the package's
-# own config isn't used); the admin's own settings live on EFS in custom.conf, included at the end of ours.
-# (the package's folder goes, with its config: only our files are to be in there)
-rm -rf /etc/dovecot
-mkdir /etc/dovecot
-put dovecot.conf /etc/dovecot
-# DH parameters for ssl_dh: the standard ffdhe2048 group (written out at once, nothing is computed)
-openssl genpkey -genparam -algorithm DH -pkeyopt group:ffdhe2048 -out /etc/dovecot/dh.pem
-# With fail2ban (Fail2ban=ENABLED) fail2ban guards the logins, and Dovecot's own slow-down after failed logins is
-# off: Dovecot counts failures per address, so one old password on a phone slowed every login (webmail most: it signs
-# in at every click) of an office behind one address, which fail2ban's ignoreip leaves alone. With mode 0 Dovecot
-# doesn't make the socket of its penalty counter, and the auth process runs without the penalty. A socket left from
-# a running Dovecot would make auth log an error and wait 5 s at its start, hence the rm. Without fail2ban it stays on.
-if [ "$FAIL2BAN" = 'ENABLED' ]; then
-  cat > /etc/dovecot/flashlight-penalty.conf <<'EOF'
-# Flashlight: fail2ban guards the logins (stack parameter Fail2ban=ENABLED), so Dovecot's own slow-down after
-# failed logins is off. DON'T EDIT: base.sh rewrites it at every install.
-service anvil {
-  unix_listener anvil-auth-penalty {
-    mode = 0
-  }
-}
-EOF
-  rm -f /run/dovecot/anvil-auth-penalty
-fi
-# Mail that Rspamd marked as spam goes to the Junk folder; "stop" also keeps the user's own filters (vacation
-# replies, for one) away from it. Without Antispam no message is marked, and the script does nothing.
-mkdir /etc/dovecot/sieve
-cat > /etc/dovecot/sieve/spam-to-junk.sieve <<'EOF'
-require ["fileinto", "mailbox"];
-if header :is "X-Spam" "Yes" {
-  fileinto :create "Junk";
-  stop;
-}
-EOF
-# compiled now: Dovecot delivers as vmail, which can't write the compiled script next to it. An empty config:
-# compiling needs no users or mail folders (with ours, sievec looks up root in the not yet configured userdb)
-sievec -c /dev/null /etc/dovecot/sieve/spam-to-junk.sieve
-# A letter about a meeting from someone outside (iMIP: an invitation, its change or cancellation, an answer) is handed
-# to the CalDAV server, which puts it into the calendar if the letter is genuine and the admin's settings let it
-# (FlashlightLetters in caldav-server.php). The letter is delivered as always, also if the hand-over fails. The
-# key is written with the CalDAV server's config.
-mkdir /etc/dovecot/sieve/bin
-cat > /etc/dovecot/sieve/imip.sieve <<'EOF'
-require ["mime", "copy", "vnd.dovecot.pipe"];
-if header :mime :anychild :contains "Content-Type" "text/calendar" {
-  pipe :copy :try "imip";
-}
-EOF
-cat > /etc/dovecot/sieve/bin/imip <<'EOF'
-#!/bin/sh
-# Flashlight: hands a letter about a meeting to the CalDAV server:
-#   imip                 a delivered one (Dovecot; $USER: the mailbox)
-#   imip sent <address>  a user's answer to an invitation, on its way out (Postfix, master.cf). Ten seconds later: an answer
-#                        given in the webmail or on a phone is in the calendar by then, and nothing is left to do
-path="imip/$USER"
-if [ "$1" = sent ]; then
-  path=imip-sent
-  sleep 10
-fi
-curl -s -o /dev/null -m 20 -H "X-Flashlight-Key: $(cat /etc/dovecot/sieve/imip.key)" -H 'Content-Type: message/rfc822' \
-  -H "X-Flashlight-Sender: $2" --data-binary @- "http://127.0.0.1:8008/dav/$path"
-exit 0
-EOF
-chmod 755 /etc/dovecot/sieve/bin/imip
-printf '%s\n' 'plugin {' '  sieve_plugins = sieve_extprograms' '  sieve_global_extensions = +vnd.dovecot.pipe' '}' \
-  > /root/sievec.conf
-sievec -c /root/sievec.conf /etc/dovecot/sieve/imip.sieve
-rm /root/sievec.conf
-# the places dovecot.conf reserves for Flashlight's future scripts (sieve_before3-10): a script that does nothing
-echo '# Flashlight: holds a reserved place in the order of the global scripts (dovecot.conf)' \
-  > /etc/dovecot/sieve/reserved.sieve
-sievec -c /dev/null /etc/dovecot/sieve/reserved.sieve
+# Dovecot: its lookups in the PostfixAdmin database, and the admin's own settings
 put dovecot-mysql.conf /etc/dovecot
-imap_sieve=""
-[ "$ANTISPAM" = 'ENABLED' ] && imap_sieve=" imap_sieve"
-# IMAP connections the memory holds: ~2 MB each (1.5-1.6 MB measured in load tests), after the services (about
-# 1.5 GB, 2.5 GB with ClamAV; its second copy while loading new signatures goes to swap) and 512 MB left for the
-# page cache. Never below Dovecot's default of 1024: 2-4 GB servers keep it (too many connections there means
-# swapping, which is better than refused mail programs); 8 GB with ClamAV gets ~2350, 16 GB ~6350.
-services_mb=1536
-[ "$ANTIVIRUS" = 'ENABLED' ] && services_mb=2560
-imap_limit=$(( (mem_mb - services_mb - 512) / 2 ))
-[ $imap_limit -lt 1024 ] && imap_limit=1024
-sed -i "s/{MainDomain}/$(echo "$DOMAIN_NAMES" | cut -d',' -f 1)/; s/{MailDomain}/$MAIL_DOMAIN/; s/{ImapSievePlugin}/$imap_sieve/" \
-  /etc/dovecot/dovecot.conf
-sed -i "s/{ImapProcessLimit}/$imap_limit/; s/{ServiceClientLimit}/$(( imap_limit + 1000 ))/g" /etc/dovecot/dovecot.conf
 # (a separate assignment, so a missing secret stops the install instead of leaving an empty password)
 secret_step write the database password into the Dovecot lookups
 postfix_db_password=$(/usr/local/sbin/secrets get postfix_db_password)
@@ -1230,11 +1822,6 @@ custom_file /mnt/mailserver/etc/dovecot/custom.conf \
   "#     # --- all your trash and spam folders: moving out of a spam folder into one of these doesn't teach \"not spam\" ---" \
   "#     sieve_env_custom_no_ham = Удаленные|Нежелательная почта|Gelöschte Elemente|Junk-E-Mail" \
   "#   }"
-efs_unit dovecot
-restart_unit dovecot
-# logins are checked against the PostfixAdmin database
-start_after dovecot mariadb.service
-systemctl enable dovecot
 #
 # Installing Roundcube (webmail) with the optional Larry skin (users pick it in their settings)
 if [ ! -f $flag ]; then
@@ -1291,33 +1878,15 @@ cat > /etc/logrotate.d/roundcube <<'EOF'
 }
 EOF
 #
-# The calendar (always on): Kolab's calendar plugins for Roundcube (built with our patches, build/calendar.md) on
-# Flashlight's own CalDAV server (SabreDAV, /var/www/dav, the dav user's PHP-FPM pool), and the "Colleagues"
-# address book of the user's domain (domain_directory). Their files hold no user data and come from the release at
-# every install. Events and calendars live in the caldav database, the plugins' own tables in Roundcube's; the
-# schemas are brought up to date at every install (what is there stays).
+# The calendar (always on): its programs (above), then its databases. Events and calendars live in the caldav database, the
+# plugins' own tables in Roundcube's; the schemas are brought up to date at every install (what is there stays).
+# (A changed file gets this install's time. Roundcube puts the time into the address of a script, so browsers fetch it anew,
+# and keep the others)
 rc_plugins=/var/www/webmail/plugins
 dav_dir=/var/www/dav
-rm -rf $rc_plugins/calendar $rc_plugins/libcalendaring $rc_plugins/libkolab $rc_plugins/domain_directory \
-  $rc_plugins/client_address
-# (--touch: the files get this install's time; the package keeps a fixed one, and Roundcube puts the time into the
-# address of a script, so without it browsers would keep a rebuilt package's old scripts from their cache)
-tar xzf $FLASHLIGHT_FILES/$cal_tar -C $rc_plugins --no-same-owner --touch
-mkdir $rc_plugins/domain_directory
-put domain_directory.php $rc_plugins/domain_directory/
-put domain_directory_book.php $rc_plugins/domain_directory/
-# tells Dovecot the address of the person signing in to the webmail (login_trusted_networks in dovecot.conf)
-mkdir $rc_plugins/client_address
-put client_address.php $rc_plugins/client_address/
-# the plugins' settings: their own defaults, then ours (which include the admin's custom.inc.php again at the end,
-# as a plugin's config is read after Roundcube's)
-for p in calendar libkolab; do
-  { cat $rc_plugins/$p/config.inc.php.dist; tail -n +2 $FLASHLIGHT_FILES/$p-config.inc.php; } > $rc_plugins/$p/config.inc.php
-done
 mkdir -p $dav_dir/logs
-rm -rf $dav_dir/vendor
-tar xzf $FLASHLIGHT_FILES/$dav_tar -C $dav_dir --no-same-owner
-put caldav-server.php $dav_dir/caldav-server.php
+same_files $cal_files/plugins $rc_plugins calendar libcalendaring libkolab domain_directory client_address
+same_files $cal_files/dav $dav_dir vendor caldav-server.php
 # its PHP errors and failed sign-ins (the fail2ban jail dav-auth needs the file before the first one)
 chown dav: $dav_dir/logs
 [ -f $dav_dir/logs/auth.log ] || install -o dav -g dav -m 640 /dev/null $dav_dir/logs/auth.log
@@ -1394,37 +1963,9 @@ cat > /etc/logrotate.d/flashlight-dav <<'EOF'
 }
 EOF
 #
-# PHP settings, rewritten at every install (the package's php.ini stays untouched):
-# time zone, and attachments up to the 25 MB message limit of Postfix (an 18 MB file is about 25 MB once encoded).
-# The two PHP-FPM pools share one opcache: without validate_permission, Roundcube's pool could include a script of
-# the admin site from the cache (PostfixAdmin's config with the database password, tested) that it can't read
-cat > /etc/php.d/99-flashlight.ini <<EOF
-date.timezone = $TIMEZONE
-upload_max_filesize = 18M
-post_max_size = 25M
-opcache.validate_permission = 1
-EOF
-#
-# MariaDB root password.
-# A fresh MariaDB 10.11 has no anonymous users or test database, so only root needs a password (for phpMyAdmin);
-# root on the server itself (shell, db-backup) keeps logging in through the unix socket without one.
-if [ ! -f $flag ]; then
-  secret_step set the MariaDB root password
-  db_root_password="$(pwgen 16 1)"
-  printf "MariaDB\n   Link: https://$ADMIN_DOMAIN/myadmin\n" >> /root/credentials
-  printf "   login: root\n   password: $db_root_password\n\n" >> /root/credentials
-  mysql -u root -e "ALTER USER root@localhost IDENTIFIED VIA unix_socket OR mysql_native_password USING PASSWORD('$db_root_password');"
-  set -x
-fi
-#
-# Configuring Apache. The package's own config (httpd.conf, ssl.conf, modules) stays on the instance, so it
-# always matches the installed Apache. Our sites (sites.conf) come from the release at every install; the admin's
-# own settings live on EFS in custom.conf (global, read after ours) and custom-mail.conf / custom-admin.conf
-# (included inside our webmail and administration sites).
-put sites.conf /etc/httpd/conf.d/sites.conf
-sed -i "s/{AdminEmail}/$ADMIN_EMAIL/g; s/{AdminDomain}/$ADMIN_DOMAIN/g; s/{MailDomain}/$MAIL_DOMAIN/g" \
-  /etc/httpd/conf.d/sites.conf
-# The admin site's start page (behind the site password): links to the admin tools, Rspamd only with Antispam.
+# Apache: the pages of the admin site, and the admin's own settings: custom.conf (global, read after ours), custom-mail.conf
+# and custom-admin.conf (included inside our webmail and administration sites).
+# The start page (behind the site password): links to the admin tools, Rspamd only with Antispam.
 # Without it, the bare address shows Apache's test page.
 put admin-index.html /var/www/admin/index.html
 sed -i "s/{MailDomain}/$MAIL_DOMAIN/g; s/{Version}/$(/usr/local/sbin/upgrade-data release)/g" /var/www/admin/index.html
@@ -1449,12 +1990,6 @@ custom_file /mnt/mailserver/etc/storage-stats/custom.ini \
   "; more of the quota used than this, in percent" ";quota_full = 90"
 chown root:apache /mnt/mailserver/etc/storage-stats/custom.ini
 chmod 640 /mnt/mailserver/etc/storage-stats/custom.ini
-# a self-signed certificate for "localhost", for the catch-all HTTPS site of sites.conf that refuses requests to
-# other names (with our real certificate, Apache warns that it doesn't match "localhost")
-openssl req -x509 -newkey rsa:2048 -nodes -days 3650 -subj /CN=localhost -addext subjectAltName=DNS:localhost \
-  -addext basicConstraints=critical,CA:FALSE \
-  -keyout /etc/pki/tls/private/flashlight-localhost.key -out /etc/pki/tls/certs/flashlight-localhost.crt
-chmod 600 /etc/pki/tls/private/flashlight-localhost.key
 custom_file /mnt/mailserver/etc/httpd/custom.conf \
   "# Your Apache settings: global ones, or your own sites. Apache reads this file after Flashlight's" \
   "# /etc/httpd/conf.d/sites.conf (as zz-custom.conf); Flashlight upgrades never change this file." \
@@ -1474,333 +2009,13 @@ custom_file /mnt/mailserver/etc/httpd/custom-admin.conf \
 ln -sf /mnt/mailserver/etc/httpd/custom.conf /etc/httpd/conf.d/zz-custom.conf
 # the package's httpd.conf needs its DocumentRoot to exist (/var/www is on EFS); nothing is served from it
 mkdir -p /var/www/html
-# the package loads every load balancer method (00-proxy.conf), but no balancer is used here (only proxy_fcgi to
-# PHP-FPM and proxy_http to the Rspamd web interface); without mod_heartmonitor, the heartbeat method logs
-# "AH02282: No slotmem from mod_heartmonitor" at every start
-sed -i 's/^LoadModule lbmethod_heartbeat_module/#&/' /etc/httpd/conf.modules.d/00-proxy.conf
 #
-# PHP-FPM pools (local files, rewritten at every install). Roundcube runs in its own pool as the webmail user, so a
-# hole in Roundcube doesn't reach the admin site's configs (PostfixAdmin's database of all mailboxes); only Apache
-# can connect to its socket, and the admin site's pool (www, the package's) refuses the webmail user. Processes
-# are started on demand and exit when idle, so a pool reserves no memory: max_children is only its ceiling.
-# Webmail: sized by memory, about 10 PHP processes per 2 GB (the package default of up to 50 could run a small
-# server out of memory). Its PHP errors go to Roundcube's errors.log on EFS, where Roundcube sends them anyway
-# (the webmail user can't write to /var/log/php-fpm). The admin site: 3, a few admins at a time.
-php_children=$(awk '/^MemTotal/ {n = int($2 / 1024 / 200); print (n < 5 ? 5 : n)}' /proc/meminfo)
-cat > /etc/php-fpm.d/webmail.conf <<EOF
-; Flashlight: Roundcube's pool. DON'T EDIT: rewritten at every install from the Flashlight release.
-[webmail]
-user = webmail
-group = webmail
-listen = /run/php-fpm/webmail.sock
-listen.acl_users = apache
-pm = ondemand
-pm.max_children = $php_children
-php_admin_flag[log_errors] = on
-php_value[error_log] = /var/www/webmail/logs/errors.log
-EOF
-# The CalDAV server (calendars of the webmail and of mail programs and phones) in its own pool as the dav user: it
-# reads its config and database only, and the other pools' files stay closed to it. Sized like webmail's.
-cat > /etc/php-fpm.d/dav.conf <<EOF
-; Flashlight: the CalDAV server's pool. DON'T EDIT: rewritten at every install from the Flashlight release.
-[dav]
-user = dav
-group = dav
-listen = /run/php-fpm/dav.sock
-listen.acl_users = apache
-pm = ondemand
-pm.max_children = $php_children
-php_admin_flag[log_errors] = on
-php_value[error_log] = /var/www/dav/logs/errors.log
-EOF
-sed -i "s/^pm = .*/pm = ondemand/; s/^pm.max_children = .*/pm.max_children = 3/" /etc/php-fpm.d/www.conf
-efs_unit httpd
-efs_unit php-fpm
-restart_unit httpd
-restart_unit php-fpm
-unit_env httpd "OPTIONS="
-# the web applications use the database; Apache passes their requests to PHP-FPM
-start_after php-fpm mariadb.service
-start_after httpd php-fpm.service
-systemctl enable httpd
-#
-# DKIM, SPF and DMARC. Run at every install, so the server follows the stack's domain list:
-# keys of removed domains are deleted, new domains get a key, and the DNS records are brought up to date.
-dkim=/mnt/mailserver/etc/postfix/dkim
-mkdir -p $dkim
-# our OpenDKIM config, rewritten at every install from the release (it stays next to the keys)
-put opendkim.conf $dkim
-# sign and verify; sign only when Rspamd verifies incoming mail (see opendkim.conf)
-dkim_mode=sv
-[ "$ANTISPAM" = 'ENABLED' ] && dkim_mode=s
-sed -i "s/{Mode}/$dkim_mode/" $dkim/opendkim.conf
-IFS=',' read -ra domains <<< "$DOMAIN_NAMES"
-# without a domain list every key would look unused: keep them all and stop
-[ ${#domains[@]} -gt 0 ] || { echo "base.sh: no mail domains, DKIM keys left as they are"; exit 1; }
-for dir in $(find $dkim -mindepth 1 -maxdepth 1 -type d -printf '%f\n'); do
-  [[ " ${domains[*]} " == *" $dir "* ]] || rm -r "$dkim/$dir"
-done
-: > $dkim/keytable
-: > $dkim/signingtable
-for domain in "${domains[@]}"; do
-  if [ ! -d $dkim/$domain ]; then
-    mkdir $dkim/$domain
-    opendkim-genkey -b 2048 -D $dkim/$domain -d $domain -s mail
-  fi
-  echo "mail._domainkey.$domain $domain:mail:$dkim/$domain/mail.private" >> $dkim/keytable
-  echo "*@$domain mail._domainkey.$domain" >> $dkim/signingtable
-done
-# the private keys are readable by OpenDKIM only
-chown -R root:opendkim $dkim
-find $dkim -type d -exec chmod 750 {} +
-find $dkim -type f -exec chmod 640 {} +
-put dnsupd.py /usr/local/sbin/dnsupd.py
-chmod 700 /usr/local/sbin/dnsupd.py
-# On data that exist the records are there from the installs before, so mail works also when Route 53 doesn't answer, and
-# the install goes on. But a domain that has just been added has none yet, so the admin must know, and gets the command.
-# A first install ends here: without its records the mail of every domain would fail the checks of other servers
-if ! timeout -k 10 2m /usr/local/sbin/dnsupd.py "$DOMAIN_NAMES" "$DOMAIN_ZONE_IDS" "$EIP" "$MAIL_DOMAIN"; then
-  if [ ! -f $flag ]; then stop_install "the DNS records can't be written to Route 53 (details in the install log)"; fi
-  dns_command="sudo /usr/local/sbin/dnsupd.py $DOMAIN_NAMES $DOMAIN_ZONE_IDS $EIP $MAIL_DOMAIN"
-  /usr/local/sbin/instance-log WARN "the DNS records of the mail domains (DKIM, SPF, DMARC) weren't all checked, Route 53 didn't answer or refused (details in the install log). Once it answers, run: $dns_command"
-  timeout 1m /usr/local/sbin/install-finish alert "the DNS records weren't checked" \
-    "The install of the new server goes on, but the DNS records of the mail domains (DKIM, SPF, DMARC) couldn't all be checked: Route 53 didn't answer or refused.
-
-Records that were there stay as they are. A domain that you have just added may have none yet: other servers may refuse its mail or take it for spam until it has.
-
-Once Route 53 answers again, run on the server: $dns_command
-Its last line names the domains that weren't done; without such a line everything is in order." || true
-fi
-# OpenDKIM reads our config on EFS (local file, rewritten at every install)
-echo "OPTIONS=\"-x $dkim/opendkim.conf\"" > /etc/sysconfig/opendkim
-efs_unit opendkim
-systemctl enable opendkim
-#
-# Spam filtering (stack parameter Antispam): Rspamd checks incoming mail as the first Postfix milter (main.cf);
-# spam gets an "X-Spam: Yes" header and goes to Junk (Dovecot's sieve_before), obvious spam is rejected. Valkey
-# (Redis) keeps what Rspamd learns, on EFS; Unbound is Rspamd's own DNS resolver (blocklists refuse queries that
-# come through the big shared resolvers, AWS's included). Our settings in /etc/rspamd/local.d are rewritten at
-# every install; the admin's own live on EFS in /mnt/mailserver/etc/rspamd/override.d.
+# The spam filter: what it keeps on EFS, the password of its web interface, and the admin's own settings
 if [ "$ANTISPAM" = 'ENABLED' ]; then
-  #
-  # Valkey: data on EFS, so learned spam survives instance replacements. The owner is set at every
-  # install: up to Flashlight 1.3 the user's ID came with the package, and a folder restored by hand may have any.
+  # Valkey's data. The owner is set at every install: up to Flashlight 1.3 the user's ID came with the package, and a folder
+  # restored by hand may have any.
   install -d -m 750 /mnt/mailserver/valkey
   chown -R valkey:valkey /mnt/mailserver/valkey
-  sed -i 's|^dir .*|dir /mnt/mailserver/valkey|' /etc/valkey/valkey.conf
-  # IPv4 only: IPv6 is off, and the package's optional ::1 logs a bind warning at every start
-  sed -i 's|^bind .*|bind 127.0.0.1|' /etc/valkey/valkey.conf
-  # Memory cap. At the cap Valkey drops first the keys that expire soonest (volatile-ttl); keys without an expiry
-  # are never dropped. Expiring: rate limit counters, caches, and Bayes words that are rare or common
-  # to spam and ham (bayes_expiry, see classifier-bayes.conf below); without an expiry: the Bayes words that
-  # clearly mark spam or ham, and the Bayes counters. valkey-check warns at 85% of the cap.
-  printf '%s\n' "# Flashlight: memory cap; at the cap the keys that expire soonest go first" "maxmemory 256mb" \
-    "maxmemory-policy volatile-ttl" "# written to disk at most 5 minutes after a change, and when it stops" \
-    "save 300 1 60 10000" >> /etc/valkey/valkey.conf
-  #
-  # Our Rspamd settings (local.d is merged into Rspamd's defaults)
-  rspamd_conf() {
-    local file=/etc/rspamd/local.d/$1
-    shift
-    printf '%s\n' "# Flashlight's Rspamd settings. DON'T EDIT: rewritten at every install from the Flashlight release." \
-      "# Your own settings go to /mnt/mailserver/etc/rspamd/override.d (see the README there)." "$@" > $file
-  }
-  # (task_timeout: the most one message's checks may take, so a slow answer, of a virus scanner on a big attachment
-  # say, isn't cut off; a usual message takes milliseconds. The settings changed in the web interface, the
-  # statistics and the graphs live on EFS, so they survive instance replacements.)
-  rspamd_conf options.inc 'dns { nameserver = ["127.0.0.1:53"]; }' "task_timeout = 60s;" \
-    'dynamic_conf = "/mnt/mailserver/rspamd/rspamd_dynamic";' 'rrd = "/mnt/mailserver/rspamd/rspamd.rrd";' \
-    'stats_file = "/mnt/mailserver/rspamd/stats.ucl";'
-  # The settings changed in the web interface (dynconf, from Rspamd 4.3.1; its default file is on the instance's
-  # disk). The older file above (dynamic_conf) is imported into it once and renamed to rspamd_dynamic.imported.
-  rspamd_conf dynconf.conf 'path = "/mnt/mailserver/rspamd/rspamd_dynconf.json";'
-  rspamd_conf redis.conf 'servers = "127.0.0.1:6379";'
-  # no greylisting: it delays legitimate mail by minutes or hours (the sender retries later)
-  rspamd_conf actions.conf "reject = 15;" "add_header = 6;" "greylist = null;"
-  rspamd_conf greylist.conf "enabled = false;"
-  # Mail sent by logged-in users: 30 messages an hour and 300 a day per user to the outside. Each is a bucket: 30
-  # (300) messages can go in a row, then it refills at that rate, so the first hour allows about 60 and the first day
-  # 600 (a spam bot on a stolen mailbox hits this within minutes; outbound-alert tells the admin); over it, a
-  # temporary refusal. Mail to the user's own domain only has limits of its own, 200 and 1000: the webmail sends a
-  # letter to each participant of a meeting. The selectors user_outside and user_inside are Flashlight's
-  # (flashlight.lua). skip_recipients: count messages, not recipients (those are limited per message in Postfix).
-  # The admin can change the numbers in override.d/ratelimit.conf. Their mail gets no spam header: it is sent as it
-  # is, or refused from 15 points.
-  put flashlight.lua /etc/rspamd/lua.local.d/
-  chmod 644 /etc/rspamd/lua.local.d/flashlight.lua
-  rspamd_conf ratelimit.conf "rates {" "  # to people outside the user's mail domain" \
-    "  user_hour {" '    selector = "user_outside";' \
-    '    bucket = { burst = 30; rate = "30 / 1h"; skip_recipients = true; }' "  }" \
-    "  user_day {" '    selector = "user_outside";' \
-    '    bucket = { burst = 300; rate = "300 / 1d"; skip_recipients = true; }' "  }" \
-    "  # to colleagues only (the user's own mail domain)" \
-    "  inside_hour {" '    selector = "user_inside";' \
-    '    bucket = { burst = 200; rate = "200 / 1h"; skip_recipients = true; }' "  }" \
-    "  inside_day {" '    selector = "user_inside";' \
-    '    bucket = { burst = 1000; rate = "1000 / 1d"; skip_recipients = true; }' "  }" "}"
-  rspamd_conf settings.conf "outbound {" "  authenticated = true;" '  apply { actions { "add header" = null; } }' "}"
-  # the Bayes filter also learns by itself from mail that scores very high or very low. expire turns on
-  # bayes_expiry (without it the learned words never expire). Its cycle gives a rare word 180 days; if by then the
-  # word clearly marks spam or ham (seen more often than average, over 3/4 in one of them), a later cycle keeps it
-  # for good, otherwise it is deleted. Words common to spam and ham go after 10 days. A shorter expire
-  # takes effect by itself; a longer one needs "expire = -1" for one full expiry cycle first (Rspamd docs).
-  rspamd_conf classifier-bayes.conf "autolearn = true;" "expire = 15552000;"
-  rspamd_conf milter_headers.conf 'use = ["authentication-results", "x-spamd-bar"];'
-  # OpenDKIM signs our mail
-  rspamd_conf dkim_signing.conf "enabled = false;"
-  # its workers take messages only as data over the network (Postfix sends them so), not as paths to files or
-  # shared memory, which Rspamd warns is unsafe on a TCP listener
-  # (the controller, with the web interface's password, is set up further down)
-  rspamd_conf worker-normal.inc "allow_file_and_shm_inputs = false;"
-  # (the proxy waits for a message's checks longer than task_timeout)
-  rspamd_conf worker-proxy.inc "allow_file_and_shm_inputs = false;" "timeout = 120s;"
-  rspamd_conf arc.conf "enabled = false;"
-  # Junk to addresses that forward outside (off unless the admin turns it on, INSTALL "The spam filter"): mail to an
-  # address on forwarding-list's list that would go to Junk is refused instead, whatever the Junk threshold is
-  # (require_action), so Junk isn't forwarded to the outside mailbox. An empty list changes nothing.
-  multimap=("FORWARDING_RCPT {" '  type = "rcpt";' '  map = "/mnt/mailserver/rspamd/forwarding.map";' \
-    "  score = 0.0;" '  description = "Recipient forwards outside (forwarding-list)";' "}")
-  force_actions=("  FORWARDING_JUNK_REJECT {" '    action = "reject";' '    expression = "FORWARDING_RCPT";' \
-    '    require_action = ["add header", "rewrite subject"];' \
-    '    message = "Looks like spam, and this address forwards mail elsewhere, so it is not accepted";' "  }")
-  # Attachments of risky file types (stack parameter AttachmentPolicy). Score: Rspamd's own rules only add points
-  # (mime_types). Gmail: mail with an attachment of a type Gmail blocks is rejected, also when the file is inside an
-  # archive (multimap finds it, force_actions rejects with a message to the sender), and encrypted archives, archives
-  # inside archives and those whose list of files can't be read (crafted to hide it, or damaged) go at least to Junk.
-  # Strict: Gmail plus more Windows code types from Outlook's list.
-  # The lists come with the release (attachments-*.map, sources in their headers).
-  rm -f /etc/rspamd/local.d/maps.d/attachments-*.map
-  if [ -n "$attachment_lists" ]; then
-    mkdir -p /etc/rspamd/local.d/maps.d
-    maps=""
-    for list in $attachment_lists; do
-      put attachments-$list.map /etc/rspamd/local.d/maps.d/
-      maps="$maps${maps:+, }\"/etc/rspamd/local.d/maps.d/attachments-$list.map\""
-    done
-    multimap+=("BLOCKED_ATTACHMENT {" '  type = "filename";' '  filter = "extension";' \
-      "  map = [$maps];" "  skip_archives = false;" "  score = 10.0;" \
-      '  description = "Attachment of a blocked file type (stack parameter AttachmentPolicy)";' "}")
-    force_actions+=("  BLOCKED_ATTACHMENT_REJECT {" '    action = "reject";' \
-      '    expression = "BLOCKED_ATTACHMENT";' \
-      '    message = "Attachments of this file type are not accepted here; share the file as a link instead";' \
-      "  }" "  RISKY_ARCHIVE_JUNK {" '    action = "add header";' \
-      '    expression = "MIME_ENCRYPTED_ARCHIVE | MIME_ARCHIVE_IN_ARCHIVE | MIME_UNREADABLE_ARCHIVE";' "    least = true;" \
-      "  }")
-  fi
-  rspamd_conf multimap.conf "${multimap[@]}"
-  rspamd_conf force_actions.conf "rules {" "${force_actions[@]}" "}"
-  #
-  # Macros in Office documents: oletools (not a virus scanner: it looks at what a document's macros do) through the
-  # olefy service (Heinlein Support; olefy.py comes with the release). A macro that runs by itself when the document
-  # is opened and does suspicious things (starts programs, writes files, Excel 4.0 macros) adds 7 points: the mail
-  # goes to Junk. oletools isn't packaged for AlmaLinux: pip installs exactly the versions and files (hashes) of
-  # olefy-requirements.txt into its own environment (with the packages, above). If that failed, the server works without
-  # the macro check.
-  rm -f /etc/rspamd/local.d/external_services.conf /etc/rspamd/local.d/groups.conf
-  rspamd_after=""
-  if [ -n "$oletools" ]; then
-    put olefy.py /opt/olefy/olefy.py
-    id olefy > /dev/null 2>&1 || useradd -r -M -d /nonexistent -s /sbin/nologin olefy
-    printf '%s\n' "# Flashlight's olefy settings (written at every install)" "OLEFY_BINDADDRESS=127.0.0.1" \
-      "OLEFY_BINDPORT=10050" "OLEFY_TMPDIR=/tmp" "OLEFY_PYTHON_PATH=/opt/olefy/bin/python" \
-      "OLEFY_OLEVBA_PATH=/opt/olefy/bin/olevba" "OLEFY_LOGLVL=30" "OLEFY_MINLENGTH=500" "OLEFY_DEL_TMP=1" \
-      "OLEFY_DEL_TMP_FAILED=1" > /etc/olefy.conf
-    cat > /etc/systemd/system/olefy.service <<'EOF'
-[Unit]
-Description=olefy: macros in Office documents (oletools) for Rspamd
-After=network.target
-
-[Service]
-Type=simple
-User=olefy
-Group=olefy
-EnvironmentFile=/etc/olefy.conf
-# (-W: a regular expression in olefy.py makes Python 3.12 warn at every start)
-ExecStart=/opt/olefy/bin/python -W ignore::SyntaxWarning /opt/olefy/olefy.py
-Restart=always
-RestartSec=3
-MemoryMax=512M
-NoNewPrivileges=true
-PrivateTmp=true
-ProtectSystem=strict
-ProtectHome=true
-
-[Install]
-WantedBy=multi-user.target
-EOF
-    systemctl daemon-reload
-    systemctl enable olefy
-    rspamd_conf external_services.conf "oletools {" '  type = "oletools";' '  servers = "127.0.0.1:10050";' \
-      "  extended = false;" "  timeout = 20.0;" "  max_size = 26214400;" "}"
-    rspamd_conf groups.conf 'group "flashlight" {' "  symbols {" \
-      '    "OLETOOLS" { weight = 7.0; description = "Office document with a macro that runs by itself and does suspicious things"; }' \
-      "  }" "}"
-    rspamd_after=" olefy.service"
-  fi
-  #
-  # Virus scanner (stack parameter Antivirus): ClamAV (EPEL) through Rspamd; a message with a virus is rejected.
-  # It needs about 1 GB of memory, twice that for some seconds while it loads new signatures (a few times a day), so
-  # the template allows it on medium instance types and larger. The signature database lives on EFS: a new instance
-  # finds it there, instead of downloading 100+ MB again, and clamav-freshclam updates it after the reboot. clamd
-  # reloads it by itself after an update (SelfCheck).
-  rm -f /etc/rspamd/local.d/antivirus.conf
-  if [ "$ANTIVIRUS" = 'ENABLED' ]; then
-    # (the owner is set at every install, as valkey's)
-    install -d -m 755 /mnt/mailserver/clamav
-    # clamd needs the signatures at its start. If the EFS has none, those downloaded in the preparation go there. (Not
-    # even those: the EFS had them then, and a server without the scanner has deleted them meanwhile, at its READY)
-    # They are copied as *.new and get their names when all are there: if this server goes in the middle, the next
-    # install must not take a file that was cut off for a good one. (The first rm: what such a copy has left)
-    rm -f /mnt/mailserver/clamav/*.new
-    if ! signatures /mnt/mailserver/clamav; then
-      if ! signatures /var/lib/clamav; then get_signatures; fi
-      for name in $(cd /var/lib/clamav; ls *.c[lv]d); do
-        cp /var/lib/clamav/$name /mnt/mailserver/clamav/$name.new
-      done
-      rm -f /mnt/mailserver/clamav/{main,daily,bytecode}.c[lv]d
-      for name in $(cd /var/lib/clamav; ls *.c[lv]d); do
-        mv /mnt/mailserver/clamav/$name.new /mnt/mailserver/clamav/$name
-      done
-    fi
-    # (from now on they are used and updated on the EFS only)
-    rm -f /var/lib/clamav/*.c[lv]d
-    chown -R clamupdate:clamupdate /mnt/mailserver/clamav
-    sed -i 's|^#\?DatabaseDirectory .*|DatabaseDirectory /mnt/mailserver/clamav|' /etc/freshclam.conf
-    sed -i 's|^#\?DatabaseDirectory .*|DatabaseDirectory /mnt/mailserver/clamav|; s|^#\?TCPSocket .*|TCPSocket 3310|;
-      s|^#\?TCPAddr .*|TCPAddr 127.0.0.1|' /etc/clamd.d/scan.conf
-    rspamd_conf antivirus.conf "clamav {" '  type = "clamav";' '  servers = "127.0.0.1:3310";' \
-      "  scan_mime_parts = true;" '  symbol = "CLAM_VIRUS";' '  action = "reject";' \
-      "  message = '\${SCANNER}: virus found: \"\${VIRUS}\"';" "  timeout = 20.0;" "  max_size = 26214400;" "}"
-    efs_unit clamd@scan
-    efs_unit clamav-freshclam
-    # clamd needs some time to load its database. It counts as started once it answers (up to 2 minutes; the "-"
-    # means a slow load doesn't fail or stop it: after 2 minutes it counts as started anyway and goes on loading),
-    # so Rspamd, and Postfix after it, don't take mail it can't scan yet. Rspamd connects for every message, so it
-    # uses clamd as soon as it answers, also after a slow start or a restart. A crash restarts it, at most 5 times
-    # in 10 minutes (then it stays down and mail goes on without the virus scan).
-    printf '%s\n' '[Unit]' 'StartLimitIntervalSec=600' 'StartLimitBurst=5' '[Service]' \
-      'ExecStartPost=-/usr/bin/clamdscan --config-file=/etc/clamd.d/scan.conf --ping=120:1' 'TimeoutStartSec=420' \
-      'Restart=on-failure' 'RestartSec=30' > /etc/systemd/system/clamd@scan.service.d/ready.conf
-    systemctl daemon-reload
-    rspamd_after="$rspamd_after clamd@scan.service"
-    systemctl enable clamd@scan clamav-freshclam
-  fi
-  #
-  # Spamhaus through DQS with the stack's key (Spamhaus refuses queries from AWS without one)
-  rm -f /etc/rspamd/local.d/rbl.conf /etc/rspamd/local.d/rbl_group.conf
-  if [ -n "${DQS_KEY:+set}" ]; then
-    for f in rbl rbl_group; do
-      put spamhaus-dqs-$f.conf /etc/rspamd/local.d/$f.conf
-    done
-    secret_step write the Spamhaus DQS key into the Rspamd config
-    dqs_key=$(printf '%s' "$DQS_KEY" | sed 's/[&|\\]/\\&/g')
-    sed -i "s|your_DQS_key|$dqs_key|g" /etc/rspamd/local.d/rbl.conf /etc/rspamd/local.d/rbl_group.conf
-    set -x
-    # the key: readable by Rspamd only
-    chown root:_rspamd /etc/rspamd/local.d/rbl.conf /etc/rspamd/local.d/rbl_group.conf
-    chmod 640 /etc/rspamd/local.d/rbl.conf /etc/rspamd/local.d/rbl_group.conf
-  fi
-  #
   # Rspamd's own data on EFS: the settings changed in its web interface, its statistics and graphs, and the
   # whitelist of partner domains the admin keeps there (the owner is set at every install, as valkey's)
   install -d -m 755 /mnt/mailserver/rspamd
@@ -1832,15 +2047,7 @@ EOF
     /mnt/mailserver/automation/forwarding-list --clear
   fi
   chown -R _rspamd:_rspamd /mnt/mailserver/rspamd
-  rspamd_conf whitelist.conf "rules {" "  FLASHLIGHT_WHITELIST_SPF {" "    valid_spf = true;" \
-    '    domains = ["/mnt/mailserver/rspamd/whitelist-domains.map"];' "    score = -6.0;" \
-    '    description = "Sender domain on the whitelist, confirmed by SPF";' "  }" "  FLASHLIGHT_WHITELIST_DKIM {" \
-    "    valid_dkim = true;" '    domains = ["/mnt/mailserver/rspamd/whitelist-domains.map"];' "    score = -6.0;" \
-    '    description = "Sender domain on the whitelist, confirmed by DKIM";' "  }" "}"
-  #
-  # The web interface: https://<admin domain>/rspamd/, behind the admin site's password and Rspamd's own (in the
-  # secrets file and /root/credentials). Apache passes the browser's address on (its own copy: a browser can't
-  # forge it), so Rspamd asks for the password; only requests from the server itself (Dovecot's learning) don't.
+  # The password of the web interface, https://<admin domain>/rspamd/: in the secrets file and /root/credentials
   secret_step set the password of the Rspamd web interface
   if ! rspamd_password=$(/usr/local/sbin/secrets get rspamd_password 2> /dev/null); then
     rspamd_password=$(pwgen 16 1)
@@ -1854,104 +2061,6 @@ EOF
   set -x
   chown root:_rspamd /etc/rspamd/local.d/worker-controller.inc
   chmod 640 /etc/rspamd/local.d/worker-controller.inc
-  cat > /etc/httpd/flashlight-rspamd.conf <<'EOF'
-# Flashlight: the Rspamd web interface in the admin site (included by sites.conf). DON'T EDIT: rewritten at every
-# install from the Flashlight release.
-<Location "/rspamd/">
-    AuthType Basic
-    AuthName "Restricted Content"
-    AuthUserFile /var/www/admin/.htpasswd
-    Require valid-user
-    # the browser's own address headers are dropped; Apache adds the real one
-    RequestHeader unset X-Forwarded-For
-    RequestHeader unset X-Real-IP
-    ProxyPass "http://127.0.0.1:11334/"
-    ProxyPassReverse "http://127.0.0.1:11334/"
-</Location>
-EOF
-  #
-  # Learning from the users: moving a message into a spam folder teaches Rspamd it is spam, moving it out of one
-  # (not to a trash folder) that it isn't, from any mail program (Dovecot's imapsieve; dovecot.conf includes the
-  # file below). The folders go by name, also the names other programs use (Outlook: Junk Email, Deleted Items).
-  cat > /etc/dovecot/flashlight-antispam.conf <<'EOF'
-# Flashlight: learning of the spam filter (included by dovecot.conf). DON'T EDIT: rewritten at every install.
-plugin {
-  # (dovecot.conf sets the programs' extensions and folder)
-  sieve_plugins = sieve_imapsieve sieve_extprograms
-  # into a spam folder (Junk, or the name another mail program uses: Spam, Junk E-mail, Outlook's Junk Email): spam
-  imapsieve_mailbox1_name = Junk
-  imapsieve_mailbox1_causes = COPY APPEND
-  imapsieve_mailbox1_before = file:/etc/dovecot/sieve/learn-spam.sieve
-  imapsieve_mailbox2_name = Spam
-  imapsieve_mailbox2_causes = COPY APPEND
-  imapsieve_mailbox2_before = file:/etc/dovecot/sieve/learn-spam.sieve
-  imapsieve_mailbox3_name = Junk E-mail
-  imapsieve_mailbox3_causes = COPY APPEND
-  imapsieve_mailbox3_before = file:/etc/dovecot/sieve/learn-spam.sieve
-  imapsieve_mailbox4_name = Junk Email
-  imapsieve_mailbox4_causes = COPY APPEND
-  imapsieve_mailbox4_before = file:/etc/dovecot/sieve/learn-spam.sieve
-  # out of a spam folder: not spam (the script skips the trash and spam folders)
-  imapsieve_mailbox5_name = *
-  imapsieve_mailbox5_from = Junk
-  imapsieve_mailbox5_causes = COPY
-  imapsieve_mailbox5_before = file:/etc/dovecot/sieve/learn-ham.sieve
-  imapsieve_mailbox6_name = *
-  imapsieve_mailbox6_from = Spam
-  imapsieve_mailbox6_causes = COPY
-  imapsieve_mailbox6_before = file:/etc/dovecot/sieve/learn-ham.sieve
-  imapsieve_mailbox7_name = *
-  imapsieve_mailbox7_from = Junk E-mail
-  imapsieve_mailbox7_causes = COPY
-  imapsieve_mailbox7_before = file:/etc/dovecot/sieve/learn-ham.sieve
-  imapsieve_mailbox8_name = *
-  imapsieve_mailbox8_from = Junk Email
-  imapsieve_mailbox8_causes = COPY
-  imapsieve_mailbox8_before = file:/etc/dovecot/sieve/learn-ham.sieve
-  # 9-20: reserved for Flashlight's future rules. Dovecot reads the rules in order and stops at the first missing
-  # number, so these hold the place: each matches no folder (a name of its own: Dovecot warns about duplicates) and
-  # runs nothing. The admin's own rules start at 21.
-  imapsieve_mailbox9_name = Flashlight reserved 9
-  imapsieve_mailbox10_name = Flashlight reserved 10
-  imapsieve_mailbox11_name = Flashlight reserved 11
-  imapsieve_mailbox12_name = Flashlight reserved 12
-  imapsieve_mailbox13_name = Flashlight reserved 13
-  imapsieve_mailbox14_name = Flashlight reserved 14
-  imapsieve_mailbox15_name = Flashlight reserved 15
-  imapsieve_mailbox16_name = Flashlight reserved 16
-  imapsieve_mailbox17_name = Flashlight reserved 17
-  imapsieve_mailbox18_name = Flashlight reserved 18
-  imapsieve_mailbox19_name = Flashlight reserved 19
-  imapsieve_mailbox20_name = Flashlight reserved 20
-  # moving out of a spam folder into one of these doesn't teach "not spam" (learn-ham.sieve). The admin's own
-  # names, folders in another language for example, go to custom_no_ham in custom.conf (INSTALL.md)
-  sieve_env_flashlight_no_ham = Trash|Deleted Messages|Deleted Items|Junk|Spam|Junk E-mail|Junk Email
-}
-EOF
-  mkdir -p /etc/dovecot/sieve/bin
-  cat > /etc/dovecot/sieve/learn-spam.sieve <<'EOF'
-require ["vnd.dovecot.pipe", "copy", "imapsieve"];
-pipe :copy "rspamd-learn" ["spam"];
-EOF
-  cat > /etc/dovecot/sieve/learn-ham.sieve <<'EOF'
-require ["vnd.dovecot.pipe", "copy", "imapsieve", "environment", "vnd.dovecot.environment", "variables"];
-if environment :matches "imap.mailbox" "*" { set "mailbox" "${1}"; }
-if environment :matches "vnd.dovecot.config.flashlight_no_ham" "*" { set "ours" "${1}"; }
-if environment :matches "vnd.dovecot.config.custom_no_ham" "*" { set "yours" "${1}"; }
-if string :contains "|${ours}|${yours}|" "|${mailbox}|" { stop; }
-pipe :copy "rspamd-learn" ["ham"];
-EOF
-  printf '%s\n' '#!/bin/sh' '# Flashlight: passes a message moved into or out of Junk to Rspamd ($1: spam or ham)' \
-    'exec /usr/bin/rspamc -h 127.0.0.1:11334 "learn_$1"' > /etc/dovecot/sieve/bin/rspamd-learn
-  chmod 755 /etc/dovecot/sieve/bin/rspamd-learn
-  # compiled now, with just the plugins the scripts need (Dovecot can't write next to them)
-  printf '%s\n' 'plugin {' '  sieve_plugins = sieve_imapsieve sieve_extprograms' \
-    '  sieve_global_extensions = +vnd.dovecot.pipe +vnd.dovecot.environment' '}' > /root/sievec.conf
-  for script in learn-spam learn-ham; do
-    sievec -c /root/sievec.conf /etc/dovecot/sieve/$script.sieve
-  done
-  rm /root/sievec.conf
-  #
   # The admin's own settings, on EFS
   mkdir -p /mnt/mailserver/etc/rspamd/override.d
   custom_file /mnt/mailserver/etc/rspamd/override.d/README \
@@ -1963,43 +2072,35 @@ EOF
   rm -rf /etc/rspamd/override.d
   ln -s /mnt/mailserver/etc/rspamd/override.d /etc/rspamd/override.d
   rspamadm configtest
-  efs_unit valkey
-  efs_unit rspamd
-  restart_unit valkey
-  # the package restarts Rspamd always, but after 100 ms, so 5 quick failures stopped it for good
-  restart_unit rspamd always
-  # Unbound and Rspamd need the network up (Rspamd loads its lists from the internet when it starts); Rspamd also
-  # uses Valkey and Unbound. Its workers listen on 127.0.0.1 ("localhost" gave each socket twice here).
-  start_after unbound network-online.target
-  # IPv4 only: IPv6 is off, and Unbound would try it (a warning at every start, wasted queries to IPv6 servers)
-  printf '%s\n' 'server:' '    do-ip6: no' > /etc/unbound/conf.d/flashlight.conf
-  # Warm-up: with an empty cache, many queries at once (Rspamd when the mail queued during a replacement arrives)
-  # race to build the DNSSEC chain of trust, and a share of them fail (SERVFAIL, "validation failure ... no DS").
-  # The keys (DNSKEY) of the root and of net, com and org, where most blocklists live, are fetched one at a time
-  # first: they check the answers of those zones, also the proofs that a zone under them is unsigned. Unbound
-  # counts as started after that (well under a second), and Rspamd starts after Unbound. "-": without the
-  # internet Unbound still starts.
-  printf '%s\n' '[Service]' \
-    "ExecStartPost=-/bin/sh -c 'for q in . net. com. org.; do dig +time=3 +tries=2 @127.0.0.1 \$\$q DNSKEY > /dev/null; done'" \
-    > /etc/systemd/system/unbound.service.d/warmup.conf
-  start_after rspamd valkey.service unbound.service network-online.target$rspamd_after
-  # Rspamd counts as started once its controller answers (up to a minute, never a failure: see clamd above), and
-  # Postfix starts after it (see Postfix), so no mail comes in before it is checked ("$$": systemd's own "$")
-  printf '%s\n' '[Service]' \
-    "ExecStartPost=-/bin/sh -c 'for i in \$\$(seq 60); do curl -sf http://127.0.0.1:11334/ping > /dev/null && exit 0; sleep 1; done; exit 1'" \
-    > /etc/systemd/system/rspamd.service.d/ready.conf
-  systemctl daemon-reload
-  unit_env rspamd "RSPAMD_LOCAL_ADDR=127.0.0.1"
-  systemctl enable unbound valkey rspamd
+fi
+# The virus scanner's signatures (stack parameter Antivirus)
+if [ "$ANTISPAM" = 'ENABLED' ] && [ "$ANTIVIRUS" = 'ENABLED' ]; then
+  # (the owner is set at every install, as valkey's)
+  install -d -m 755 /mnt/mailserver/clamav
+  # clamd needs the signatures at its start. If the EFS has none, those downloaded in the preparation go there. (Not
+  # even those: the EFS had them then, and a server without the scanner has deleted them meanwhile, at its READY)
+  # They are copied as *.new and get their names when all are there: if this server goes in the middle, the next
+  # install must not take a file that was cut off for a good one. (The first rm: what such a copy has left)
+  rm -f /mnt/mailserver/clamav/*.new
+  if ! signatures /mnt/mailserver/clamav; then
+    if ! signatures /var/lib/clamav; then get_signatures; fi
+    for name in $(cd /var/lib/clamav; ls *.c[lv]d); do
+      cp /var/lib/clamav/$name /mnt/mailserver/clamav/$name.new
+    done
+    rm -f /mnt/mailserver/clamav/{main,daily,bytecode}.c[lv]d
+    for name in $(cd /var/lib/clamav; ls *.c[lv]d); do
+      mv /mnt/mailserver/clamav/$name.new /mnt/mailserver/clamav/$name
+    done
+  fi
+  # (from now on they are used and updated on the EFS only)
+  rm -f /var/lib/clamav/*.c[lv]d
+  chown -R clamupdate:clamupdate /mnt/mailserver/clamav
+  # (not earlier: until here a download goes to the instance's disk)
+  sed -i 's|^#\?DatabaseDirectory .*|DatabaseDirectory /mnt/mailserver/clamav|' /etc/freshclam.conf
 fi
 #
-# fail2ban (stack parameter Fail2ban): bans IP addresses after repeated failed logins (nftables).
-# Our jails (jail.local) come from the release at every install; the admin's own settings live on EFS in custom.local,
-# which fail2ban reads after ours (so they win) and upgrades never touch.
+# fail2ban: the admin's own settings, and what it needs on EFS
 if [ "$FAIL2BAN" = 'ENABLED' ]; then
-  put jail.local /etc/fail2ban/jail.local
-  # the filter of the calendar's jail (dav-auth): the CalDAV server's own log of failed sign-ins
-  put flashlight-dav.conf /etc/fail2ban/filter.d/flashlight-dav.conf
   # the admin's file starts as our commented examples (the office address, milder limits, slow guessing)
   if [ ! -f /mnt/mailserver/etc/fail2ban/custom.local ]; then
     mkdir -p /mnt/mailserver/etc/fail2ban
@@ -2010,12 +2111,10 @@ if [ "$FAIL2BAN" = 'ENABLED' ]; then
   printf 'To unban an IP address banned by fail2ban:\n   fail2ban-client unban <IP>\n' > /mnt/mailserver/root/unbanip
   # the webmail jail needs its log file to exist before Roundcube's first error
   [ -f /var/www/webmail/logs/errors.log ] || install -o webmail -g webmail -m 640 /dev/null /var/www/webmail/logs/errors.log
-  efs_unit fail2ban
-  # it reads the logs of these services and stops if a log file is missing: Apache's error_log appears only when
-  # Apache first starts (on the first boot of an instance)
-  start_after fail2ban httpd.service postfix.service dovecot.service
-  systemctl enable fail2ban
 fi
+#
+# ---------------------------------------------------------------------------------------------------------------------
+# The end
 #
 # The packages that work with the data on EFS and whose version isn't fixed by the data (information only, like
 # image= and os=): which versions last used the data. MariaDB, Dovecot and Valkey follow AlmaLinux; Rspamd comes
@@ -2029,6 +2128,9 @@ else
   /usr/local/sbin/upgrade-data set rspamd off
   /usr/local/sbin/upgrade-data set valkey off
 fi
+#
+# Everything is in place: the services start at the boot from now on (at_boot)
+systemctl enable $boot_units
 #
 # The services this instance runs, in one place for the helpers (they depend on the stack's parameters, and on
 # what really got installed: olefy only if pip worked). running: must be up after the install (install-finish).
@@ -2047,7 +2149,9 @@ done
 printf '%s\n' "# Written by base.sh at the install: the services of this instance (they depend on the stack's parameters)" \
   "# services_running: must be up after the install (install-finish)" "services_running=\"$running\"" \
   "# services_efs: write to the EFS; stopped together when another instance takes over (services-shutdown) or" \
-  "# this one is replaced (replace-instance)" "services_efs=\"$efs\"" > /usr/local/etc/flashlight-services
+  "# this one is replaced (replace-instance)" "services_efs=\"$efs\"" \
+  "# services_boot: start at the boot, and at the end of the install (install-finish)" "services_boot=\"${boot_units# }\"" \
+  > /usr/local/etc/flashlight-services
 #
 # (the installer's files: every one is in its place)
 rm -rf $FLASHLIGHT_FILES

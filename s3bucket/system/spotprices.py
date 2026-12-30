@@ -5,7 +5,7 @@
 ################################################################################################
 # Weekly spot price check (cron, Saturday->Sunday night, a quiet time for a replacement).
 # Compares the current price of this instance's pool (instance type + zone) with the pools the Auto
-# Scaling group may use, and asks the ASG to replace the instance (replace-instance) only if:
+# Scaling group may use, and has the instance replaced (replace-instance --planned) only if:
 # - the instance is at least MIN_AGE_DAYS old (a new one is left alone: the last replacement of any
 #   kind already chose its pool);
 # - the group has more than two pools (an admin who narrowed it to two chose them on purpose);
@@ -115,7 +115,7 @@ def main():
 
     ec2 = boto3.client('ec2', region_name=region)
     now = datetime.datetime.now(datetime.timezone.utc)
-    # age from the EC2 launch time (uptime restarts at the install's reboot and at any manual reboot)
+    # age from the EC2 launch time (uptime restarts at the install's restart and at any later one)
     launched = ec2.describe_instances(InstanceIds=[instance_id])['Reservations'][0]['Instances'][0]['LaunchTime']
     # with StartTime = now, AWS returns the price in effect now of every pool
     records = []
@@ -130,7 +130,7 @@ def main():
         if args.dry_run:
             log('CHECK', 'dry run: would replace this instance, reason=' + reason)
         else:
-            subprocess.run([REPLACE, reason])
+            subprocess.run([REPLACE, '--planned', reason])
     if event == 'ERROR':
         raise SystemExit(1)
 

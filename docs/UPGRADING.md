@@ -21,7 +21,7 @@ and stays:
 | Your own lines in the crontab (`/mnt/mailserver/etc/crontab`, outside Flashlight's block) | The admin site's start page and its Mail storage statistics page |
 | The spam filter's learning, its web interface settings, statistics and the whitelist of partner domains (`/mnt/mailserver/valkey`, `/mnt/mailserver/rspamd`) | |
 | The event log, install logs, database dumps and upgrade backups (`/mnt/mailserver/log`, `/mnt/mailserver/backup`) | |
-| The mail and calendars of deleted mailboxes, for their 30 days (`/mnt/mailserver/mail/.deleted`) | The calendar's programs (Kolab's plugins for the webmail, the CalDAV and CardDAV server): at every install, they hold no data |
+| The mail and calendars of deleted mailboxes, for their 30 days (`/mnt/mailserver/mail/.deleted`) | The calendar's programs (Kolab's plugins for the webmail, the CalDAV and CardDAV server); they hold no data |
 
 Everything in the left column is what this guide calls **the data**: it lives on EFS and outlives every instance. The
 `flashlight=` line of `/mnt/mailserver/versions` records which release the data belong to. Some upgrades from one
@@ -54,14 +54,14 @@ its own release for the data (see [What happens on the server](#what-happens-on-
    `x-maintenance.yaml`.
 4. Plan for about 30 minutes without mail service, from the start of step 1; an upgrade without trouble takes 12 to
    16. When the new install fails, step 3 has to be run again. If it hangs, that is known after 45 minutes, so about an
-   hour in all; if the new instance is gone without a word, after up to 100 minutes, about two hours in all (you can
+   hour in all; if the new instance is gone without a word, after up to 105 minutes, about two hours in all (you can
    [cancel the update](#cancelling-an-update) earlier). Other mail servers keep the messages they couldn't deliver
    and retry for several days, so incoming mail arrives after the upgrade. Webmail and IMAP are unavailable
    during this time.
 
-   (A stage 2 update that only changes settings, without maintenance mode, is much shorter: one and a half to two
-   minutes without mail. The new server gets its packages and files while the old one works, so a failure or a hang
-   there doesn't stop mail at all. If it fails after it has taken over, the old one is back after up to 40 minutes.)
+   (A stage 2 update that only changes settings, without maintenance mode, is much shorter: about half a minute without
+   mail. The new server gets its packages and files while the old one works, so a failure or a hang there doesn't stop
+   mail at all. If it fails after it has taken over, the old one is back after up to 40 minutes.)
 
 ## Upgrade steps
 
@@ -104,8 +104,7 @@ A successful upgrade shows lines like these:
 BOOT     new Spot instance, installing
 UPGRADE  data 1.4 -> 1.5, backup in backup/upgrade-1.4-1.5-20270301-021044
 UPGRADE  data now at 1.5
-REBOOT   rebooting
-READY    installed and rebooted, services up
+READY    installed, services up
 ```
 
 The `UPGRADE data` lines are about [the data](#what-an-upgrade-changes): the release they belong to, each
@@ -130,7 +129,7 @@ The new instance mounts EFS and compares the release of the data with its own re
   [below](#if-an-old-upgrade-was-left-open)).
 
 The upgrade is finished only when the new instance is ready (`READY`). If the install fails at any later step,
-or the services don't come up after its reboot, the instance restores the same backup before it reports the
+or the services don't come up at its end, the instance restores the same backup before it reports the
 failure, and the event log shows:
 
 ```
@@ -227,7 +226,7 @@ release, or run step 3 again.
 
 ### Cancelling an update
 
-A new instance that is gone or hangs without a word is given up after 100 minutes. You can end the update earlier in the
+A new instance that is gone or hangs without a word is given up after 105 minutes. You can end the update earlier in the
 CloudFormation console (the stage 2 stack, Stack actions, Cancel update stack). CloudFormation then deletes the new
 instance at once, and the data are **not** brought back. What that means depends on how far it got:
 
