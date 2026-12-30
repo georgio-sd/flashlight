@@ -186,8 +186,8 @@ function segments(array $parts, float $whole, string $label): string
     return $svg . '</svg>';
 }
 
-// a horizontal bar of shares: $parts = [[name, css class, bytes], ...]
-function bar(array $parts, string $label): string
+// a horizontal bar of shares: $parts = [[name, css class, bytes], ...]. $list: its legend with a line for each part
+function bar(array $parts, string $label, bool $list = false): string
 {
     $total = 0;
     foreach ($parts as $p) {
@@ -196,7 +196,8 @@ function bar(array $parts, string $label): string
     if ($total <= 0) {
         return '';
     }
-    $svg = segments(array_map(fn($p) => [$p[1], $p[2]], $parts), $total, $label) . '<div class="legend">';
+    $svg = segments(array_map(fn($p) => [$p[1], $p[2]], $parts), $total, $label)
+        . '<div class="legend' . ($list ? ' list' : '') . '">';
     foreach ($parts as $p) {
         [$name, $class, $v] = $p;
         $svg .= '<span><svg class="key" viewBox="0 0 10 10" aria-hidden="true"><rect class="' . h($class)
@@ -410,6 +411,7 @@ if ($csv && $last) {
   svg.chart { width: 100%; height: auto; display: block; }
   .legend { display: flex; flex-wrap: wrap; gap: 6px 20px; font-size: 13px; color: var(--muted); }
   .legend > span { display: inline-flex; align-items: center; gap: 6px; }
+  .legend.list { flex-direction: column; }
   svg.key { width: 14px; height: 10px; }
   .grid { stroke: var(--line); stroke-width: 1; }
   .axis { fill: var(--muted); font-size: 11px; font-family: var(--font); }
@@ -627,7 +629,7 @@ else:
         . 'logs and spam filter data.']];
 endif;
 ?>
-        <?= bar($parts, 'Storage by content') ?>
+        <?= bar($parts, 'Storage by content', true) ?>
       </div>
     </div>
 <?php endif ?>
