@@ -575,11 +575,14 @@ if ($csv && $last) {
 <?php endif ?>
 <?php else:
     $without = ($std + $files) / $gb * (float)$last['price_standard'];
-    $saved = $without - $now;
+    $share = pct(abs($without - $now), $without, 0);
+    // the difference of the two amounts as they are shown
+    $digits = $without < 10 ? 2 : 0;
+    $saved = $now < 10 && $without >= 10 ? $without - $now : round($without, $digits) - round($now, $digits);
     if (usd($without) === usd($now) || abs($saved) < 0.005) {
         $result = 'makes no difference to the price now.';
     } elseif ($saved > 0) {
-        $result = 'saves about ' . usd($saved) . ' a month (' . pct($saved, $without, 0) . ').';
+        $result = 'saves about ' . usd($saved) . ' a month (' . $share . ').';
     } else {
         $result = 'costs about ' . usd(-$saved) . ' more a month: most of the files there are very small.';
     }
