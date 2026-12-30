@@ -4,10 +4,12 @@
 All notable changes of Flashlight Mail Server. Each release has a tag (`v1.0`, ...) and a page under GitHub
 Releases with its templates. How to move a server to a newer release: [docs/UPGRADING.md](docs/UPGRADING.md).
 
-## [Unreleased]
+## [1.7] - 2026-12-30
 
-Changes for the next release (1.7). Its installer files are in the public bucket folder `v1.7/`; the `v1.6/`
-folder is frozen.
+A new server now takes over from the old one within about half a minute, also at the scheduled rebuild: it is installed
+while the old one still works. If the new one fails, a working server is left. When the mail storage (EFS) can't be
+reached for longer, you get an email while it lasts. The statistics page shows what the storage costs. The data on EFS
+need no migration.
 
 | Program | 1.6 | 1.7 |
 |---|---|---|
@@ -23,6 +25,24 @@ folder is frozen.
 | Kolab calendar plugins (webmail calendar) | 3.6.1 | 3.6.1 |
 | SabreDAV (CalDAV/CardDAV server) | 4.7.1 | 4.7.1 |
 | libphonenumber (phone numbers) | 9.0.46 | 9.0.46 |
+
+### Upgrading from 1.6
+
+Follow [docs/UPGRADING.md](docs/UPGRADING.md). It has three steps, in this order, and none of them can be left out:
+
+1. maintenance mode: stage 2 with `x-maintenance.yaml`;
+2. stage 1 with `1-dns-preset.yaml`;
+3. stage 2 with `2-deployment.yaml`, back to service.
+
+No parameter needs to change: keep them all as they are. There is nothing to switch on afterwards either. If you have a
+`user-script.sh` of your own that needs a restart of the server, see "Changed" below.
+
+The data need no migration: the event log shows `UPGRADE data 1.6 -> 1.7` and `UPGRADE data now at 1.7`. If the
+install fails before the server is ready, the data go back to 1.6 by themselves (`data back at Flashlight 1.6`).
+
+From 1.1 to 1.5, upgrade straight to 1.7 and keep the parameters; read the notes of the releases in between too,
+above all those of 1.5: it has important security fixes of the spam filter.
+From 1.0, upgrade to 1.4 first: a new server of 1.7 refuses the data of 1.0.
 
 ### Added
 
@@ -57,20 +77,22 @@ Replacing a mail server is the moment when the most can go wrong. So this releas
 its own: mail was asked for from outside every second, and a program wrote to the database all the time. After every failure
 one whole server had to be left, by itself: all services up, every message and every database row still there.
 
-The tests ran for 17 hours. In that time 94 servers were started, and 62 times it was checked that the one in service was
-whole.
+The tests ran for more than 20 hours. In that time 105 servers were started, and 73 times it was checked that the one in
+service was whole.
 
 - **The new server fails**: it breaks off, hangs, restarts, or is terminated without a word. Before it has taken over, mail
   isn't interrupted at all. After that the previous server comes back by itself, in 1 to 2 minutes (if the new one hangs, once
   its time limit is reached; if it was upgrading the data, they go back first, which takes about 5 minutes more).
 - **AWS takes a Spot instance back**, with real interruptions at bad moments: the previous server or the new one, just before
   the takeover, in the middle of a data upgrade. The next instance goes on with the work.
-- **The mail storage (EFS) can't be reached** for 3 to 6 minutes, by the previous server or the new one, even at the very
-  moment of the takeover. The databases stay undamaged, and the server goes on once the storage answers.
+- **The mail storage (EFS) can't be reached** for 3 to 20 minutes, by the previous server or the new one, even at the very
+  moment of the takeover. The databases stay undamaged, and the server goes on once the storage answers. After 10 minutes an
+  email says so.
 - **The upgrade from 1.6** was broken off three times in a row: a failure after the data had been upgraded, a Spot
   interruption and a terminated server in the middle of the upgrade. The next instance finished it, and the data were the same
   as before.
-- **Other trouble**: AWS has no capacity for a new server, a stack update begins during a planned replacement, `user-script.sh`
+- **Other trouble**: AWS has no capacity for a new server, a stack update begins during a planned replacement, Amazon Route 53
+  refuses or doesn't answer, an installer file is missing, the update of the operating system is cut off, `user-script.sh`
   fails, hangs or restarts the server.
 - **17 random failures**: one of the two servers was hit at a moment nobody had chosen.
 
