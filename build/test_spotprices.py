@@ -178,7 +178,8 @@ class Main(unittest.TestCase):
         code, run, text, _ = self.run_main([], self.week_records(prices), 20)
         run.assert_called_once()
         self.assertEqual(run.call_args[0][0][0], sp.REPLACE)
-        self.assertIn('above the second cheapest t3a.small/us-east-2a', run.call_args[0][0][1])
+        self.assertEqual(run.call_args[0][0][1], '--planned')
+        self.assertIn('above the second cheapest t3a.small/us-east-2a', run.call_args[0][0][2])
         self.assertIn('replacing', text)
 
     def test_dry_run_never_replaces(self):
