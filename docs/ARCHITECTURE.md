@@ -202,6 +202,12 @@ associations, SNS subscriptions), short-lived Spot requests, and the network obj
    the signal, it is repeated as long as the operation runs; if the operation then fails all the same, there is a `WARN`
    line and an alert email. It needs the instance's ID from the instance metadata and waits up to 3 minutes for it;
    without it there is no check, only a `FAILED` line with the command that makes the check later.
+7. **The report** of the [telemetry](#telemetry) follows, one after each install that has become `READY`, whether a first
+   install, an upgrade, a rebuild or any other replacement. `install-finish ready` starts `agent.py` with the command of its
+   daily job, after it has taken the Elastic IP, by which the receiving side checks the report, and after the signal. The
+   script runs in a systemd unit of its own, `flashlight-agent`, and nothing waits for it: a receiving side that is down, slow
+   or refuses the report can't delay `READY`, fail the install or make it bring the data back. An install that fails sends no
+   report.
 
 An install takes 6 to 10 minutes from the instance's start to READY, depending on the instance type and on
 whether the antivirus database must be downloaded.
@@ -1146,11 +1152,12 @@ the crontab has the values that come from the stack, and a time of day worked ou
 config bucket's name), so each server has its own. The mailboxes are counted in PostfixAdmin's database, without those that
 are switched off or belong to a domain that is. The size of the storage is that of the newest night of the
 [Mail storage statistics](#mail-storage-statistics), or comes from AWS if there is none. What can't be found out is sent as
-not known. Run by hand, with the arguments of its line, the script prints the report that it sends.
+not known. Run by hand, with the arguments of its line, the script prints the report that it sends. The report after an
+install comes from the same command, run by `install-finish` after `READY` (see [Install](#install)).
 
 The telemetry doesn't disturb the server. A report that the author's side can't take (an error there, too many reports at
 once, no answer within 30 seconds) is sent again at most twice: after 30 to 90 seconds, then after 5 to 15 minutes. Then the
-server waits for the next day. A failed report is no event and sends no email.
+server waits for its next daily report. A failed report is no event and sends no email.
 
 ## Security
 

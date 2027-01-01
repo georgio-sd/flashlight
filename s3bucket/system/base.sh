@@ -1676,7 +1676,8 @@ fi
 #
 # The crontab is on EFS. It has our cron jobs, one block between markers, rewritten at every install, so a new release or a
 # stack update changes them. Lines outside the block are the admin's and stay as they are.
-# (The block also stays on the instance: if a stack update with other parameters fails, services-shutdown puts it back)
+# (The block also stays on the instance: if a stack update with other parameters fails, services-shutdown puts it back. And
+# install-finish takes the agent's command from it, for the report after the install)
 crontab=/mnt/mailserver/etc/crontab
 if [ ! -f $flag ]; then
   # no cron mail: jobs write their own logs to /mnt/mailserver/log

@@ -1,18 +1,21 @@
 #!/usr/bin/python3
 # Copyright 2020-2026 Samson (https://github.com/georgio-sd)
 # SPDX-License-Identifier: LicenseRef-PolyForm-Shield-1.0.0 (see LICENSE)
-"""The agent of the telemetry: a short report about this server to the author of Flashlight, once a day.
+"""The agent of the telemetry: a short report about this server to the author of Flashlight, once a day and after
+each install.
 
 usage: agent.py --id ID --version RELEASE --domains NUMBER --storage FILE_SYSTEM_ID --region REGION
                 --lifecycle Spot|On-Demand --timezone ZONE --certificate production|staging
-(cron, every day; runs as root. base.sh writes the line, with the values of the stack and a time worked out from the ID)
+(cron, every day; runs as root. base.sh writes the line, with the values of the stack and a time worked out from the ID.
+install-finish runs the same command once an install is READY)
 
 "report" in main() is all that is sent: numbers and settings, no mail, domain names, mailbox addresses, names or passwords.
 What the author does with it: https://github.com/georgio-sd/flashlight/blob/main/docs/ARCHITECTURE.md#telemetry
 Run by hand, with the arguments of its line in the crontab, it sends the report too, and prints it.
 
 It never disturbs the server. A source that fails (the database, AWS...) leaves its field null, and the rest is still sent.
-A report that can't be sent is no event and no alert: after three attempts the next one is tomorrow's.
+A report that can't be sent is no event and no alert: after three attempts the agent gives up, and the next report is the
+daily one.
 """
 import argparse
 import http.client

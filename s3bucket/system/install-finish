@@ -29,8 +29,8 @@
 #   install-finish leave                      this instance goes, and its group doesn't replace it
 #
 # Good install: the EFS flag is written, and all services start, the same and in the same order as at a boot. When the main
-#   ones run, READY goes to instance.log and SUCCESS to CloudFormation. If the server restarts before that, the check
-#   begins anew at the boot.
+#   ones run, READY goes to instance.log and SUCCESS to CloudFormation, and the telemetry's agent is started, which sends a
+#   report. If the server restarts before that, the check begins anew at the boot.
 # If the EFS can't be mounted after the restart in the middle of the install, or after one before READY, it is asked for every
 #   minute. After 10 minutes without it (5 in the middle of the install):
 #   - stack being created or updated: a failed install (below), so that the previous server goes on or comes back
@@ -62,8 +62,8 @@
 #
 # Needs STACK, AWS_REGION and BUCKET_CONFIG, optional ALERT_TOPIC, MAIL_DOMAIN, ANTIVIRUS and STACK_TIMEOUT (exported by
 # UserData; saved for flashlight-ready, which may also run after a restart).
-# Testing: DRY_RUN=1 only prints the AWS actions; STACK_STATUS=... pretends a stack status; RETRY_PAUSE=seconds;
-# SERVICES=... replaces the list of services that READY waits for
+# Testing: DRY_RUN=1 only prints the AWS actions, and the agent's command instead of sending a report; STACK_STATUS=...
+# pretends a stack status; RETRY_PAUSE=seconds; SERVICES=... replaces the list of services that READY waits for
 #
 task=$1
 efs=/mnt/mailserver
@@ -361,6 +361,16 @@ close_upgrade() {
 
 Run this on the server, as soon as possible: sudo /usr/local/sbin/upgrade-data commit
 The nightly backup tries it too. When it worked, the HISTORY file of the upgrade's backup folder says 'finished'."
+}
+
+# The telemetry's report after an install (docs/ARCHITECTURE.md, "Telemetry"): the same command as every day, from the cron
+# jobs that base.sh wrote. By a unit of its own, as it may go on for 20 minutes when nobody answers: nothing waits for it, and
+# if it fails or can't even be started, the next one is the daily report
+send_report() {
+  local agent
+  agent=$(sed -n 's|.* root \(/.*/agent\.py .*\)|\1|p' /usr/local/etc/flashlight-crontab)
+  if [ "$DRY_RUN" = 1 ]; then echo "DRY RUN: $agent"; return 0; fi
+  systemd-run --quiet --collect --no-block --unit=flashlight-agent $agent
 }
 
 # Another instance took the EFS over: base.sh wrote this instance's flag, and it is gone (until READY the guard stops the
@@ -784,6 +794,8 @@ Next: EC2 console, Auto Scaling groups, the group of this stack, Instance manage
       fi
       # (only now: if the server restarts while the signal is repeated, the check begins anew)
       checked
+      # (after the Elastic IP, by which the receiving side checks a report, and after the signal)
+      send_report
       check_subscriptions
       # "recovered": a replacement install worked after failed ones that weren't followed by a working install yet.
       # The newest failure log is remembered on EFS, so each run of failures gets one such email; it is
