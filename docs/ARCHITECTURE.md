@@ -1077,6 +1077,7 @@ test CA; switching to `production` with a stack update replaces it on the next n
 | Every 10 minutes | `mailbox-cleanup`: mail of mailboxes deleted in PostfixAdmin moves to `mail/.deleted/`, their Roundcube data are deleted; `calendar-cleanup` deletes their calendars, other people's access to them and the webmail's cache of them, keeping each calendar with events as an `.ics` file in the same trash folder; trash older than 30 days is deleted for good |
 | Every 10 minutes | `outbound-alert` (spam filter): warns the admin about mailboxes that may have been taken over (see [Outgoing mail and compromised mailboxes](#outgoing-mail-and-compromised-mailboxes)) |
 | Daily 04:15 | `storage-stats`: the night's snapshot for the Mail storage statistics page (see [Mail storage statistics](#mail-storage-statistics)) |
+| Daily, at a time of its own on each server | `telemetry.py`: a short report to the author of Flashlight (see [Telemetry](#telemetry)) |
 | Daily 05:40 | `valkey-check` (spam filter): a `WARN` line while Valkey is over 85% of its memory cap |
 | Daily 22:55 | `db-backup`: dumps of Flashlight's databases and MariaDB's users to `backup/`, 28 days; deletes upgrade backups after 90 days (`upgrade-data remove-old`), packs what failed upgrade attempts left once a later upgrade worked (`upgrade-data pack-closed`), and closes this server's upgrade if `READY` couldn't (`upgrade-data commit-again`) |
 | Saturday-to-Sunday 01:15 | `spotprices.py` (Spot) |
@@ -1128,6 +1129,28 @@ amber marks come from the admin's `etc/storage-stats/custom.ini`, read at every 
 user through the unix socket (MariaDB's `unix_socket` authentication, `SELECT` on `flashlight` only, no
 password), loads nothing from outside, and sends a strict Content-Security-Policy with a nonce and
 `Cache-Control: no-store`. `flashlight` is in the nightly database dump.
+
+## Telemetry
+
+Once a day, and after each install, the server sends the author a short report: the installation's ID, the number of
+domains, the number of active mailboxes, the size of the mail storage, the EC2 instance type and whether it is Spot or
+On-Demand, the AWS region, the time zone, the certificate mode and the Flashlight version. The author uses it to follow how
+the project grows and to understand better who uses it. The report never contains mail, domain names, mailbox addresses,
+names or passwords. To check that a report comes from a Flashlight server, the receiving side looks up the DNS records of
+the address it came from. It never stores the domain. Of the address it keeps only a keyed hash, against forged reports; the
+hash counts for 48 hours and is deleted within a few days after that. If a report is refused, its address stays in a log for
+90 days, and the author may block it. The telemetry is part of the server and has no setting to turn it off.
+
+The report is made and sent by `automation/telemetry.py` (cron, as root), a short script that can be read there. Its line in
+the crontab has the values that come from the stack, and a time of day worked out from the installation's ID (the end of the
+config bucket's name), so each server has its own. The mailboxes are counted in PostfixAdmin's database, without those that
+are switched off or belong to a domain that is. The size of the storage is that of the newest night of the
+[Mail storage statistics](#mail-storage-statistics), or comes from AWS if there is none. What can't be found out is sent as
+not known. Run by hand, with the arguments of its line, the script prints the report that it sends.
+
+The telemetry doesn't disturb the server. A report that the author's side can't take (an error there, too many reports at
+once, no answer within 30 seconds) is sent again at most twice: after 30 to 90 seconds, then after 5 to 15 minutes. Then the
+server waits for the next day. A failed report is no event and sends no email.
 
 ## Security
 

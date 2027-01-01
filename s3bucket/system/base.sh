@@ -116,7 +116,7 @@ dav_tar=sabredav-4.7.1-fl22.tar.gz
 postfix_maps="virtual_mailbox_domains virtual_mailbox_maps virtual_alias_domain_mailbox_maps virtual_alias_maps
   virtual_alias_domain_maps virtual_alias_domain_catchall_maps relay_domains sender_login_maps"
 automation="replace-instance rebuild-check mailbox-cleanup calendar-cleanup db-backup outbound-alert valkey-check
-  storage-stats forwarding-list"
+  storage-stats forwarding-list telemetry.py"
 need="$efs_rpm imds instance-log instance-shutdown-log upgrade-data secrets shutdown-log.service
   $pfa_tar $pma_tar config.local.php config.inc.php storage-stats.sql
   $automation double-inst-prot.service services-shutdown efs-recover.service efs-recover
@@ -1685,6 +1685,10 @@ if [ ! -f $flag ]; then
 fi
 rm -f /etc/crontab
 ln -s $crontab /etc/crontab
+# The telemetry's time of day comes from the installation's ID, the end of the config bucket's name: always the same on one
+# server, and spread over the day between servers. By its checksum, as most of the IDs themselves are round numbers
+telemetry_id=${BUCKET_CONFIG: -8}
+telemetry_minute=$((0x$(printf %s $telemetry_id | md5sum | cut -c 1-8) % 1440))
 {
   echo '# Flashlight begin: our jobs, rewritten at every install (add your own jobs outside this block)'
   echo 'MAILTO=""'
@@ -1702,6 +1706,11 @@ ln -s $crontab /etc/crontab
   [ "$ANTISPAM" = 'ENABLED' ] && echo '40   5  *  *  * root /mnt/mailserver/automation/valkey-check'
   # the night's snapshot for the admin site's "Mail storage statistics" page (an hour after the scheduled rebuild)
   echo "15   4  *  *  * root /mnt/mailserver/automation/storage-stats $MAIL_STORAGE $AWS_REGION"
+  # the telemetry, a short report to the author of Flashlight (docs/ARCHITECTURE.md, "Telemetry")
+  printf '%-3s %2s  *  *  * root %s\n' $((telemetry_minute % 60)) $((telemetry_minute / 60)) \
+    "/mnt/mailserver/automation/telemetry.py --id $telemetry_id --version $installer_release \
+--domains ${#domains[@]} --storage $MAIL_STORAGE --region $AWS_REGION --lifecycle $INSTANCE_LIFECYCLE --timezone $TIMEZONE \
+--certificate $CERT_MODE"
   echo '# Flashlight end'
 } > /usr/local/etc/flashlight-crontab
 {

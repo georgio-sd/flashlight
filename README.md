@@ -5,7 +5,7 @@
 
 Flashlight is made for small and medium-sized companies that want to run their corporate mail themselves
 instead of handing it to one of the big mail providers, without having to build and look after a mail server
-by hand. The mail, the mailboxes and every setting stay in the company's own AWS account, under its control.
+by hand. The mail, the mailboxes and the passwords stay in the company's own AWS account, under its control.
 So do the logs: who logged in and from where, which messages came and went is recorded on the company's own
 server, not at a mail provider. There is no per-user fee: you pay AWS for the resources the server uses,
 however many mailboxes you have.

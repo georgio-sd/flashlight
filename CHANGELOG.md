@@ -24,6 +24,13 @@ folder is frozen.
 | SabreDAV (CalDAV/CardDAV server) | 4.7.1 | 4.7.1 |
 | libphonenumber (phone numbers) | 9.0.46 | 9.0.46 |
 
+### Added
+
+- Telemetry: once a day, and after each install, the server sends the author of Flashlight a short report of numbers and
+  settings, like the number of mailboxes and the instance type. It has no mail, domain names, mailbox addresses, names or
+  passwords, and there is no setting to turn it off. What is sent and why:
+  [ARCHITECTURE](docs/ARCHITECTURE.md#telemetry).
+
 ## [1.7] - 2026-12-30
 
 A new server now takes over from the old one within about half a minute, also at the scheduled rebuild: it is installed
