@@ -1077,7 +1077,7 @@ test CA; switching to `production` with a stack update replaces it on the next n
 | Every 10 minutes | `mailbox-cleanup`: mail of mailboxes deleted in PostfixAdmin moves to `mail/.deleted/`, their Roundcube data are deleted; `calendar-cleanup` deletes their calendars, other people's access to them and the webmail's cache of them, keeping each calendar with events as an `.ics` file in the same trash folder; trash older than 30 days is deleted for good |
 | Every 10 minutes | `outbound-alert` (spam filter): warns the admin about mailboxes that may have been taken over (see [Outgoing mail and compromised mailboxes](#outgoing-mail-and-compromised-mailboxes)) |
 | Daily 04:15 | `storage-stats`: the night's snapshot for the Mail storage statistics page (see [Mail storage statistics](#mail-storage-statistics)) |
-| Daily, at a time of its own on each server | `telemetry.py`: a short report to the author of Flashlight (see [Telemetry](#telemetry)) |
+| Daily, at a time of its own on each server | `agent.py`: a short report to the author of Flashlight (see [Telemetry](#telemetry)) |
 | Daily 05:40 | `valkey-check` (spam filter): a `WARN` line while Valkey is over 85% of its memory cap |
 | Daily 22:55 | `db-backup`: dumps of Flashlight's databases and MariaDB's users to `backup/`, 28 days; deletes upgrade backups after 90 days (`upgrade-data remove-old`), packs what failed upgrade attempts left once a later upgrade worked (`upgrade-data pack-closed`), and closes this server's upgrade if `READY` couldn't (`upgrade-data commit-again`) |
 | Saturday-to-Sunday 01:15 | `spotprices.py` (Spot) |
@@ -1141,7 +1141,7 @@ the address it came from. It never stores the domain. Of the address it keeps on
 hash counts for 48 hours and is deleted within a few days after that. If a report is refused, its address stays in a log for
 90 days, and the author may block it. The telemetry is part of the server and has no setting to turn it off.
 
-The report is made and sent by `automation/telemetry.py` (cron, as root), a short script that can be read there. Its line in
+The report is made and sent by `automation/agent.py` (cron, as root), a short script that can be read there. Its line in
 the crontab has the values that come from the stack, and a time of day worked out from the installation's ID (the end of the
 config bucket's name), so each server has its own. The mailboxes are counted in PostfixAdmin's database, without those that
 are switched off or belong to a domain that is. The size of the storage is that of the newest night of the

@@ -116,7 +116,7 @@ dav_tar=sabredav-4.7.1-fl22.tar.gz
 postfix_maps="virtual_mailbox_domains virtual_mailbox_maps virtual_alias_domain_mailbox_maps virtual_alias_maps
   virtual_alias_domain_maps virtual_alias_domain_catchall_maps relay_domains sender_login_maps"
 automation="replace-instance rebuild-check mailbox-cleanup calendar-cleanup db-backup outbound-alert valkey-check
-  storage-stats forwarding-list telemetry.py"
+  storage-stats forwarding-list agent.py"
 need="$efs_rpm imds instance-log instance-shutdown-log upgrade-data secrets shutdown-log.service
   $pfa_tar $pma_tar config.local.php config.inc.php storage-stats.sql
   $automation double-inst-prot.service services-shutdown efs-recover.service efs-recover
@@ -1708,7 +1708,7 @@ telemetry_minute=$((0x$(printf %s $telemetry_id | md5sum | cut -c 1-8) % 1440))
   echo "15   4  *  *  * root /mnt/mailserver/automation/storage-stats $MAIL_STORAGE $AWS_REGION"
   # the telemetry, a short report to the author of Flashlight (docs/ARCHITECTURE.md, "Telemetry")
   printf '%-3s %2s  *  *  * root %s\n' $((telemetry_minute % 60)) $((telemetry_minute / 60)) \
-    "/mnt/mailserver/automation/telemetry.py --id $telemetry_id --version $installer_release \
+    "/mnt/mailserver/automation/agent.py --id $telemetry_id --version $installer_release \
 --domains ${#domains[@]} --storage $MAIL_STORAGE --region $AWS_REGION --lifecycle $INSTANCE_LIFECYCLE --timezone $TIMEZONE \
 --certificate $CERT_MODE"
   echo '# Flashlight end'

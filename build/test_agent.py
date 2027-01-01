@@ -1,9 +1,9 @@
 # Copyright 2020-2026 Samson (https://github.com/georgio-sd)
 # SPDX-License-Identifier: LicenseRef-PolyForm-Shield-1.0.0 (see LICENSE)
-"""Tests of the telemetry (s3bucket/system/telemetry.py): main() with fake instance metadata, database and AWS, against a
+"""Tests of the telemetry's agent (s3bucket/system/agent.py): main() with fake instance metadata, database and AWS, against a
 collector on this computer. Needs only Python 3 (no server, no AWS access):
 
-    python -B build/test_telemetry.py
+    python -B build/test_agent.py
 """
 import contextlib
 import http.server
@@ -18,7 +18,7 @@ import unittest
 from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir, "s3bucket", "system"))
-import telemetry  # noqa: E402
+import agent  # noqa: E402
 
 # as base.sh writes them into the crontab
 ARGUMENTS = ['--id', '1a2b3c4d', '--version', '1.8', '--domains', '3', '--storage', 'fs-0123', '--region', 'us-east-2',
@@ -62,7 +62,7 @@ class CollectorRequest(http.server.BaseHTTPRequestHandler):
 
 
 class Server:
-    """The commands of a Flashlight server that the telemetry asks. The databases are real tables in SQLite."""
+    """The commands of a Flashlight server that the agent asks. The databases are real tables in SQLite."""
 
     def __init__(self):
         self.instance_type = 't3a.small'
@@ -106,14 +106,14 @@ class Telemetry(unittest.TestCase):
         collector = Collector(statuses)
         threading.Thread(target=collector.serve_forever, args=(0.01,), daemon=True).start()
         try:
-            with mock.patch.object(telemetry, 'COLLECTOR', f'http://127.0.0.1:{collector.server_port}/v1/report'), \
-                    mock.patch.object(telemetry, 'REQUEST_SECONDS', 0.3), \
-                    mock.patch.object(telemetry.subprocess, 'run', self.server.run), \
-                    mock.patch.object(telemetry.time, 'sleep') as sleep, \
-                    mock.patch.object(sys, 'argv', ['telemetry.py'] + ARGUMENTS), \
+            with mock.patch.object(agent, 'COLLECTOR', f'http://127.0.0.1:{collector.server_port}/v1/report'), \
+                    mock.patch.object(agent, 'REQUEST_SECONDS', 0.3), \
+                    mock.patch.object(agent.subprocess, 'run', self.server.run), \
+                    mock.patch.object(agent.time, 'sleep') as sleep, \
+                    mock.patch.object(sys, 'argv', ['agent.py'] + ARGUMENTS), \
                     mock.patch.dict(os.environ), \
                     contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-                telemetry.main()
+                agent.main()
         finally:
             collector.closing.set()
             collector.shutdown()
@@ -210,7 +210,7 @@ class Telemetry(unittest.TestCase):
         self.assertEqual((len(requests), len(pauses)), (3, 2))
 
     def test_it_gives_up_when_the_collector_cannot_be_reached(self):
-        with mock.patch.object(telemetry.urllib.request.socket, 'create_connection', side_effect=ConnectionRefusedError):
+        with mock.patch.object(agent.urllib.request.socket, 'create_connection', side_effect=ConnectionRefusedError):
             requests, pauses = self.report()
         self.assertEqual((len(requests), len(pauses)), (0, 2))
 

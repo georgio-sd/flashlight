@@ -1,10 +1,10 @@
 #!/usr/bin/python3
 # Copyright 2020-2026 Samson (https://github.com/georgio-sd)
 # SPDX-License-Identifier: LicenseRef-PolyForm-Shield-1.0.0 (see LICENSE)
-"""The telemetry: a short report about this server to the author of Flashlight, once a day.
+"""The agent of the telemetry: a short report about this server to the author of Flashlight, once a day.
 
-usage: telemetry.py --id ID --version RELEASE --domains NUMBER --storage FILE_SYSTEM_ID --region REGION
-                    --lifecycle Spot|On-Demand --timezone ZONE --certificate production|staging
+usage: agent.py --id ID --version RELEASE --domains NUMBER --storage FILE_SYSTEM_ID --region REGION
+                --lifecycle Spot|On-Demand --timezone ZONE --certificate production|staging
 (cron, every day; runs as root. base.sh writes the line, with the values of the stack and a time worked out from the ID)
 
 "report" in main() is all that is sent: numbers and settings, no mail, domain names, mailbox addresses, names or passwords.
@@ -75,7 +75,7 @@ def known(source, *args):
     try:
         return source(*args)
     except Exception as e:
-        print(f'telemetry: {source.__name__}: {e}', file=sys.stderr)
+        print(f'agent: {source.__name__}: {e}', file=sys.stderr)
         return None
 
 
@@ -89,7 +89,7 @@ def ask(body):
         error.close()
         return error.code
     except (OSError, http.client.HTTPException) as e:
-        print(f'telemetry: {e}', file=sys.stderr)
+        print(f'agent: {e}', file=sys.stderr)
         return None
 
 
@@ -102,7 +102,7 @@ def send(body):
         status = statuses.get(timeout=REQUEST_SECONDS)
     except queue.Empty:
         status = None
-    print(f'telemetry: {"no answer" if status is None else f"answer {status}"}')
+    print(f'agent: {"no answer" if status is None else f"answer {status}"}')
     return status
 
 
