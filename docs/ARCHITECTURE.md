@@ -1142,10 +1142,12 @@ Once a day, and after each install, the server sends the author a short report: 
 domains, the number of active mailboxes, the size of the mail storage, the EC2 instance type and whether it is Spot or
 On-Demand, the AWS region, the time zone, the certificate mode and the Flashlight version. The author uses it to follow how
 the project grows and to understand better who uses it. The report never contains mail, domain names, mailbox addresses,
-names or passwords. To check that a report comes from a Flashlight server, the receiving side looks up the DNS records of
-the address it came from. It never stores the domain. Of the address it keeps only a keyed hash, against forged reports; the
-hash counts for 48 hours and is deleted within a few days after that. If a report is refused, its address stays in a log for
-90 days, and the author may block it. The telemetry is part of the server and has no setting to turn it off.
+names or passwords. One report a day is kept for 3 years; the latest one and the times of the first and the last report are
+kept for good. To check that a report comes from a Flashlight server, the receiving side looks up the DNS records of the
+address it came from. It never stores the domain. Of the address it keeps only a keyed hash, against forged reports; the hash
+counts for 48 hours and is deleted within a few days after that. If a report is refused, its address stays in a log for 90
+days, with the installation's ID and the reason, and the author may block it. The telemetry is part of the server and has no
+setting to turn it off.
 
 The report is made and sent by `automation/agent.py` (cron, as root), a short script that can be read there. Its line in
 the crontab has the values that come from the stack, and a time of day worked out from the installation's ID (the end of the
