@@ -255,8 +255,9 @@ answer. Two servers on the same databases would destroy them, so the new one gav
 address is still with the previous server. Another try ends the same way as long as that one runs and doesn't stop.
 
 If mail works, the previous server only didn't hear the question: its `double-inst-prot` service doesn't run. Log in to it,
-the instance named in the message, and run `sudo systemctl start double-inst-prot`. Mail stops for about a minute and a
-half, until the event log shows `RESUME`. Then run the update again.
+the instance named in the message, and run `sudo systemctl start double-inst-prot`. Mail stops for about half a
+minute (if the previous server is of 1.7 or earlier: a minute and a half), until the event log shows `RESUME`. Then run
+the update again.
 
 If mail doesn't work, first wait a few minutes. If the previous server had no connection to the mail storage, it comes back
 by itself once it has one again: the event log gets its `STOP` and `RESUME` lines, and mail works. Then run the update again.

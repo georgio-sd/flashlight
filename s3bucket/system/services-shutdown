@@ -10,11 +10,11 @@
 # Usually this instance is terminated soon after (spot replacement, rebuild, successful stack update).
 # But if the newer instance is terminated first (its install failed and the stack update rolled back),
 # this instance takes over again: EFS flag, services, cron and the Elastic IP (an SSH session to the
-# temporary public IP drops at that moment). It waits for "terminated": while the other instance is still
-# shutting down, its MariaDB may still have the database open. RESUME is written when all of it is back;
-# until then it goes on trying, with a WARN line and an email after 6 minutes, and also after a restart
-# (coming_back below). If yet another instance's flag appears meanwhile, it stops again at once: the address
-# and the EFS are the new install's.
+# temporary public IP drops at that moment). It waits for "terminated" (asked right after the stop, then every 15
+# seconds): while the other instance is still shutting down, its MariaDB may still have the database open.
+# RESUME is written when all of it is back; until then it goes on trying, with a WARN line and an email after
+# 6 minutes, and also after a restart (coming_back below). If yet another instance's flag appears meanwhile, it
+# stops again at once: the address and the EFS are the new install's.
 # It takes over only if it can use the data as they are now (upgrade-data may-resume, asked every minute):
 # - They belong to a newer release (a stack update straight to a newer release, without maintenance mode): a
 #   failed install brings its upgrade of the data back before it goes (upgrade-data rollback), so this happens
@@ -165,7 +165,7 @@ Another email follows when everything is back."
 while true; do
   taker=$(owner)
   if [ -n "$taker" ] || [ -f $coming_back ]; then
-    alerted=$(grep -sx alerted $coming_back) stopped="" pause=60
+    alerted=$(grep -sx alerted $coming_back) stopped=""
     if [ -n "$taker" ]; then
       systemctl stop $services_efs
       stopped=1 last=$taker
@@ -174,10 +174,11 @@ while true; do
       # restarted in the middle of coming back (at a reboot the services have started by themselves): it goes on from
       # the question whether the data can be used
       last=$(head -1 $coming_back)
-      pause=0
     fi
-    # wait until the owner is gone (a newer owner, another flag, is followed instead) and this instance can use the data
-    warned="" told="" unknown=0 unread=0
+    # wait until the owner is gone (a newer owner, another flag, is followed instead) and this instance can use the data.
+    # The first look is at once: the owner may have given up and be gone long before this instance saw its flag (the
+    # connection to the EFS was broken), and mail is down here from the stop on
+    warned="" told="" unknown=0 unread=0 pause=0
     while sleep $pause; do
       pause=60
       taker=$(owner)
@@ -190,6 +191,7 @@ while true; do
           ready=$(sed -n "s/^\([^ ]* [^ ]*\) $taker .* READY .*/\1/p" /mnt/mailserver/log/instance.log | tail -1)
           if [ -n "$ready" ] && [ $(($(date +%s) - $(date -d "$ready" +%s))) -ge 600 ]; then install-finish leave > /dev/null; fi
         fi
+        pause=15
         continue
       fi
       [ -n "$taker" ] && last=$taker
@@ -203,7 +205,8 @@ while true; do
       # (it isn't known yet)
       if [ $verdict = 3 ]; then
         unread=$((unread + 1))
-        if [ $unread = 6 ]; then
+        # (6 minutes: the first look was at once)
+        if [ $unread = 7 ]; then
           instance-log WARN "instance ${last:-?} is gone, but this one can't come back: /mnt/mailserver/versions can't be read, so it isn't known whether it can use the data. It goes on looking"
           alert_down "server is down, the state of its data can't be read" "A newer server instance took over and is gone (a failed stack update, for example). The previous one would take over again, but it can't read the file that tells which release the data belong to (/mnt/mailserver/versions), so it doesn't touch them. It looks again every minute. Mail is down until then.
 

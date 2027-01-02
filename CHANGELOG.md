@@ -31,6 +31,11 @@ folder is frozen.
   passwords, and there is no setting to turn it off. What is sent and why:
   [ARCHITECTURE](docs/ARCHITECTURE.md#telemetry).
 
+### Changed
+
+- After a failed stack update the previous server goes back into service sooner, by up to a minute: it notices earlier that
+  the new one is gone.
+
 ## [1.7] - 2026-12-30
 
 A new server now takes over from the old one within about half a minute, also at the scheduled rebuild: it is installed

@@ -418,7 +418,8 @@ the antivirus updater, cron with Flashlight's jobs, the log rotation and certifi
 Spot watcher, so it can't ask for yet another instance, and waits. What keeps running only reads EFS or works
 locally (fail2ban, the virus scanner, Unbound); the event log gets this instance's `STOP` line. Usually it's
 terminated soon after. If instead the newer instance is terminated first (its install failed and the update
-rolled back), this one takes over again: its flag, its services, the Elastic IP. The failed instance has brought
+rolled back), this one takes over again: its flag, its services, the Elastic IP. It asks EC2 about the newer one right
+after it has stopped, as that one may be gone already, and then every 15 seconds. The failed instance has brought
 an upgrade of the data back before that. If it couldn't, this one looks at what it finds (`upgrade-data
 may-resume`, every minute) and stays stopped, with a `STOP` line, when it can't use the data:
 
